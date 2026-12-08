@@ -67,6 +67,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 그리드·각도 설정 | `Grid 0.5`, `OrthoAngle 30` | 그리드와 스냅 간격, 직교 모드의 각도 간격 설정 |
 | 객체 숨기기·격리 | `Hide`, `Show`, `Isolate`, `Unisolate` | 작업 중 뷰포트에 표시할 형상 제어 |
 | 객체 선택 | `SelAll`, `SelCrv`, `SelPt` | 전체 또는 형상 종류별로 표시된 객체 선택 |
+| 이름 있는 뷰 | `NamedView save Detail` | 카메라의 시점·확대 상태와 작업 평면을 저장 |
 | 작업 평면 투영 | `ProjectToCPlane`, `ProjectToCPlane xy` | 점·곡선·메시를 현재 작업 평면 또는 지정한 세계 평면에 직교 투영 |
 | 메시 투영 | `Project 0 0 -1` | 점과 곡선을 지정한 방향으로 대상 메시 면에 투영 |
 | 메시 최근접 투영 | `Pull 64` | 점과 곡선 표본을 대상 메시의 가장 가까운 위치로 이동 |
@@ -130,6 +131,12 @@ Copy는 원본 미리보기도 유지합니다. 실패한 명령은 일부 노�
 개인 노드는 조건에 맞는 형상이 하나라도 있으면 선택됩니다. `Invert`는 표시된 객체 중
 현재 선택에 포함되지 않은 객체를 선택하고, `SelNone`은 선택을 비웁니다.
 [Rhino 선택 명령 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/selection_commands.htm)
+
+`NamedView save Fixture Top`은 현재 카메라와 작업 평면을 작업 공간에 저장합니다.
+뷰 드롭다운에서 저장된 뷰를 선택하거나 `NamedView restore Fixture Top`으로 복원합니다.
+같은 이름을 갱신하려면 `NamedView update`, 삭제하려면 `NamedView delete`에 이름을
+입력합니다.
+[Rhino NamedView 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/namedview.htm)
 
 연결할 선·호·NURBS를 선택하고 `Join`을 실행합니다. 기본 공차는 모델 단위로
 0.001이며 `Join 0.01`처럼 바꿀 수 있습니다. 연결된 곡선은 필요할 때 방향을
@@ -365,7 +372,7 @@ Y축 쪽의 점으로 사용해 현재 뷰의 작업 평면을 설정합니다. 
 
 ## Grasshopper식 노드
 
-**101종의 명령과 125종의 컴포넌트**를 제공합니다.
+**102종의 명령과 125종의 컴포넌트**를 제공합니다.
 캔버스 추가 메뉴에서 이름 또는 카테고리로 검색하고 출력 포트를 입력 포트에 연결합니다.
 
 | 새 컴포넌트 ID | 기능 |

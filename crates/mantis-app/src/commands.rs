@@ -517,6 +517,10 @@ const COMMANDS: &[CommandSpec] = &[
 ];
 
 const VIEW_COMMANDS: &[CommandSpec] = &[
+    CommandSpec {
+        name: "NamedView", component: "", example: "NamedView save Detail",
+        help: "Save, update, restore, or delete a named camera view with its construction plane.",
+    },
     CommandSpec { name: "SelAll", component: "", example: "SelAll", help: "Select all visible geometry." },
     CommandSpec { name: "SelNone", component: "", example: "SelNone", help: "Clear the selection." },
     CommandSpec { name: "Invert", component: "", example: "Invert", help: "Select visible geometry outside the current selection." },
@@ -760,6 +764,12 @@ impl CommandPalette {
                             CommandResult { selection, message }
                         })
                 }
+                Ok((spec, options)) if spec.name == "NamedView" => viewport
+                    .named_view_command(&options)
+                    .map(|message| CommandResult {
+                        selection: selection.clone(),
+                        message,
+                    }),
                 Ok(_) => execute_with_target(
                     doc,
                     selection,
