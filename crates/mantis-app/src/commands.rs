@@ -176,7 +176,7 @@ const COMMANDS: &[CommandSpec] = &[
         name: "Sweep1",
         component: "sweep_one",
         example: "Sweep1 32",
-        help: "choose a rail from selected curves; other curves are sections; optional segments and tolerance",
+        help: "Choose a rail from the selection. Other selected curves are sections. Segments and tolerance are optional.",
     },
     CommandSpec {
         name: "Pipe",

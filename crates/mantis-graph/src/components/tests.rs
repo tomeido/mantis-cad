@@ -151,7 +151,7 @@ fn registry_contains_all_frozen_type_names() {
         // Port specs must be constructible without panicking.
         let _ = (c.inputs(), c.outputs());
     }
-    assert_eq!(FROZEN_TYPE_NAMES.len(), 94);
+    assert_eq!(FROZEN_TYPE_NAMES.len(), 95);
     assert_eq!(reg.iter().count(), FROZEN_TYPE_NAMES.len());
 }
 
