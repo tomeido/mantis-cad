@@ -311,6 +311,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "selected geometry: degrees about world Z at origin",
     },
     CommandSpec {
+        name: "Rotate3D",
+        component: "rotate",
+        example: "Rotate3D 0 0 0 0 1 0 90",
+        help: "Rotate selected geometry around two XYZ axis points. Enter degrees last, with optional copy.",
+    },
+    CommandSpec {
         name: "Scale",
         component: "scale",
         example: "Scale 2",
@@ -368,7 +374,7 @@ const COMMANDS: &[CommandSpec] = &[
         name: "Mirror",
         component: "mirror",
         example: "Mirror yz",
-        help: "selected geometry: xy, xz or yz plane through origin (default yz)",
+        help: "Mirror selected geometry across world xy, xz, or yz, or enter 3Point and three XYZ points. Add copy to retain the source.",
     },
     CommandSpec {
         name: "ArrayLinear",
@@ -919,7 +925,18 @@ fn execute_with_target(
     if !doc.editable() {
         return Err("History is read-only; return to the latest block first.".into());
     }
-    let (spec, args) = parse(input)?;
+    let (spec, mut args) = parse(input)?;
+    let spatial_copy = matches!(spec.name, "Rotate3D" | "Mirror")
+        && args
+            .last()
+            .is_some_and(|value| value.eq_ignore_ascii_case("copy"));
+    if spatial_copy {
+        args.pop();
+    }
+    let mirror_by_points = spec.name == "Mirror"
+        && args
+            .first()
+            .is_some_and(|value| value.eq_ignore_ascii_case("3point"));
     let arity = |allowed: &[usize]| -> Result<(), String> {
         if allowed.contains(&args.len()) {
             Ok(())
@@ -1006,6 +1023,10 @@ fn execute_with_target(
             }
             &[]
         }
+        "Mirror" if mirror_by_points => {
+            arity(&[10])?;
+            &args[1..]
+        }
         "Polyline" if closed_polyline => &args[1..],
         _ => args.as_slice(),
     };
@@ -1026,7 +1047,7 @@ fn execute_with_target(
     } else {
         None
     };
-    let nums = if matches!(spec.name, "Mirror" | "ProjectToCPlane") {
+    let nums = if matches!(spec.name, "Mirror" | "ProjectToCPlane") && !mirror_by_points {
         arity(&[0, 1])?;
         if args.first().is_some_and(|v| {
             let v = v.to_ascii_lowercase();
@@ -1068,6 +1089,7 @@ fn execute_with_target(
         "Radius" => arity(&[0, 1])?,
         "Offset" | "Extend" | "Section" | "Contour" | "Scale1D" | "Scale2D" => {}
         "ScaleNU" => arity(&[3, 6])?,
+        "Rotate3D" => arity(&[7])?,
         "SubCrv" => arity(&[2])?,
         "Rebuild" => arity(&[2, 3])?,
         "MeshTrimPlane" => arity(&[6, 7])?,
@@ -1100,6 +1122,26 @@ fn execute_with_target(
     if closed_polyline && nums.len() < 9 {
         return Err("A closed polyline needs at least three points.".into());
     }
+    let spatial_plane = if spec.name == "Rotate3D" || mirror_by_points {
+        use mantis_kernel::{Plane, Vec3};
+        let origin = Vec3::new(nums[0], nums[1], nums[2]);
+        let second = Vec3::new(nums[3], nums[4], nums[5]);
+        if mirror_by_points {
+            let third = Vec3::new(nums[6], nums[7], nums[8]);
+            Some(
+                Plane::from_points(origin, second, third)
+                    .ok_or("Mirror 3Point needs three noncollinear points.")?,
+            )
+        } else {
+            let axis = (second - origin).normalized();
+            if axis == Vec3::ZERO {
+                return Err("Rotate3D needs two distinct rotation axis points.".into());
+            }
+            Some(Plane::from_normal(origin, axis))
+        }
+    } else {
+        None
+    };
     if spec.name == "Circle" {
         if nums[0] <= 0.0 {
             return Err("Circle radius must be greater than zero.".into());
@@ -1697,38 +1739,43 @@ fn execute_with_target(
                     recipe.param(source, "__preview", ParamValue::Bool(false));
                 }
             }
-            "Mirror" | "ProjectToCPlane" => {
+            "Mirror" | "ProjectToCPlane" | "Rotate3D" => {
                 let mirror = spec.name == "Mirror";
                 let target = args
                     .first()
                     .map(|v| v.to_ascii_lowercase())
                     .unwrap_or_else(|| if mirror { "yz" } else { "active" }.into());
-                let (origin, normal) = match target.as_str() {
-                    "active" => {
-                        let plane =
-                            construction_plane.unwrap_or_else(mantis_kernel::Plane::world_xy);
-                        let normal = plane.normal();
-                        (
-                            [plane.origin.x, plane.origin.y, plane.origin.z],
-                            [normal.x, normal.y, normal.z],
-                        )
+                let frame = spatial_plane.unwrap_or_else(|| {
+                    use mantis_kernel::{Plane, Vec3};
+                    match target.as_str() {
+                        "active" => construction_plane.unwrap_or_else(Plane::world_xy),
+                        "xy" => Plane::world_xy(),
+                        "xz" => Plane::from_normal(Vec3::ZERO, Vec3::Y),
+                        _ => Plane::from_normal(Vec3::ZERO, Vec3::X),
                     }
-                    "xy" => ([0.0; 3], [0.0, 0.0, 1.0]),
-                    "xz" => ([0.0; 3], [0.0, 1.0, 0.0]),
-                    _ => ([0.0; 3], [1.0, 0.0, 0.0]),
-                };
+                });
+                let direction = frame.normal();
+                let normal = [direction.x, direction.y, direction.z];
                 let plane = recipe.add("plane_normal");
                 recipe.param(plane, "__preview", ParamValue::Bool(false));
-                if origin != [0.0; 3] {
-                    recipe.vector(plane, 0, &origin, "projection origin");
-                }
-                let label = if mirror {
-                    "mirror normal"
-                } else {
-                    "projection normal"
+                let (origin_label, normal_label) = match spec.name {
+                    "Mirror" => ("mirror origin", "mirror normal"),
+                    "Rotate3D" => ("rotation origin", "rotation axis"),
+                    _ => ("projection origin", "projection normal"),
                 };
-                recipe.vector(plane, 1, &normal, label);
+                if frame.origin != mantis_kernel::Vec3::ZERO {
+                    recipe.vector(
+                        plane,
+                        0,
+                        &[frame.origin.x, frame.origin.y, frame.origin.z],
+                        origin_label,
+                    );
+                }
+                recipe.vector(plane, 1, &normal, normal_label);
                 recipe.wire(plane, id, 1);
+                if spec.name == "Rotate3D" {
+                    recipe.number(id, 2, nums[6].to_radians(), "angle radians");
+                }
             }
             "ArrayLinear" => {
                 recipe.number(id, 2, nums[0], "count");
@@ -1768,6 +1815,7 @@ fn execute_with_target(
     if [
         "Move",
         "Rotate",
+        "Rotate3D",
         "Scale",
         "Scale1D",
         "Scale2D",
@@ -1789,6 +1837,7 @@ fn execute_with_target(
         "MeshSplitPlane",
     ]
     .contains(&spec.name)
+        && !spatial_copy
     {
         for source in &selected {
             recipe.param(*source, "__preview", ParamValue::Bool(false));
@@ -2418,6 +2467,28 @@ mod tests {
             first(&mut d, &result.selection).as_vector(),
             Some(mantis_kernel::Vec3::new(1.0, 2.0, 2.0))
         );
+    }
+
+    #[test]
+    fn spatial_rotation_uses_two_axis_points_and_can_keep_the_source() {
+        let mut d = doc();
+        let source = run(&mut d, &BTreeSet::new(), "Point 3 2 3");
+        let result = run(&mut d, &source, "Rotate3D 1 2 3 1 3 3 90 copy");
+        let point = first(&mut d, &result).as_vector().unwrap();
+        assert!(point.distance(mantis_kernel::Vec3::new(1.0, 2.0, 1.0)) < 1e-12);
+        assert!(d.graph.nodes[source.first().unwrap()].preview());
+        assert!(execute(&mut d, &source, "Rotate3D 1 2 3 1 2 3 90").is_err());
+    }
+
+    #[test]
+    fn mirror_three_points_uses_a_translated_plane() {
+        let mut d = doc();
+        let source = run(&mut d, &BTreeSet::new(), "Point 3 1 4");
+        let result = run(&mut d, &source, "Mirror 3Point 2 0 0 2 1 0 2 0 1");
+        let point = first(&mut d, &result).as_vector().unwrap();
+        assert!(point.distance(mantis_kernel::Vec3::new(1.0, 1.0, 4.0)) < 1e-12);
+        assert!(!d.graph.nodes[source.first().unwrap()].preview());
+        assert!(execute(&mut d, &source, "Mirror 3Point 1 0 0 2 0 0 3 0 0").is_err());
     }
 
     #[test]

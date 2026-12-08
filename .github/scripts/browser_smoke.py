@@ -518,6 +518,9 @@ def exercise_joined_profile(base_url: str, session_id: str, timeout: float) -> d
         ("ScaleNU 2 3 1", "scale_axes", 1),
         ("Orient 0 0 0 1 0 0 5 0 0 5 2 0", "orient_two", 1),
         ("Orient3Pt 0 0 0 1 0 0 0 1 0 5 0 0 5 1 0 5 0 1", "orient_three", 1),
+        ("Point 3 2 3", "point_xyz", 1),
+        ("Rotate3D 1 2 3 1 3 3 90 copy", "rotate", 1),
+        ("Mirror 3Point 2 0 0 2 1 0 2 0 1", "mirror", 1),
     ):
         run_command(base_url, session_id, command, timeout)
         state = wait_for_workspace(

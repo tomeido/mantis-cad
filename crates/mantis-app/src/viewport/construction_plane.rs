@@ -53,18 +53,12 @@ pub(super) fn from_command(args: &[&str], current: Plane) -> Result<Option<Plane
             ..current
         },
         Some((mode, xyz)) if mode.eq_ignore_ascii_case("3point") && xyz.len() == 9 => {
-            let origin = coordinates(&xyz[..3])?;
-            let x_axis = (coordinates(&xyz[3..6])? - origin).normalized();
-            let guide = (coordinates(&xyz[6..])? - origin).normalized();
-            let normal = x_axis.cross(guide).normalized();
-            if normal == Vec3::ZERO {
-                return Err("CPlane 3Point needs three distinct, noncollinear points.".into());
-            }
-            Plane {
-                origin,
-                x_axis,
-                y_axis: normal.cross(x_axis).normalized(),
-            }
+            Plane::from_points(
+                coordinates(&xyz[..3])?,
+                coordinates(&xyz[3..6])?,
+                coordinates(&xyz[6..])?,
+            )
+            .ok_or("CPlane 3Point needs three distinct, noncollinear points.")?
         }
         _ => return Err("Use CPlane 3Point with three XYZ points, CPlane origin with one XYZ point, or CPlane reset.".into()),
     };
