@@ -1156,8 +1156,16 @@ impl ViewportPanel {
         }
         let project = ViewportProjection::new(&self.camera, rect);
         let drawing = self.drawing.tool != Tool::Select;
-        let mut event = None;
-        if response.clicked_by(egui::PointerButton::Primary) {
+        let normal = drawing::plane_normal(&self.camera);
+        let mut event = if self.drawing.tool == Tool::Polyline
+            && ui.ctx().memory(|memory| memory.focused().is_none())
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+        {
+            self.drawing.finish_polyline().map(ViewportEvent::Draw)
+        } else {
+            None
+        };
+        if event.is_none() && response.clicked_by(egui::PointerButton::Primary) {
             if let Some(pointer) = response.interact_pointer_pos() {
                 if drawing {
                     event = match self.drawing.candidate(
@@ -1166,7 +1174,7 @@ impl ViewportPanel {
                         &self.scene,
                         pointer,
                     ) {
-                        Some((point, _)) => match self.drawing.place(point) {
+                        Some((point, _)) => match self.drawing.place(point, normal) {
                             Ok(action) => action.map(ViewportEvent::Draw),
                             Err(error) => Some(ViewportEvent::InvalidDraw(error)),
                         },
@@ -1284,7 +1292,7 @@ impl ViewportPanel {
                 self.drawing
                     .candidate(&self.camera, &project, &self.scene, pointer)
             }) {
-                self.drawing.preview(&painter, &project, candidate);
+                self.drawing.preview(&painter, &project, candidate, normal);
             }
         }
         event
