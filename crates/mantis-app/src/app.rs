@@ -11,7 +11,7 @@ use crate::sync::{
     RemoteInfo, SyncClient, SyncEvent, DEFAULT_PROJECT_ID, DEFAULT_SERVER_URL,
 };
 use crate::util::{format_bytes, now_ms};
-use crate::viewport::{self, ViewportPanel};
+use crate::viewport::{self, ViewportEvent, ViewportPanel};
 use crate::workspace::{
     AccessState, CameraMetadataV1, CatalogDurability, DeviceSettingsV1, PersistEvent, Persistence,
     RemoteAnchorV1, ViewMetadataV1, WorkspaceCatalogV1, WorkspaceSnapshotV1,
@@ -568,6 +568,7 @@ impl MantisApp {
         self.editor.selection.clear();
         self.last_selection.clear();
         self.viewport.camera = Default::default();
+        self.viewport.cancel_drawing();
         self.show_chain = true;
         self.remote_attached = false;
         self.remote_connection_confirmed = true;
@@ -2128,19 +2129,34 @@ impl eframe::App for MantisApp {
             .frame(egui::Frame::default())
             .show(ctx, |ui| self.viewport.ui(ui))
             .inner;
-        if let Some(picked) = picked {
-            if !picked.additive {
-                self.editor.selection.clear();
+        match picked {
+            Some(ViewportEvent::Select { node, additive }) => {
+                if !additive {
+                    self.editor.selection.clear();
+                }
+                if let Some(node) = node {
+                    if additive && self.editor.selection.contains(&node) {
+                        self.editor.selection.remove(&node);
+                    } else {
+                        self.editor.selection.insert(node);
+                    }
+                }
+                self.editor.focus_selection(&self.doc);
+                ctx.request_repaint();
             }
-            if let Some(node) = picked.node {
-                if picked.additive && self.editor.selection.contains(&node) {
-                    self.editor.selection.remove(&node);
-                } else {
-                    self.editor.selection.insert(node);
+            Some(ViewportEvent::Draw(action)) => {
+                match crate::commands::execute(&mut self.doc, &BTreeSet::new(), &action.command()) {
+                    Ok(result) => {
+                        self.editor.selection = result.selection;
+                        self.editor.focus_selection(&self.doc);
+                        self.toast(result.message, false);
+                        ctx.request_repaint();
+                    }
+                    Err(error) => self.toast(error, true),
                 }
             }
-            self.editor.focus_selection(&self.doc);
-            ctx.request_repaint();
+            Some(ViewportEvent::InvalidDraw(error)) => self.toast(error.to_owned(), true),
+            None => {}
         }
 
         let pointer_down = ctx.input(|input| input.pointer.any_down());
@@ -2268,6 +2284,7 @@ fn remote_info_from_anchor(anchor: &RemoteAnchorV1) -> Option<RemoteInfo> {
 
 fn restore_camera(viewport: &mut ViewportPanel, metadata: &CameraMetadataV1) {
     viewport.camera = metadata.into();
+    viewport.cancel_drawing();
 }
 
 fn legacy_secret_for_save(

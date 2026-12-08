@@ -4,7 +4,10 @@
 //! Camera/projection math is written with `mantis_kernel::Mat4` (f64) and
 //! converted to f32 column-major arrays right before upload.
 
+mod drawing;
+
 use crate::state::Document;
+use drawing::{Drawing, Tool};
 use mantis_graph::{EvalOutput, Graph, NodeId, Value};
 use mantis_kernel::{BBox, Curve, Mat4, Mesh, Vec3};
 use serde::{Deserialize, Serialize};
@@ -295,6 +298,67 @@ pub struct SceneItem {
     pub geom: SceneGeom,
 }
 
+struct ViewportProjection {
+    rect: egui::Rect,
+    eye: Vec3,
+    forward: Vec3,
+    right: Vec3,
+    up: Vec3,
+    perspective: bool,
+    half_height: f64,
+}
+
+impl ViewportProjection {
+    fn new(camera: &Camera, rect: egui::Rect) -> Self {
+        Self {
+            rect,
+            eye: camera.eye(),
+            forward: camera.forward(),
+            right: camera.right(),
+            up: camera.up(),
+            perspective: camera.view.is_perspective(),
+            half_height: camera.half_height(),
+        }
+    }
+
+    fn ray(&self, pointer: egui::Pos2) -> (Vec3, Vec3) {
+        let x = (2.0 * (pointer.x - self.rect.left()) / self.rect.width() - 1.0) as f64;
+        let y = (1.0 - 2.0 * (pointer.y - self.rect.top()) / self.rect.height()) as f64;
+        let offset = self.right * (x * self.rect.aspect_ratio() as f64) + self.up * y;
+        if self.perspective {
+            (
+                self.eye,
+                (self.forward + offset * (FOVY * 0.5).tan()).normalized(),
+            )
+        } else {
+            (self.eye + offset * self.half_height, self.forward)
+        }
+    }
+
+    fn depth(&self, point: Vec3) -> f64 {
+        (point - self.eye).dot(self.forward)
+    }
+
+    fn point(&self, point: Vec3) -> Option<egui::Pos2> {
+        let delta = point - self.eye;
+        let depth = self.depth(point);
+        if !point.is_finite() || !(ZNEAR - 1e-9..=ZFAR + 1e-9).contains(&depth) {
+            return None;
+        }
+        let half_height = if self.perspective {
+            depth * (FOVY * 0.5).tan()
+        } else {
+            self.half_height
+        };
+        Some(egui::pos2(
+            self.rect.center().x
+                + (delta.dot(self.right) / half_height) as f32 * self.rect.height() * 0.5,
+            self.rect.center().y
+                - (delta.dot(self.up) / half_height) as f32 * self.rect.height() * 0.5,
+        ))
+    }
+}
+
 /// Pick visible preview geometry in logical screen points. Meshes use exact
 /// ray/triangle intersections; points and curves get a small screen-space target.
 pub fn pick_scene(
@@ -306,35 +370,9 @@ pub fn pick_scene(
     if !rect.contains(pointer) || rect.width() <= 0.0 || rect.height() <= 0.0 {
         return None;
     }
-    let eye = camera.eye();
-    let forward = camera.forward();
-    let perspective = camera.view.is_perspective();
-    let (right, up) = (camera.right(), camera.up());
-    let scale = (FOVY * 0.5).tan();
-    let x = (2.0 * (pointer.x - rect.left()) / rect.width() - 1.0) as f64;
-    let y = (1.0 - 2.0 * (pointer.y - rect.top()) / rect.height()) as f64;
-    let offset = right * (x * rect.aspect_ratio() as f64) + up * y;
-    let (origin, direction) = if perspective {
-        (eye, (forward + offset * scale).normalized())
-    } else {
-        (eye + offset * camera.half_height(), forward)
-    };
-    let project = |point: Vec3| -> Option<egui::Pos2> {
-        let delta = point - eye;
-        let depth = delta.dot(forward);
-        if !point.is_finite() || !(ZNEAR - 1e-9..=ZFAR + 1e-9).contains(&depth) {
-            return None;
-        }
-        let half_height = if perspective {
-            depth * scale
-        } else {
-            camera.half_height()
-        };
-        Some(egui::pos2(
-            rect.center().x + (delta.dot(right) / half_height) as f32 * rect.height() * 0.5,
-            rect.center().y - (delta.dot(up) / half_height) as f32 * rect.height() * 0.5,
-        ))
-    };
+    let project = ViewportProjection::new(camera, rect);
+    let (origin, direction) = project.ray(pointer);
+    let (eye, forward) = (project.eye, project.forward);
     let mut nearest: Option<(f64, NodeId)> = None;
     let mut hit = |point: Vec3, node: NodeId| {
         let depth = (point - eye).dot(forward);
@@ -363,7 +401,10 @@ pub fn pick_scene(
                 }
             }
             SceneGeom::Point(point) => {
-                if project(*point).is_some_and(|screen| screen.distance(pointer) <= 7.0) {
+                if project
+                    .point(*point)
+                    .is_some_and(|screen| screen.distance(pointer) <= 7.0)
+                {
                     hit(*point, item.node);
                 }
             }
@@ -382,7 +423,8 @@ pub fn pick_scene(
                     let Some(pair) = clip_segment_depth(pair[0], pair[1], eye, forward) else {
                         continue;
                     };
-                    let (Some(a), Some(b)) = (project(pair[0]), project(pair[1])) else {
+                    let (Some(a), Some(b)) = (project.point(pair[0]), project.point(pair[1]))
+                    else {
                         continue;
                     };
                     let edge = b - a;
@@ -394,7 +436,7 @@ pub fn pick_scene(
                     if (a + edge * t).distance(pointer) <= 6.0 {
                         // Perspective-correct interpolation keeps a steep curve
                         // behind a surface from winning the depth comparison.
-                        let weight = if perspective {
+                        let weight = if project.perspective {
                             let da = (pair[0] - eye).dot(forward);
                             let db = (pair[1] - eye).dot(forward);
                             (t as f64 / db) / ((1.0 - t as f64) / da + t as f64 / db)
@@ -449,9 +491,13 @@ fn triangle_hit(origin: Vec3, direction: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Opt
     (distance.is_finite() && distance > 0.0).then_some(distance)
 }
 
-pub struct ViewportSelection {
-    pub node: Option<NodeId>,
-    pub additive: bool,
+pub enum ViewportEvent {
+    Select {
+        node: Option<NodeId>,
+        additive: bool,
+    },
+    Draw(drawing::Draw),
+    InvalidDraw(&'static str),
 }
 
 /// Collect all drawable geometry from the eval outputs of preview-enabled
@@ -1042,6 +1088,7 @@ pub fn destroy_gl(shared: &Arc<Mutex<ViewportShared>>, gl: &glow::Context) {
 /// Per-app viewport state (camera + shared GL handle + cached stats).
 pub struct ViewportPanel {
     pub camera: Camera,
+    drawing: Drawing,
     pub shared: Arc<Mutex<ViewportShared>>,
     pub stats: SceneStats,
     surface_display: SurfaceDisplay,
@@ -1053,6 +1100,7 @@ impl ViewportPanel {
     pub fn new() -> ViewportPanel {
         ViewportPanel {
             camera: Camera::default(),
+            drawing: Drawing::default(),
             shared: ViewportShared::new(),
             stats: SceneStats::default(),
             surface_display: SurfaceDisplay::default(),
@@ -1074,7 +1122,7 @@ impl ViewportPanel {
     }
 
     /// Draw the viewport into the given ui (fills the available rect).
-    pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<ViewportSelection> {
+    pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<ViewportEvent> {
         ui.horizontal_wrapped(|ui| {
             egui::ComboBox::from_id_salt("viewport_orientation")
                 .selected_text(self.camera.view.label())
@@ -1085,6 +1133,7 @@ impl ViewportPanel {
                 })
                 .response
                 .on_hover_text("Viewport direction");
+            self.drawing.toolbar(ui);
             ui.separator();
             ui.selectable_value(&mut self.surface_display, SurfaceDisplay::Shaded, "Shaded");
             ui.selectable_value(&mut self.surface_display, SurfaceDisplay::Zebra, "Zebra")
@@ -1099,17 +1148,40 @@ impl ViewportPanel {
 
         // --- interaction -------------------------------------------------
         let shift = ui.input(|i| i.modifiers.shift);
-        let selection =
-            if response.clicked_by(egui::PointerButton::Primary) && !response.double_clicked() {
-                response
-                    .interact_pointer_pos()
-                    .map(|pointer| ViewportSelection {
+        if self.drawing.tool != Tool::Select
+            && ui.ctx().memory(|memory| memory.focused().is_none())
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.drawing.cancel();
+        }
+        let project = ViewportProjection::new(&self.camera, rect);
+        let drawing = self.drawing.tool != Tool::Select;
+        let mut event = None;
+        if response.clicked_by(egui::PointerButton::Primary) {
+            if let Some(pointer) = response.interact_pointer_pos() {
+                if drawing {
+                    event = match self.drawing.candidate(
+                        &self.camera,
+                        &project,
+                        &self.scene,
+                        pointer,
+                    ) {
+                        Some((point, _)) => match self.drawing.place(point) {
+                            Ok(action) => action.map(ViewportEvent::Draw),
+                            Err(error) => Some(ViewportEvent::InvalidDraw(error)),
+                        },
+                        None => Some(ViewportEvent::InvalidDraw(
+                            "This click does not reach the drawing plane. Choose a different view.",
+                        )),
+                    };
+                } else if !response.double_clicked() {
+                    event = Some(ViewportEvent::Select {
                         node: pick_scene(&self.scene, &self.camera, rect, pointer),
                         additive: shift,
-                    })
-            } else {
-                None
-            };
+                    });
+                }
+            }
+        }
         if response.dragged_by(egui::PointerButton::Middle)
             || (response.dragged_by(egui::PointerButton::Primary)
                 && (shift || !self.camera.view.is_perspective()))
@@ -1128,7 +1200,7 @@ impl ViewportPanel {
             }
             let fit_key = ui.input(|i| i.key_pressed(egui::Key::F))
                 && ui.ctx().memory(|m| m.focused().is_none());
-            if response.double_clicked() || fit_key {
+            if (!drawing && response.double_clicked()) || fit_key {
                 let bbox = self.stats.bbox;
                 self.camera.zoom_to_fit(&bbox);
             }
@@ -1196,7 +1268,9 @@ impl ViewportPanel {
         painter.text(
             rect.left_bottom() + egui::vec2(8.0, -6.0),
             egui::Align2::LEFT_BOTTOM,
-            if self.camera.view.is_perspective() {
+            if self.drawing.tool != Tool::Select {
+                self.drawing.hint()
+            } else if self.camera.view.is_perspective() {
                 "click select · shift-click add/remove · drag orbit · shift/middle-drag pan · scroll zoom · F fit"
             } else {
                 "click select · shift-click add/remove · drag pan · scroll zoom · F fit"
@@ -1204,7 +1278,20 @@ impl ViewportPanel {
             egui::FontId::proportional(11.0),
             egui::Color32::from_rgb(110, 118, 130),
         );
-        selection
+        if self.drawing.tool != Tool::Select {
+            let project = ViewportProjection::new(&self.camera, rect);
+            if let Some(candidate) = response.hover_pos().and_then(|pointer| {
+                self.drawing
+                    .candidate(&self.camera, &project, &self.scene, pointer)
+            }) {
+                self.drawing.preview(&painter, &project, candidate);
+            }
+        }
+        event
+    }
+
+    pub fn cancel_drawing(&mut self) {
+        self.drawing.cancel();
     }
 
     pub fn geometry_bytes(&self) -> usize {
