@@ -251,6 +251,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "selected geometry: uniform factor about origin",
     },
     CommandSpec {
+        name: "Project",
+        component: "project_onto_mesh",
+        example: "Project 0 0 -1",
+        help: "Project selected points or curves onto a chosen mesh. Direction defaults to negative Z.",
+    },
+    CommandSpec {
         name: "ProjectToCPlane",
         component: "project_to_cplane",
         example: "ProjectToCPlane xy",
@@ -422,6 +428,7 @@ impl CommandPalette {
                     "Split" | "Trim" => Some((false, "Target curve. The other selected curves are cutters.")),
                     "Sweep1" => Some((false, "Rail curve. The other selected curves are sections.")),
                     "Sweep2" => Some((true, "Choose the first and second rail. The other selected curves are sections.")),
+                    "Project" => Some((false, "Target mesh. The other selected nodes are points or curves.")),
                     _ => None,
                 });
                 if let Some((two_rails, primary_label)) = primary_label.filter(|(two, _)| selection.len() >= 2 + usize::from(*two)) {
@@ -810,6 +817,7 @@ fn execute_with_target(
         "Revolve" | "BlendCurve" | "Join" | "SplitCurve" | "Split" | "Intersect" => arity(&[0, 1])?,
         "Trim" => arity(&[1, 2])?,
         "Sweep1" | "Sweep2" => arity(&[0, 1, 2])?,
+        "Project" => arity(&[0, 3, 4])?,
         "Cap" => arity(&[0, 1])?,
         "Fillet" => arity(&[1, 2])?,
         "FilletCorners" => arity(&[1])?,
@@ -948,6 +956,7 @@ fn execute_with_target(
     let intersect = spec.name == "Intersect";
     let sweep = matches!(spec.name, "Sweep1" | "Sweep2");
     let two_rails = spec.name == "Sweep2";
+    let project = spec.name == "Project";
     if (by_cutter || intersect) && selected.len() < 2 {
         return Err("Select at least two curve nodes. For Split or Trim, choose the target in the command window.".into());
     }
@@ -968,7 +977,18 @@ fn execute_with_target(
             return Err("Sweep tolerance must be positive.".into());
         }
     }
-    let target = if by_cutter || sweep {
+    if project {
+        if !(2..=33).contains(&selected.len()) {
+            return Err("Select a target mesh and 1 to 32 points or curves.".into());
+        }
+        if nums
+            .get(3)
+            .is_some_and(|n| !(3.0..=2048.0).contains(n) || n.fract() != 0.0)
+        {
+            return Err("Project samples must be a whole number from 3 to 2048.".into());
+        }
+    }
+    let target = if by_cutter || sweep || project {
         Some(
             target
                 .filter(|node| selected.contains(node))
@@ -1009,6 +1029,21 @@ fn execute_with_target(
             recipe.wire(selected[1], id, 1);
         }
         match spec.name {
+            "Project" => {
+                let inputs: Vec<_> = selected
+                    .iter()
+                    .copied()
+                    .filter(|node| Some(*node) != target)
+                    .collect();
+                let inputs = recipe.merge(&inputs);
+                recipe.wire(inputs, id, 1);
+                if nums.len() >= 3 {
+                    recipe.vector(id, 2, &nums[..3], "projection direction");
+                }
+                if let Some(&samples) = nums.get(3) {
+                    recipe.number(id, 3, samples, "projection samples");
+                }
+            }
             "Cap" => {
                 if let Some(&tolerance) = nums.first() {
                     recipe.number(id, 1, tolerance, "cap tolerance");
@@ -1696,6 +1731,26 @@ mod tests {
     }
 
     #[test]
+    fn projects_a_curve_to_the_mesh_chosen_in_the_command_window() {
+        let mut d = doc();
+        let source = run(&mut d, &BTreeSet::new(), "Line -1 2 2 5 2 2");
+        let profile = run(&mut d, &BTreeSet::new(), "Rectangle 4 4");
+        let target = run(&mut d, &profile, "PlanarSrf");
+        let selection = source.union(&target).copied().collect();
+        let result =
+            execute_with_target(&mut d, &selection, "Project", target.first().copied(), None)
+                .unwrap();
+        let Value::List(projected) = first(&mut d, &result.selection) else {
+            panic!("expected projected curve output");
+        };
+        assert_eq!(projected.len(), 1);
+        let curve = projected[0].as_curve().unwrap();
+        assert!((curve.length() - 4.0).abs() < 1e-9);
+        assert!(curve.point_at(0.).z.abs() < 1e-12);
+        assert!(curve.point_at(1.).z.abs() < 1e-12);
+    }
+
+    #[test]
     fn all_examples_evaluate_on_appropriate_selection() {
         for spec in COMMANDS {
             let mut d = doc();
@@ -1716,6 +1771,12 @@ mod tests {
                 "Cap" => {
                     let profile = run(&mut d, &BTreeSet::new(), "Line 3 0 0 3 0 5");
                     run(&mut d, &profile, "Revolve 360")
+                }
+                "Project" => {
+                    let profile = run(&mut d, &BTreeSet::new(), "Rectangle 4 4");
+                    let target = run(&mut d, &profile, "PlanarSrf");
+                    let source = run(&mut d, &BTreeSet::new(), "Line 1 1 2 3 1 2");
+                    target.union(&source).copied().collect()
                 }
                 "ArrayPolar" => {
                     let circle = run(&mut d, &BTreeSet::new(), "Circle 2");

@@ -5,6 +5,7 @@ use mantis_kernel::curve::{curve_intersections, cut_curve, CurveIntersection};
 use mantis_kernel::curve_corner::{fillet_corners, line_corner, LineCorner};
 use mantis_kernel::curve_extend::{extend_curve, ExtendEnd};
 use mantis_kernel::curve_offset::{offset_curve, OffsetCorner};
+use mantis_kernel::mesh_projection::MeshProjection;
 use mantis_kernel::{Curve, Vec3};
 use std::sync::Arc;
 
@@ -78,6 +79,57 @@ fn cut(inputs: &[Value], discard: Option<f64>) -> Result<Vec<Value>, String> {
 
 pub(crate) fn all() -> Vec<Arc<dyn Component>> {
     vec![
+        Arc::new(FnComponent {
+            type_name: "project_onto_mesh",
+            label: "Project Onto Mesh",
+            category: "Curve",
+            inputs: || {
+                vec![
+                    PortSpec::item("target", ValueKind::Mesh),
+                    PortSpec::list("geometry", ValueKind::Any),
+                    PortSpec::item_default("direction", ValueKind::Vector, Value::Vector(-Vec3::Z)),
+                    PortSpec::item_default("samples", ValueKind::Number, Value::Number(64.0)),
+                    tolerance(),
+                ]
+            },
+            outputs: || vec![PortSpec::list("projected geometry", ValueKind::Any)],
+            eval: |inputs, _| {
+                let mesh = util::mesh(inputs, 0, "target mesh")?;
+                let sources = util::list(inputs, 1, "source geometry")?;
+                let direction = util::vector(inputs, 2, "direction")?;
+                let samples = util::count(inputs, 3, "samples", 2048)?;
+                let tolerance = util::finite(inputs, 4, "tolerance")?;
+                if sources.is_empty() || sources.len() > MAX_CURVES {
+                    return Err(format!("Project requires 1 to {MAX_CURVES} sources."));
+                }
+                let mut projection = MeshProjection::new(&mesh, direction, tolerance)?;
+                let mut result = Vec::new();
+                for source in sources {
+                    util::finite_geometry(source)?;
+                    match source {
+                        Value::Vector(point) => {
+                            result.extend(projection.point(*point)?.into_iter().map(Value::Vector));
+                        }
+                        Value::Curve(curve) => {
+                            result.extend(
+                                projection
+                                    .curve(curve, samples)?
+                                    .into_iter()
+                                    .map(|curve| Value::Curve(Arc::new(curve))),
+                            );
+                        }
+                        _ => return Err("Project sources must be points or curves.".into()),
+                    }
+                    if result.len() > 8192 {
+                        return Err("Projection exceeds the output item limit.".into());
+                    }
+                }
+                if result.is_empty() {
+                    return Err("No geometry hit the mesh in the specified direction.".into());
+                }
+                Ok(vec![Value::List(result)])
+            },
+        }),
         Arc::new(FnComponent {
             type_name: "extend_curve",
             label: "Extend Curve",
