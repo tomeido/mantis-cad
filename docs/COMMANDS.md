@@ -37,6 +37,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 메시 결합·분리 | `Join`, `JoinCopy`, `SplitDisjointMesh` | 메시를 합치고 연결되지 않은 각 조각을 다시 분리 |
 | 메시 부울 분할 | `MeshBooleanSplit` | 절단 메시 내부와 외부에 걸친 대상 부피를 두 조각으로 분리 |
 | 메시 검사 | `Check` | 열린 모서리와 잘못되거나 중복된 면을 읽기 전용으로 검사 |
+| 모서리 강조 | `ShowEdges Naked`, `ShowEdgesOff` | 선택 메시의 열린 모서리를 뷰포트에 강조하거나 해제 |
 | 메시 법선 | `RebuildMeshNormals`, `UnifyMeshNormals` | 꼭짓점 법선을 다시 계산하거나 연결된 면의 방향을 정리 |
 | 곡선 재구성 | `Rebuild 12 3` | 제어점 12개와 차수 3의 NURBS 곡선으로 근사 |
 | 원·호 | `Circle 5`, `Arc 5 0 180` | 원점의 XY 평면, 반지름·각도 |
@@ -196,6 +197,12 @@ Copy는 원본 미리보기도 유지합니다. 실패한 명령은 일부 노�
 비다양체 모서리, 면 방향이 일치하지 않는 모서리와 꼭짓점 법선 문제를 보고합니다. `Check 0.001`처럼
 모서리 검사 공차를 지정할 수 있습니다. **Mesh Check** 창에서 보고서를 복사합니다.
 [Rhino Check 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/check.htm)
+
+`ShowEdges Naked`는 선택한 메시에서 한 면에만 닿는 열린 모서리를 강조합니다.
+`ShowEdges NonManifold`는 세 면 이상이 공유하는 모서리, `ShowEdges All`은
+메시의 삼각형 모서리를 모두 표시합니다. 모서리 일치 공차는 모드 뒤에 입력합니다.
+강조는 표시 중인 형상을 따라 갱신되며 `ShowEdgesOff`로 지울 수 있습니다.
+[Rhino ShowEdges 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/showedges.htm)
 
 `RebuildMeshNormals`는 현재 면 방향을 기준으로 꼭짓점 법선을 다시 계산합니다.
 `UnifyMeshNormals`는 같은 모서리를 공유하는 면의 방향을 통일하면서 각 연결 조각에서
@@ -421,7 +428,7 @@ Y축 쪽의 점으로 사용해 현재 뷰의 작업 평면을 설정합니다. 
 
 ## Grasshopper식 노드
 
-**110종의 명령과 130종의 컴포넌트**를 제공합니다.
+**112종의 명령과 130종의 컴포넌트**를 제공합니다.
 캔버스 추가 메뉴에서 이름 또는 카테고리로 검색하고 출력 포트를 입력 포트에 연결합니다.
 
 | 새 컴포넌트 ID | 기능 |

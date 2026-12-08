@@ -336,6 +336,7 @@ impl MantisApp {
         self.viewport.object_visibility = snapshot.view.object_visibility;
         self.viewport.named_views = snapshot.view.named_views;
         self.viewport.named_selections = snapshot.view.named_selections;
+        self.viewport.clear_edge_overlay();
         self.last_selection.clear();
         self.sync = sync;
         self.sync.public_key = self.doc.identity.public_hex();
@@ -547,6 +548,7 @@ impl MantisApp {
         self.viewport.object_visibility = snapshot.view.object_visibility;
         self.viewport.named_views = snapshot.view.named_views;
         self.viewport.named_selections = snapshot.view.named_selections;
+        self.viewport.clear_edge_overlay();
         self.last_selection.clear();
         if let Some(remote) = snapshot.remote {
             self.remote_attached = true;
@@ -604,6 +606,7 @@ impl MantisApp {
         self.viewport.object_visibility = Default::default();
         self.viewport.named_views = Default::default();
         self.viewport.named_selections = Default::default();
+        self.viewport.clear_edge_overlay();
         self.viewport.cancel_drawing();
         self.show_chain = true;
         self.remote_attached = false;

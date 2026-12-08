@@ -546,6 +546,14 @@ const COMMANDS: &[CommandSpec] = &[
 
 const VIEW_COMMANDS: &[CommandSpec] = &[
     CommandSpec {
+        name: "ShowEdges", component: "", example: "ShowEdges Naked",
+        help: "Highlight Naked, NonManifold, or All edges of selected visible meshes. Optional edge tolerance.",
+    },
+    CommandSpec {
+        name: "ShowEdgesOff", component: "", example: "ShowEdgesOff",
+        help: "Clear the highlighted mesh edges.",
+    },
+    CommandSpec {
         name: "Check", component: "", example: "Check",
         help: "Inspect selected meshes for invalid faces, open or non-manifold edges, and inconsistent winding.",
     },
@@ -839,6 +847,23 @@ impl CommandPalette {
                         selection: selection.clone(),
                         message,
                     }),
+                Ok((spec, options)) if spec.name == "ShowEdges" => viewport
+                    .show_edges(selection, &options)
+                    .map(|message| CommandResult {
+                        selection: selection.clone(),
+                        message,
+                    }),
+                Ok((spec, options)) if spec.name == "ShowEdgesOff" => {
+                    if options.is_empty() {
+                        viewport.clear_edge_overlay();
+                        Ok(CommandResult {
+                            selection: selection.clone(),
+                            message: "Mesh edges cleared.".into(),
+                        })
+                    } else {
+                        Err("ShowEdgesOff takes no arguments.".into())
+                    }
+                }
                 Ok((spec, options)) if spec.name == "NamedSelections" => viewport
                     .named_selection_command(selection, &options)
                     .map(|(selection, message)| CommandResult { selection, message }),
@@ -3156,6 +3181,41 @@ mod tests {
         assert!(execute(&mut d, &body, "MeshTrimPlane 0 0 1 0 0 0").is_err());
         assert_eq!(d.graph, before);
     }
+    #[test]
+    fn show_edges_checks_visible_geometry_without_editing_it() {
+        let mut d = doc();
+        let solid = run(&mut d, &BTreeSet::new(), "Box 2 2 2");
+        let profile = run(&mut d, &BTreeSet::new(), "Rectangle 3 4");
+        let surface = run(&mut d, &profile, "PlanarSrf");
+        let both = solid.union(&surface).copied().collect();
+        let before = d.graph.clone();
+        d.evaluate();
+        let mut viewport = crate::viewport::ViewportPanel::new();
+        viewport.rebuild_scene(&d, &both);
+        assert_eq!(
+            viewport.show_edges(&both, &["Naked"]).unwrap(),
+            "Showing 4 naked edges."
+        );
+        viewport
+            .change_object_visibility(&d, &surface, "Hide", &[])
+            .unwrap();
+        assert_eq!(
+            viewport.show_edges(&both, &[]).unwrap(),
+            "Showing 0 naked edges."
+        );
+        assert!(viewport.show_edges(&surface, &["Naked"]).is_err());
+        viewport
+            .change_object_visibility(&d, &solid, "Show", &[])
+            .unwrap();
+        assert_eq!(
+            viewport.show_edges(&solid, &["All"]).unwrap(),
+            "Showing 18 mesh edges."
+        );
+        assert!(viewport.show_edges(&solid, &["Naked", "0"]).is_err());
+        viewport.clear_edge_overlay();
+        assert_eq!(d.graph, before);
+    }
+
     #[test]
     fn mesh_check_reports_closed_and_open_meshes_without_editing_the_graph() {
         let mut d = doc();

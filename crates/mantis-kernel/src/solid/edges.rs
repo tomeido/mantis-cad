@@ -16,6 +16,13 @@ struct EdgeUses {
 
 type Edge = (u32, u32);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MeshEdgeKind {
+    All,
+    Naked,
+    NonManifold,
+}
+
 fn index_edges(mesh: &Mesh) -> BTreeMap<Edge, EdgeUses> {
     let mut edges = BTreeMap::<Edge, EdgeUses>::new();
     for &[a, b, c] in &mesh.indices {
@@ -33,6 +40,25 @@ fn index_edges(mesh: &Mesh) -> BTreeMap<Edge, EdgeUses> {
         }
     }
     edges
+}
+
+/// Return welded triangle edges by number of adjacent faces.
+pub fn mesh_edge_segments(
+    mesh: &Mesh,
+    kind: MeshEdgeKind,
+    tolerance: f64,
+) -> Result<Vec<[Vec3; 2]>, String> {
+    tolerance_valid(tolerance)?;
+    let mesh = welded_mesh(mesh, tolerance, false, MAX_TRIANGLES)?;
+    Ok(index_edges(&mesh)
+        .into_iter()
+        .filter(|(_, uses)| match kind {
+            MeshEdgeKind::All => true,
+            MeshEdgeKind::Naked => uses.faces == 1,
+            MeshEdgeKind::NonManifold => uses.faces > 2,
+        })
+        .map(|((a, b), _)| [mesh.positions[a as usize], mesh.positions[b as usize]])
+        .collect())
 }
 
 /// Trace mesh edges with exactly one incident face. Separate loops or
@@ -74,6 +100,34 @@ pub fn mesh_wireframe(mesh: &Mesh, all_edges: bool, tolerance: f64) -> Result<Ve
 mod tests {
     use super::*;
     use crate::Plane;
+
+    #[test]
+    fn edge_display_finds_boundaries_and_edges_shared_by_three_faces() {
+        let mut mesh = Mesh::box_mesh(&Plane::world_xy(), 2.0, 3.0, 4.0);
+        assert_eq!(
+            mesh_edge_segments(&mesh, MeshEdgeKind::All, 1e-7)
+                .unwrap()
+                .len(),
+            18
+        );
+        assert!(mesh_edge_segments(&mesh, MeshEdgeKind::Naked, 1e-7)
+            .unwrap()
+            .is_empty());
+        mesh.indices.drain(..2);
+        let naked = mesh_edge_segments(&mesh, MeshEdgeKind::Naked, 1e-7).unwrap();
+        assert_eq!(naked.len(), 4);
+        assert!(naked.iter().flatten().all(|point| point.z == 0.0));
+
+        let junction = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z, -Vec3::Y],
+            indices: vec![[0, 1, 2], [0, 1, 3], [0, 1, 4]],
+            normals: Vec::new(),
+        };
+        assert_eq!(
+            mesh_edge_segments(&junction, MeshEdgeKind::NonManifold, 1e-7).unwrap(),
+            vec![[Vec3::ZERO, Vec3::X]]
+        );
+    }
 
     #[test]
     fn border_keeps_the_two_loops_of_an_open_tube() {
