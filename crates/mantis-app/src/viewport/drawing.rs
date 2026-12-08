@@ -1,3 +1,4 @@
+use super::intersection_snaps::IntersectionSnaps;
 use super::snapping::{self, Snap, SnapTarget, SNAP_DISTANCE};
 use super::{selection_bounds, DrawingSettings, SceneItem, ViewportProjection};
 use mantis_graph::NodeId;
@@ -287,6 +288,7 @@ pub(super) struct Drawing {
     pub tool: Tool,
     snap: Snap,
     snap_targets: Vec<SnapTarget>,
+    intersection_snaps: IntersectionSnaps,
     points: Vec<Vec3>,
     transform_sources: BTreeSet<NodeId>,
     transform_copy: bool,
@@ -365,6 +367,7 @@ impl Drawing {
             }
             if self.tool == Tool::Select {
                 self.snap_targets.clear();
+                self.intersection_snaps = IntersectionSnaps::default();
             }
         }
         if self.tool != Tool::Select {
@@ -378,6 +381,7 @@ impl Drawing {
                 Snap::Quadrants => "Snap to quadrants",
                 Snap::Vertices => "Snap to mesh vertices",
                 Snap::MeshEdges => "Snap to mesh edges",
+                Snap::Intersections => "Snap to intersections",
             };
             egui::ComboBox::from_id_salt("viewport_snap")
                 .selected_text(selected)
@@ -394,6 +398,7 @@ impl Drawing {
                     ui.selectable_value(&mut self.snap, Snap::Quadrants, "Curve quadrants");
                     ui.selectable_value(&mut self.snap, Snap::Vertices, "Mesh vertices");
                     ui.selectable_value(&mut self.snap, Snap::MeshEdges, "Near mesh edges");
+                    ui.selectable_value(&mut self.snap, Snap::Intersections, "Curve intersections");
                     ui.separator();
                     ui.checkbox(project_object_snaps, "Project to CPlane")
                         .on_hover_text("Place object snaps on the active construction plane");
@@ -426,7 +431,16 @@ impl Drawing {
     pub fn refresh_snaps(&mut self, items: &[SceneItem], plane: Plane) {
         if self.tool != Tool::Select {
             self.snap_targets = snapping::targets(self.snap, items, plane);
+            if self.snap == Snap::Intersections {
+                self.intersection_snaps.refresh(items);
+            } else {
+                self.intersection_snaps = IntersectionSnaps::default();
+            }
         }
+    }
+
+    pub fn intersection_search_pending(&self) -> bool {
+        self.snap == Snap::Intersections && self.intersection_snaps.pending()
     }
 
     pub fn hint(&self) -> &'static str {
@@ -476,6 +490,7 @@ impl Drawing {
         self.tool = Tool::Select;
         self.points.clear();
         self.snap_targets.clear();
+        self.intersection_snaps = IntersectionSnaps::default();
         self.transform_sources.clear();
     }
 
@@ -653,7 +668,7 @@ impl Drawing {
     }
 
     pub fn candidate(
-        &self,
+        &mut self,
         plane: &Plane,
         project: &ViewportProjection,
         pointer: egui::Pos2,
@@ -666,6 +681,7 @@ impl Drawing {
                 .point(first)
                 .is_some_and(|screen| screen.distance(pointer) <= SNAP_DISTANCE)
             {
+                self.intersection_snaps.clear_search();
                 return Some((first, SnapPreview::Snapped));
             }
         }
@@ -678,7 +694,12 @@ impl Drawing {
             }
         });
         let plane = &picking_plane;
-        if let Some(point) = snapping::nearest(project, &self.snap_targets, pointer) {
+        let snap = if self.snap == Snap::Intersections {
+            self.intersection_snaps.nearest(project, pointer)
+        } else {
+            snapping::nearest(project, &self.snap_targets, pointer)
+        };
+        if let Some(point) = snap {
             if settings.project_object_snaps {
                 let [u, v, _] = plane_coordinates(point, plane);
                 return Some((plane.point_at(u, v), SnapPreview::Projected(point)));
@@ -732,6 +753,9 @@ impl Drawing {
         plane: &Plane,
     ) {
         let (point, snap) = candidate;
+        if snap == SnapPreview::Free && self.intersection_search_pending() {
+            return;
+        }
         let Some(screen) = project.point(point) else {
             return;
         };
@@ -1368,7 +1392,7 @@ mod tests {
         };
         let point = plane.point_at(1.2, 2.8);
         let pointer = project.point(point).unwrap();
-        let drawing = Drawing {
+        let mut drawing = Drawing {
             tool: Tool::Point,
             snap: Snap::Grid,
             ..Drawing::default()

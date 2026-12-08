@@ -8,6 +8,7 @@ mod construction_plane;
 mod drawing;
 mod edge_overlay;
 pub(crate) mod groups;
+mod intersection_snaps;
 pub(crate) mod layers;
 mod named_selections;
 mod named_views;
@@ -18,7 +19,7 @@ mod transform_handles;
 use crate::state::Document;
 pub use construction_plane::{ConstructionPlanes, NamedConstructionPlanes};
 pub(crate) use drawing::CoordinateAxes;
-use drawing::{Drawing, Tool};
+use drawing::{Drawing, SnapPreview, Tool};
 use edge_overlay::EdgeOverlay;
 use mantis_graph::{EvalOutput, Graph, NodeId, Value};
 use mantis_kernel::solid::MeshEdgeKind;
@@ -1811,6 +1812,11 @@ impl ViewportPanel {
                         ortho,
                         self.drawing_settings,
                     ) {
+                        Some((_, SnapPreview::Free))
+                            if self.drawing.intersection_search_pending() =>
+                        {
+                            None
+                        }
                         Some((point, _)) => match self.drawing.place(point, &plane) {
                             Ok(action) => action.map(ViewportEvent::Draw),
                             Err(error) => Some(ViewportEvent::InvalidDraw(error)),
@@ -1935,7 +1941,11 @@ impl ViewportPanel {
             rect.left_bottom() + egui::vec2(8.0, -6.0),
             egui::Align2::LEFT_BOTTOM,
             if self.drawing.tool != Tool::Select {
-                self.drawing.hint()
+                if response.hovered() && self.drawing.intersection_search_pending() {
+                    "Finding curve intersections · Esc cancel"
+                } else {
+                    self.drawing.hint()
+                }
             } else if self.camera.view.is_perspective() {
                 "click select · shift-click add/remove · drag orbit · shift/middle-drag pan · scroll zoom · F fit"
             } else {
@@ -1951,6 +1961,9 @@ impl ViewportPanel {
                     .candidate(&plane, &project, pointer, ortho, self.drawing_settings)
             }) {
                 self.drawing.preview(&painter, &project, candidate, &plane);
+            }
+            if response.hover_pos().is_some() && self.drawing.intersection_search_pending() {
+                ui.ctx().request_repaint();
             }
         } else if let Some((bbox, plane)) = transform_frame {
             let project = ViewportProjection::new(&self.camera, rect);

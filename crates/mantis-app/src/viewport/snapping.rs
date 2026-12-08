@@ -19,6 +19,7 @@ pub(super) enum Snap {
     Quadrants,
     Vertices,
     MeshEdges,
+    Intersections,
 }
 
 pub(super) enum SnapTarget {
@@ -27,7 +28,7 @@ pub(super) enum SnapTarget {
 }
 
 impl SnapTarget {
-    fn point(point: Vec3) -> Self {
+    pub(super) fn point(point: Vec3) -> Self {
         Self::Point {
             point,
             guide: Vec::new(),
@@ -55,7 +56,7 @@ pub(super) fn targets(mode: Snap, items: &[SceneItem], plane: Plane) -> Vec<Snap
         return mesh_edge_targets(items);
     }
     let mut targets = Vec::new();
-    if matches!(mode, Snap::Off | Snap::Grid) {
+    if matches!(mode, Snap::Off | Snap::Grid | Snap::Intersections) {
         return targets;
     }
     for item in items {
@@ -106,7 +107,7 @@ fn mesh_vertex_targets(items: &[SceneItem]) -> Vec<SnapTarget> {
     targets
 }
 
-fn point_key(point: Vec3) -> [u64; 3] {
+pub(super) fn point_key(point: Vec3) -> [u64; 3] {
     [point.x, point.y, point.z].map(|value| if value == 0.0 { 0 } else { value.to_bits() })
 }
 
