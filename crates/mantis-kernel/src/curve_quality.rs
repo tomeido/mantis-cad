@@ -514,11 +514,9 @@ impl Curve {
             .collect::<Result<_, _>>()?;
         // Both sides of a closed seam matter for combs; endpoint continuity
         // and blending intentionally use only the endpoint's interior side.
-        if closed {
-            if !matching_curvature(prepared.sample(0.0)?, prepared.sample(1.0)?) {
-                result[0].valid = false;
-                result[0].curvature = Vec3::ZERO;
-            }
+        if closed && !matching_curvature(prepared.sample(0.0)?, prepared.sample(1.0)?) {
+            result[0].valid = false;
+            result[0].curvature = Vec3::ZERO;
         }
         Ok(result)
     }
