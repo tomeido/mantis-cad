@@ -578,6 +578,26 @@ const COMMANDS: &[CommandSpec] = &[
 
 const VIEW_COMMANDS: &[CommandSpec] = &[
     CommandSpec {
+        name: "Group", component: "", example: "Group Assembly",
+        help: "Group the selected objects or groups. The name is optional.",
+    },
+    CommandSpec {
+        name: "SelGroup", component: "", example: "SelGroup Assembly",
+        help: "Select the visible objects in a named group. Omit the name to list groups.",
+    },
+    CommandSpec {
+        name: "SetGroupName", component: "", example: "SetGroupName Assembly",
+        help: "Rename the selected group.",
+    },
+    CommandSpec {
+        name: "Ungroup", component: "", example: "Ungroup",
+        help: "Release the selected groups and keep any groups nested inside them.",
+    },
+    CommandSpec {
+        name: "UngroupAll", component: "", example: "UngroupAll",
+        help: "Release the selected groups and all their nested groups.",
+    },
+    CommandSpec {
         name: "Layer", component: "", example: "Layer add Fixtures",
         help: "Create, activate, show, hide, select, color, rename, or delete layers. Use Layer list to see them.",
     },
@@ -840,6 +860,16 @@ impl CommandPalette {
                 Ok((spec, options)) if spec.name == "ChangeLayer" => viewport
                     .change_layer(doc, selection, &options.join(" "))
                     .map(|(selection, message)| CommandResult { selection, message }),
+                Ok((spec, options))
+                    if matches!(
+                        spec.name,
+                        "Group" | "SelGroup" | "SetGroupName" | "Ungroup" | "UngroupAll"
+                    ) =>
+                {
+                    viewport
+                        .group_command(doc, selection, spec.name, &options)
+                        .map(|(selection, message)| CommandResult { selection, message })
+                }
                 Ok((spec, options)) if spec.name == "CPlane" => viewport
                     .set_construction_plane(&options)
                     .map(|()| CommandResult {
@@ -2214,6 +2244,12 @@ fn execute_with_context(
         };
         if let Some(layer) = layer {
             result_layers.insert(id, layer);
+        }
+        if preserve_source_layer && spec.name != "Copy" && !spatial_copy {
+            use crate::viewport::groups;
+            if let Some(group) = source.and_then(|node| groups::parent(&doc.graph, node)) {
+                recipe.ops.push(groups::set_membership(id, Some(group)));
+            }
         }
         if let Some(source) = source.filter(|_| !curve_array) {
             recipe.wire(source, id, 0);
@@ -4311,6 +4347,71 @@ mod tests {
             .layer_command(&mut d, &empty, &["delete", "Fixtures"])
             .unwrap();
         assert!(both.iter().all(|id| d.graph.nodes.contains_key(id)));
+    }
+
+    #[test]
+    fn nested_object_groups_are_selected_and_released_at_the_requested_level() {
+        use crate::viewport::ViewportPanel;
+        let mut d = doc();
+        let mut viewport = ViewportPanel::new();
+        let empty = BTreeSet::new();
+        let first = run(&mut d, &empty, "Point 1 2 3");
+        let second = run(&mut d, &empty, "Point 4 5 6");
+        let third = run(&mut d, &empty, "Point 7 8 9");
+        let pair: BTreeSet<_> = first.union(&second).copied().collect();
+        let all: BTreeSet<_> = pair.union(&third).copied().collect();
+        viewport
+            .group_command(&mut d, &pair, "Group", &["Pair"])
+            .unwrap();
+        viewport
+            .group_command(&mut d, &all, "Group", &["Assembly"])
+            .unwrap();
+        d.evaluate();
+        viewport.rebuild_scene(&d, &empty);
+        assert_eq!(
+            viewport.picked_group(&d.graph, *first.first().unwrap()),
+            all
+        );
+        assert_eq!(
+            viewport
+                .group_command(&mut d, &empty, "SelGroup", &["Pair"])
+                .unwrap()
+                .0,
+            pair
+        );
+        let grouped = d.graph.clone();
+        let moved = run(&mut d, &all, "Move 0 2 0");
+        assert_eq!(
+            viewport
+                .group_command(&mut d, &empty, "SelGroup", &["Assembly"])
+                .unwrap()
+                .0,
+            moved
+        );
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, grouped);
+        viewport
+            .group_command(&mut d, &first, "Ungroup", &[])
+            .unwrap();
+        assert_eq!(
+            viewport
+                .group_command(&mut d, &empty, "SelGroup", &["Pair"])
+                .unwrap()
+                .0,
+            pair
+        );
+        assert!(viewport
+            .group_command(&mut d, &empty, "SelGroup", &["Assembly"])
+            .is_err());
+        d.undo_pending().unwrap();
+        viewport
+            .group_command(&mut d, &first, "UngroupAll", &[])
+            .unwrap();
+        assert!(viewport
+            .group_command(&mut d, &empty, "SelGroup", &["Pair"])
+            .is_err());
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, grouped);
     }
 
     #[test]

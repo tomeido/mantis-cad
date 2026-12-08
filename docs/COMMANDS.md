@@ -70,6 +70,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 좌표 맞추기 | `SetPt z 5`, `SetPt xy 2 4 CPlane Copy` | 선택한 축의 좌표를 지정값으로 통일 |
 | 객체 정렬 | `Align Left`, `Align Concentric 0 0 0 World` | 객체를 이동해 경계 상자의 가장자리나 중심을 맞춤 |
 | 등간격 배치 | `Distribute XAxis Gap`, `Distribute YAxis Center 4 World` | 경계 상자 사이 간격이나 중심 간 거리를 균등하게 배치 |
+| 그룹 | `Group Assembly`, `SelGroup Assembly`, `Ungroup` | 객체를 묶고 한 번에 선택하며 그룹을 해제 |
 | 거리·각도·곡률 반지름 | `Distance`, `Angle`, `Radius 0.5` | 두 점 사이 거리, 두 방향 사이 각도, 곡선 위치의 곡률 반지름 측정 |
 | 기준점 정렬 | `Orient`, `Orient3Pt` | 기준점과 목표점으로 선택 형상의 위치와 방향 맞추기 |
 | 대칭 | `Mirror yz`, `Mirror 3Point 2 0 0 2 1 0 2 0 1` | 세계 평면 또는 세 점으로 정한 평면을 기준으로 대칭 |
@@ -196,6 +197,13 @@ XZ, YZ, XY에 해당하는 평면을 사용합니다.
 `Layer color Fixtures default`는 기본 표시 색으로 돌립니다. 레이어 정의, 표시 상태,
 색상은 모델에 저장되며 현재 레이어는 이 기기의 작업 공간에 저장됩니다.
 [Rhino Layer 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/layer.htm)
+
+두 개 이상의 객체나 그룹을 선택하고 `Group Assembly`를 실행하면 하나의
+그룹으로 묶입니다. 뷰포트에서 구성 요소를 클릭하거나 `SelGroup Assembly`를
+입력하면 화면에 표시된 구성 요소가 함께 선택됩니다. `SetGroupName`으로
+이름을 바꿀 수 있습니다. `Ungroup`은 바깥쪽 그룹만 해제하고, `UngroupAll`은
+안에 있는 그룹까지 해제합니다. 그룹과 이름은 모델에 저장됩니다.
+[Rhino Group 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/group.htm)
 
 `SetPt z 5`는 선택된 점·곡선·메시의 Z 좌표를 5로 맞추고 X와 Y는 유지합니다.
 축을 여러 개 지정하면 축 순서대로 값을 입력합니다. `CPlane`을 붙이면 현재 작업 평면
