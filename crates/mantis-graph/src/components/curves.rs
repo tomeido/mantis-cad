@@ -311,6 +311,68 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         Arc::new(FnComponent {
+            type_name: "subcurve",
+            label: "Subcurve",
+            category: "Curve",
+            inputs: || {
+                vec![
+                    PortSpec::item("curve", ValueKind::Curve),
+                    PortSpec::item_default("start", ValueKind::Number, Value::Number(0.0)),
+                    PortSpec::item_default("end", ValueKind::Number, Value::Number(1.0)),
+                ]
+            },
+            outputs: || vec![PortSpec::item("curve", ValueKind::Curve)],
+            eval: |inputs, _| {
+                let source = util::curve(inputs, 0, "curve")?;
+                util::finite_geometry(&Value::Curve(source.clone()))?;
+                let start = util::finite(inputs, 1, "start")?;
+                let end = util::finite(inputs, 2, "end")?;
+                let result = Value::Curve(Arc::new(source.subcurve(start, end)?));
+                util::finite_geometry(&result)?;
+                Ok(vec![result])
+            },
+        }),
+        Arc::new(FnComponent {
+            type_name: "split_curve",
+            label: "Split Curve",
+            category: "Curve",
+            inputs: || {
+                vec![
+                    PortSpec::list("curves", ValueKind::Curve),
+                    PortSpec::item_default("parameter", ValueKind::Number, Value::Number(0.5)),
+                ]
+            },
+            outputs: || vec![PortSpec::list("segments", ValueKind::Curve)],
+            eval: |inputs, _| {
+                let curves = util::list(inputs, 0, "curves")?;
+                let parameter = util::finite(inputs, 1, "parameter")?;
+                if parameter <= 0.0 || parameter >= 1.0 {
+                    return Err("Split parameter must be strictly between 0 and 1.".into());
+                }
+                if curves.len() > MAX_JOIN_CURVES {
+                    return Err(format!("Split accepts at most {MAX_JOIN_CURVES} curves."));
+                }
+                let mut segments = Vec::with_capacity(curves.len() * 2);
+                let mut bytes = 0usize;
+                for value in curves {
+                    let Value::Curve(curve) = value else {
+                        return Err(format!("Split expects a curve, got {}.", value.describe()));
+                    };
+                    util::finite_geometry(value)?;
+                    bytes = bytes.saturating_add(curve.approx_byte_size());
+                    if bytes > 16 * 1024 * 1024 {
+                        return Err("Split accepts at most 16 MiB of curve data.".into());
+                    }
+                    for (start, end) in [(0.0, parameter), (parameter, 1.0)] {
+                        let part = Value::Curve(Arc::new(curve.subcurve(start, end)?));
+                        util::finite_geometry(&part)?;
+                        segments.push(part);
+                    }
+                }
+                Ok(vec![Value::List(segments)])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "reverse_curve",
             label: "Reverse Curve",
             category: "Curve",

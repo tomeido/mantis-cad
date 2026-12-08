@@ -454,6 +454,9 @@ def exercise_joined_profile(base_url: str, session_id: str, timeout: float) -> d
         ("Explode", "list_item", 4),
         ("Join", "join_curves", 1),
         ("ExtrudeCrv 2", "extrude", 1),
+        ("Arc 5 0 180", "arc", 1),
+        ("SplitCurve 0.5", "split_curve", 1),
+        ("SubCrv 0.2 0.8", "subcurve", 2),
     ):
         run_command(base_url, session_id, command, timeout)
         state = wait_for_workspace(

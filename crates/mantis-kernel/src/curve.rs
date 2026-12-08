@@ -12,6 +12,8 @@
 use crate::math::{BBox, Mat4, Plane, Vec3, EPS};
 use crate::polycurve::PolyCurve;
 use serde::{Deserialize, Serialize};
+#[path = "curve_trim.rs"]
+mod trim;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Curve {
