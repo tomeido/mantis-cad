@@ -530,6 +530,10 @@ const COMMANDS: &[CommandSpec] = &[
 
 const VIEW_COMMANDS: &[CommandSpec] = &[
     CommandSpec {
+        name: "Check", component: "", example: "Check",
+        help: "Inspect selected meshes for invalid faces, open or non-manifold edges, and inconsistent winding.",
+    },
+    CommandSpec {
         name: "Zoom", component: "", example: "Zoom Selected",
         help: "Frame selected or visible geometry. Use Zoom Factor n or Zoom Target x y z to adjust the view.",
     },
@@ -599,6 +603,7 @@ pub struct CommandPalette {
     focus: bool,
     primary_curve: Option<NodeId>,
     second_rail: Option<NodeId>,
+    mesh_report: Option<String>,
 }
 
 impl CommandPalette {
@@ -629,6 +634,27 @@ impl CommandPalette {
         selection: &BTreeSet<NodeId>,
         viewport: &mut crate::viewport::ViewportPanel,
     ) -> Option<CommandResult> {
+        if let Some(report) = &self.mesh_report {
+            let mut report_open = true;
+            egui::Window::new("Mesh Check")
+                .id(egui::Id::new("mantis_mesh_check"))
+                .open(&mut report_open)
+                .default_width(440.0)
+                .show(ctx, |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(310.0)
+                        .show(ui, |ui| {
+                            ui.label(report);
+                        });
+                    ui.separator();
+                    if ui.button("Copy report").clicked() {
+                        ctx.copy_text(report.clone());
+                    }
+                });
+            if !report_open {
+                self.mesh_report = None;
+            }
+        }
         if !self.open {
             return None;
         }
@@ -799,6 +825,15 @@ impl CommandPalette {
                 Ok((spec, options)) if spec.name == "NamedSelections" => viewport
                     .named_selection_command(selection, &options)
                     .map(|(selection, message)| CommandResult { selection, message }),
+                Ok((spec, options)) if spec.name == "Check" => {
+                    check_mesh_selection(doc, selection, &options).map(|(count, report)| {
+                        self.mesh_report = Some(report);
+                        CommandResult {
+                            selection: selection.clone(),
+                            message: format!("Checked {count} mesh object(s)."),
+                        }
+                    })
+                }
                 Ok(_) => execute_with_target(
                     doc,
                     selection,
@@ -827,6 +862,96 @@ impl CommandPalette {
 pub struct CommandResult {
     pub selection: BTreeSet<NodeId>,
     pub message: String,
+}
+
+fn check_mesh_selection(
+    doc: &mut Document,
+    selection: &BTreeSet<NodeId>,
+    args: &[&str],
+) -> Result<(usize, String), String> {
+    const MAX_MESHES: usize = 16;
+    let tolerance = match args {
+        [] => 1e-7,
+        [value] => value
+            .parse::<f64>()
+            .ok()
+            .filter(|value| (1e-9..=1.0).contains(value))
+            .ok_or("Use a tolerance from 1e-9 to 1 model unit.")?,
+        _ => return Err("Use Check with an optional tolerance.".into()),
+    };
+    doc.evaluate();
+    let graph = doc.display_graph();
+    let mut blocks = Vec::new();
+    for &node in selection {
+        let Some(outputs) = doc.last_eval.outputs.get(&node) else {
+            continue;
+        };
+        let label = graph
+            .nodes
+            .get(&node)
+            .and_then(|node| doc.registry.get(&node.type_name))
+            .map_or("Mesh", |component| component.label());
+        let mut remaining: Vec<_> = outputs.iter().rev().collect();
+        let mut index = 0;
+        while let Some(value) = remaining.pop() {
+            let mesh = match value {
+                Value::Mesh(mesh) => mesh,
+                Value::List(values) => {
+                    remaining.extend(values.iter().rev());
+                    continue;
+                }
+                _ => continue,
+            };
+            if blocks.len() == MAX_MESHES {
+                return Err(format!("Select up to {MAX_MESHES} meshes for one check."));
+            }
+            index += 1;
+            let heading = format!("{label} · {node} · Mesh {index}");
+            let details = match mantis_kernel::solid::check_mesh(mesh, tolerance) {
+                Ok(report) => {
+                    let mut lines = vec![format!(
+                        "{} vertices · {} triangles",
+                        report.vertices, report.triangles
+                    )];
+                    if report.triangles == 0 {
+                        lines.push("No faces".into());
+                    }
+                    let findings = [
+                        (report.invalid_vertices, "invalid vertices"),
+                        (report.invalid_triangles, "faces with invalid vertices"),
+                        (report.degenerate_triangles, "degenerate faces"),
+                        (report.duplicate_triangles, "duplicate faces"),
+                        (report.boundary_edges, "open boundary edges"),
+                        (report.non_manifold_edges, "non-manifold edges"),
+                        (report.inconsistent_edges, "edges with inconsistent winding"),
+                        (report.invalid_normals, "invalid vertex normals"),
+                    ];
+                    for (count, label) in findings {
+                        if count > 0 {
+                            lines.push(format!("{count} {label}"));
+                        }
+                    }
+                    if report.missing_normals {
+                        lines.push("Vertex normals are missing or incomplete".into());
+                    }
+                    if lines.len() == 1 {
+                        lines.push("No face or edge problems found".into());
+                    }
+                    lines.join("\n")
+                }
+                Err(error) => error,
+            };
+            blocks.push(format!("{heading}\n{details}"));
+        }
+    }
+    if blocks.is_empty() {
+        return Err("Select one or more meshes in the viewport or graph.".into());
+    }
+    let count = blocks.len();
+    Ok((
+        count,
+        format!("Edge tolerance {tolerance:e}\n\n{}", blocks.join("\n\n")),
+    ))
 }
 
 /// Export the same preview-enabled meshes shown by the viewport. Appending
@@ -2908,6 +3033,26 @@ mod tests {
         assert!(execute(&mut d, &body, "MeshTrimPlane 0 0 1 0 0 0").is_err());
         assert_eq!(d.graph, before);
     }
+    #[test]
+    fn mesh_check_reports_closed_and_open_meshes_without_editing_the_graph() {
+        let mut d = doc();
+        let solid = run(&mut d, &BTreeSet::new(), "Box 2 2 2");
+        let profile = run(&mut d, &BTreeSet::new(), "Rectangle 3 4");
+        let surface = run(&mut d, &profile, "PlanarSrf");
+        let both = solid.union(&surface).copied().collect();
+        let before = d.graph.clone();
+        let pending = d.pending.clone();
+        let (count, report) = check_mesh_selection(&mut d, &both, &[]).unwrap();
+        assert_eq!(count, 2);
+        assert!(report.contains("12 triangles"));
+        assert!(report.contains("No face or edge problems found"));
+        assert!(report.contains("4 open boundary edges"));
+        assert!(check_mesh_selection(&mut d, &profile, &[]).is_err());
+        assert!(check_mesh_selection(&mut d, &both, &["NaN"]).is_err());
+        assert_eq!(d.pending, pending);
+        assert_eq!(d.graph, before);
+    }
+
     #[test]
     fn mesh_join_copy_and_split_preserve_sources_and_select_independent_results() {
         let mut d = doc();
