@@ -1,7 +1,7 @@
 use super::snapping::{self, Snap, SnapTarget, SNAP_DISTANCE};
-use super::{DrawingSettings, SceneGeom, SceneItem, ViewportProjection};
+use super::{selection_bounds, DrawingSettings, SceneItem, ViewportProjection};
 use mantis_graph::NodeId;
-use mantis_kernel::{BBox, Curve, KnotSpacing, Plane, Vec3};
+use mantis_kernel::{Curve, KnotSpacing, Plane, Vec3};
 use std::collections::BTreeSet;
 
 const MAX_PROFILE_POINTS: usize = 100;
@@ -240,14 +240,7 @@ impl Drawing {
             }
             return Ok(());
         }
-        let bounds = scene
-            .iter()
-            .filter(|item| self.translation_sources.contains(&item.node))
-            .fold(BBox::EMPTY, |bbox, item| match &item.geom {
-                SceneGeom::Mesh(mesh) => bbox.union(mesh.bbox()),
-                SceneGeom::Curve(curve) => bbox.union(curve.bbox()),
-                SceneGeom::Point(point) => bbox.union(BBox::from_points([point])),
-            });
+        let bounds = selection_bounds(scene, &self.translation_sources);
         if bounds.is_empty() || !bounds.center().is_finite() {
             return Err("The selected objects have no usable center. Click a base point.");
         }

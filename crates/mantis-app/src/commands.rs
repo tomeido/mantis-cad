@@ -518,6 +518,10 @@ const COMMANDS: &[CommandSpec] = &[
 
 const VIEW_COMMANDS: &[CommandSpec] = &[
     CommandSpec {
+        name: "Zoom", component: "", example: "Zoom Selected",
+        help: "Frame selected or visible geometry. Use Zoom Factor n or Zoom Target x y z to adjust the view.",
+    },
+    CommandSpec {
         name: "NamedView", component: "", example: "NamedView save Detail",
         help: "Save, update, restore, or delete a named camera view with its construction plane.",
     },
@@ -766,6 +770,12 @@ impl CommandPalette {
                 }
                 Ok((spec, options)) if spec.name == "NamedView" => viewport
                     .named_view_command(&options)
+                    .map(|message| CommandResult {
+                        selection: selection.clone(),
+                        message,
+                    }),
+                Ok((spec, options)) if spec.name == "Zoom" => viewport
+                    .zoom_command(selection, &options)
                     .map(|message| CommandResult {
                         selection: selection.clone(),
                         message,
@@ -2590,6 +2600,31 @@ mod tests {
             .unwrap()
             .is_empty());
         assert_eq!(d.graph, before);
+    }
+
+    #[test]
+    fn zoom_frames_selected_geometry_and_moves_the_view_target() {
+        let mut d = doc();
+        let line = run(&mut d, &BTreeSet::new(), "Line 10 5 0 14 5 0");
+        let _ = run(&mut d, &BTreeSet::new(), "Sphere 2");
+        d.evaluate();
+        let mut viewport = crate::viewport::ViewportPanel::new();
+        viewport.rebuild_scene(&d, &line);
+        viewport.zoom_command(&line, &["Selected"]).unwrap();
+        assert_eq!(viewport.camera.target, Vec3::new(12.0, 5.0, 0.0));
+        let distance = viewport.camera.distance;
+        viewport.zoom_command(&line, &["Factor", "2"]).unwrap();
+        assert!((viewport.camera.distance - distance / 2.0).abs() < 1e-9);
+        assert!(viewport
+            .zoom_command(&line, &["Target", "8", "9", "0", "-1"])
+            .is_err());
+        assert_eq!(viewport.camera.target, Vec3::new(12.0, 5.0, 0.0));
+        viewport
+            .zoom_command(&line, &["Target", "8", "9", "0"])
+            .unwrap();
+        assert_eq!(viewport.camera.target, Vec3::new(8.0, 9.0, 0.0));
+        viewport.zoom_command(&line, &["Extents"]).unwrap();
+        assert_ne!(viewport.camera.target, Vec3::new(12.0, 5.0, 0.0));
     }
 
     #[test]
