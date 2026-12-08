@@ -1,6 +1,8 @@
 //! Rhino-style command recipes, compiled into ordinary editable graph nodes.
 //! A recipe is evaluated before committing and is one undoable document action.
 
+mod align;
+
 use crate::state::Document;
 use crate::util::new_node_id;
 use mantis_graph::{Evaluator, GraphOp, NodeId, ParamValue, Value};
@@ -385,6 +387,12 @@ const COMMANDS: &[CommandSpec] = &[
         component: "scale_axes",
         example: "SetPt z 5",
         help: "Set one or more coordinates of selected geometry. Use x, y, z, xy, xz, yz, or xyz, then values in axis order. Add CPlane for local coordinates or Copy to keep the originals.",
+    },
+    CommandSpec {
+        name: "Align",
+        component: "move",
+        example: "Align Left",
+        help: "Move objects by their bounds using Left, Right, Bottom, Top, HorizCenter, VertCenter, or Concentric. Add an optional world XYZ reference point and CPlane or World.",
     },
     CommandSpec {
         name: "Orient",
@@ -1530,8 +1538,25 @@ fn execute_with_context(
     let mut interpolation_degree = None;
     let mut interpolation_spacing = None;
     let mut interpolation_closed = false;
+    let mut alignment_options = None;
     let numeric_args = match spec.name {
         "Match" | "ArrayCrv" => &[],
+        "Align" => {
+            let (mode, reference) = args
+                .split_first()
+                .ok_or("Supply an alignment mode, such as Align Left.")?;
+            let mode = align::Alignment::parse(mode)?;
+            let (reference, local) = match reference.split_last() {
+                Some((frame, rest)) if frame.eq_ignore_ascii_case("world") => (rest, false),
+                Some((frame, rest)) if frame.eq_ignore_ascii_case("cplane") => (rest, true),
+                _ => (reference, true),
+            };
+            if !matches!(reference.len(), 0 | 3) {
+                return Err("Supply either no reference or a world XYZ point for Align.".into());
+            }
+            alignment_options = Some((mode, local));
+            reference
+        }
         "InterpCrv" => {
             let mut remaining = args.as_slice();
             while let Some((option, rest)) = remaining.split_first() {
@@ -1741,7 +1766,7 @@ fn execute_with_context(
             return Err("Supply 2 to 100 points as x y z triples.".into())
         }
         "Mirror" | "ProjectToCPlane" | "Orient" | "Orient3Pt" | "ExtractWireframe" | "Match"
-        | "CurveBoolean" | "ArrayCrv" => {}
+        | "CurveBoolean" | "ArrayCrv" | "Align" => {}
         _ => arity(&[0])?,
     }
     if closed_polyline && nums.len() < 9 {
@@ -1887,6 +1912,22 @@ fn execute_with_context(
             return Err("Select at most 256 nodes for one command.".into());
         }
     }
+    let alignment_motions = if let Some((mode, local)) = alignment_options {
+        use mantis_kernel::{Plane, Vec3};
+        let plane = if local {
+            construction_plane.unwrap_or_else(Plane::world_xy)
+        } else {
+            Plane::world_xy()
+        };
+        let reference = if let [x, y, z] = nums.as_slice() {
+            Some(Vec3::new(*x, *y, *z))
+        } else {
+            None
+        };
+        mode.motions(doc, &selected, plane, reference)?
+    } else {
+        BTreeMap::new()
+    };
     let curve_boolean_segments = if curve_boolean {
         if !(2..=32).contains(&selected.len()) {
             return Err("Select two to 32 closed coplanar curve nodes.".into());
@@ -2109,6 +2150,7 @@ fn execute_with_context(
             | "Scale2D"
             | "ScaleNU"
             | "SetPt"
+            | "Align"
             | "Mirror"
             | "Flip"
     );
@@ -2499,6 +2541,10 @@ fn execute_with_context(
                 }
             }
             "Move" | "Copy" => recipe.vector(id, 1, &nums, "motion"),
+            "Align" => {
+                let mantis_kernel::Vec3 { x, y, z } = alignment_motions[&source.unwrap()];
+                recipe.vector(id, 1, &[x, y, z], "alignment motion");
+            }
             "Rotate" => recipe.number(id, 2, nums[0].to_radians(), "angle radians"),
             "Scale" => {
                 if nums.len() == 4 {
@@ -2727,6 +2773,7 @@ fn execute_with_context(
         "Scale2D",
         "ScaleNU",
         "SetPt",
+        "Align",
         "Mirror",
         "ProjectToCPlane",
         "Reverse",
@@ -4051,6 +4098,58 @@ mod tests {
     }
 
     #[test]
+    fn align_moves_bounds_in_the_construction_plane_and_undoes_as_one_edit() {
+        let mut d = doc();
+        let empty = BTreeSet::new();
+        let line = run(&mut d, &empty, "Line 4 5 9 9 8 12");
+        let circle = run(&mut d, &empty, "Circle 2 0 13 2");
+        let objects: BTreeSet<_> = line.union(&circle).copied().collect();
+        let original = d.graph.clone();
+        let plane = mantis_kernel::Plane {
+            origin: Vec3::new(7.0, 8.0, 9.0),
+            x_axis: Vec3::Y,
+            y_axis: Vec3::Z,
+        };
+        let aligned =
+            execute_with_target(&mut d, &objects, "Align Left", None, None, Some(plane)).unwrap();
+        d.evaluate();
+        assert_eq!(aligned.selection.len(), 2);
+        for id in &aligned.selection {
+            let curve = d.last_eval.outputs[id][0].as_curve().unwrap();
+            assert!((curve.bbox().min.y - 5.0).abs() < 1e-12);
+        }
+        assert!(objects.iter().all(|id| !d.graph.nodes[id].preview()));
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, original);
+
+        let aligned = execute_with_target(
+            &mut d,
+            &objects,
+            "Align Concentric 40 21 30 CPlane",
+            None,
+            None,
+            Some(plane),
+        )
+        .unwrap();
+        d.evaluate();
+        for id in &aligned.selection {
+            let curve = d.last_eval.outputs[id][0].as_curve().unwrap();
+            let center = curve.bbox().center();
+            assert!((center.y - 21.0).abs() < 1e-12);
+            assert!((center.z - 30.0).abs() < 1e-12);
+            assert!(center.x < 10.0);
+        }
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, original);
+
+        let measure = run(&mut d, &circle, "Length");
+        let invalid = objects.union(&measure).copied().collect();
+        let before_invalid = d.graph.clone();
+        assert!(execute(&mut d, &invalid, "Align Right World").is_err());
+        assert_eq!(d.graph, before_invalid);
+    }
+
+    #[test]
     fn shared_layers_group_geometry_and_restore_visibility_with_undo() {
         use crate::viewport::{layers, ViewportPanel};
         let mut d = doc();
@@ -4151,7 +4250,7 @@ mod tests {
         for spec in COMMANDS {
             let mut d = doc();
             let selection = match spec.name {
-                "SetPt" => run(&mut d, &BTreeSet::new(), "Point 2 3 4"),
+                "SetPt" | "Align" => run(&mut d, &BTreeSet::new(), "Point 2 3 4"),
                 "BlendCurve" | "CurveContinuity" | "Match" => {
                     let a = run(&mut d, &BTreeSet::new(), "Line 0 0 0 2 0 0");
                     let b = run(&mut d, &BTreeSet::new(), "Line 4 1 0 6 1 0");

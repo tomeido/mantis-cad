@@ -68,6 +68,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 3차원 회전 | `Rotate3D 1 2 3 1 3 3 90` | 두 점을 잇는 임의 축을 중심으로 90도 회전 |
 | 방향별 배율 | `Scale1D 2 x`, `Scale2D 2 xy`, `ScaleNU 2 3 1` | 한 축, 한 평면, 또는 세 축에 서로 다른 배율 적용 |
 | 좌표 맞추기 | `SetPt z 5`, `SetPt xy 2 4 CPlane Copy` | 선택한 축의 좌표를 지정값으로 통일 |
+| 객체 정렬 | `Align Left`, `Align Concentric 0 0 0 World` | 객체를 이동해 경계 상자의 가장자리나 중심을 맞춤 |
 | 거리·각도·곡률 반지름 | `Distance`, `Angle`, `Radius 0.5` | 두 점 사이 거리, 두 방향 사이 각도, 곡선 위치의 곡률 반지름 측정 |
 | 기준점 정렬 | `Orient`, `Orient3Pt` | 기준점과 목표점으로 선택 형상의 위치와 방향 맞추기 |
 | 대칭 | `Mirror yz`, `Mirror 3Point 2 0 0 2 1 0 2 0 1` | 세계 평면 또는 세 점으로 정한 평면을 기준으로 대칭 |
@@ -201,6 +202,13 @@ XZ, YZ, XY에 해당하는 평면을 사용합니다.
 뷰포트에서는 **SetPt** 도구를 열고 맞출 축을 고른 뒤 클릭하거나 스냅으로 기준점을
 지정할 수 있습니다. 포인터 옆에 현재 작업 평면의 좌표가 표시됩니다.
 [Rhino SetPt 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/setpt.htm)
+
+`Align Left`는 현재 작업 평면에서 선택 객체의 경계 상자 왼쪽을 전체 선택 범위의
+왼쪽에 맞춥니다. `Right`, `Bottom`, `Top`, `HorizCenter`, `VertCenter`,
+`Concentric`도 사용할 수 있습니다. 선택적으로 세계 XYZ 기준점을 입력하고 끝에
+`World`를 붙이면 세계 축을 사용합니다. 정렬에서 쓰지 않는 축의 좌표와 각 객체의
+치수는 유지됩니다. 호와 NURBS 곡선의 경계는 샘플에서 계산됩니다.
+[Rhino Align 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/align.htm)
 
 같은 평면의 닫힌 곡선 2개 이상을 선택하고 `CurveBoolean Union` 또는
 `CurveBoolean Intersection`을 실행합니다. `CurveBoolean Difference`는 명령 창에서 고른

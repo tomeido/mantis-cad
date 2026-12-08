@@ -3,37 +3,7 @@
 use super::{util, FnComponent};
 use crate::component::{Component, PortSpec};
 use crate::value::{Value, ValueKind};
-use mantis_kernel::BBox;
 use std::sync::Arc;
-
-/// Grow `b` by the extent of one value (recurses into lists).
-fn include_bbox(v: &Value, b: &mut BBox) -> Result<(), String> {
-    match v {
-        Value::Vector(p) => {
-            b.include(*p);
-            Ok(())
-        }
-        Value::Plane(p) => {
-            b.include(p.origin);
-            Ok(())
-        }
-        Value::Curve(c) => {
-            *b = b.union(c.bbox());
-            Ok(())
-        }
-        Value::Mesh(m) => {
-            *b = b.union(m.bbox());
-            Ok(())
-        }
-        Value::List(l) => {
-            for e in l {
-                include_bbox(e, b)?;
-            }
-            Ok(())
-        }
-        other => Err(format!("bbox: unsupported input {}", other.describe())),
-    }
-}
 
 /// Approximate serialized byte size of a value (see `data_size`).
 pub(super) fn approx_size(v: &Value) -> usize {
@@ -65,8 +35,7 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
             eval: |inputs, _| {
                 let g = util::any(inputs, 0, "geometry")?;
-                let mut b = BBox::EMPTY;
-                include_bbox(g, &mut b)?;
+                let b = g.geometry_bounds(None)?;
                 if b.is_empty() {
                     return Err("bbox: geometry has no extent".into());
                 }
