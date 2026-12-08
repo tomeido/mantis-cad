@@ -38,6 +38,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 회전면 | `Revolve 360` | 선택한 곡선, 원점을 지나는 Z축 |
 | 로프트 | `Loft` | 선택한 단면 곡선들을 연결 |
 | 단일 레일 스윕 | `Sweep1 32` | 레일을 따라 하나 이상의 단면을 이동하고 단면 사이를 연결 |
+| 이중 레일 스윕 | `Sweep2 32` | 두 레일을 경계로 삼아 하나 이상의 단면을 연결 |
 | 파이프 | `Pipe 0.5` | 선택한 경로 곡선, 관반지름 |
 | 평면 | `PlanarSrf` | 선택한 닫힌 평면 곡선 |
 | 이동·복사 | `Move 10 0 0`, `Copy 10 0 0` | 선택 형상, XYZ 이동량 |
@@ -110,6 +111,12 @@ Loft의 단면 순서는 노드 위치의 위→아래, 같은 높이에서는 �
 하며, 여러 단면은 모두 열려 있거나 모두 닫혀 있어야 합니다. 열린 단면끼리는 접점이
 모두 끝점에 있거나 모두 내부에 있어야 합니다.
 
+`Sweep2`는 두 열린 레일을 메시의 양쪽 경계로 사용합니다. 예를 들어
+`Line 0 0 0 0 5 0`과 `Line 3 0 0 4 5 0`을 레일로, `Line 0 0 0 3 0 0`을
+단면으로 만든 뒤 세 노드를 선택합니다. 명령 창에서 두 레일을 지정하고
+`Sweep2 32`를 실행합니다. 열린 단면의 양 끝이 각각 레일에 닿아야 하며
+여러 단면의 접점 순서가 두 레일에서 일치해야 합니다. 단면은 레일 사이 폭에 맞춰 커지거나 작아집니다.
+
 원형 배열은 회전축에서 떨어진 형상으로 시작합니다. 예를 들어 `Circle 1` →
 `Move 5 0 0` → `ArrayPolar 6 360`이면 원 6개가 축 둘레에 배치됩니다.
 회전면은 `Line 3 0 0 3 0 5` → `Revolve 360`처럼 축 옆의 세로 단면을 사용합니다.
@@ -131,7 +138,7 @@ CATIA식 모델 탐색·주요 치수 편집과 Alias식 제브라·곡선 품�
 
 ## Grasshopper식 노드
 
-**52종의 명령과 95종의 컴포넌트**를 제공합니다.
+**53종의 명령과 96종의 컴포넌트**를 제공합니다.
 0.2.0에는 메시 Boolean 3종, 평면 Trim/Split, CAD Geometry, Stored List를 추가했습니다.
 캔버스 추가 메뉴에서 이름 또는 카테고리로 검색하고 출력 포트를 입력 포트에 연결합니다.
 
@@ -200,6 +207,7 @@ Sweep1은 단면의 방향을 레일을 따라 운반해 메시를 만듭니다.
 [ExtrudeCrv](https://docs.mcneel.com/rhino/8/help/en-us/commands/extrudecrv.htm),
 [Loft](https://docs.mcneel.com/rhino/8/help/en-us/commands/loft.htm),
 [Sweep1](https://docs.mcneel.com/rhino/8/help/en-us/commands/sweep1.htm),
+[Sweep2](https://docs.mcneel.com/rhino/8/help/en-us/commands/sweep2.htm),
 [Array](https://docs.mcneel.com/rhino/8/help/en-us/commands/array.htm),
 [Join](https://docs.mcneel.com/rhino/8/help/en-us/commands/joincopy.htm),
 [Explode](https://docs.mcneel.com/rhino/8/help/en-us/commands/explode.htm),

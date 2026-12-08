@@ -4,6 +4,9 @@ use crate::curve::{curve_intersections, CurveIntersection};
 use crate::math::EPS;
 use crate::{Curve, Mat4, Mesh, Vec3};
 
+mod two;
+pub use two::sweep_two;
+
 const MAX_SECTIONS: usize = 32;
 const MAX_VERTICES: usize = 513 * 513;
 const PARAM_EPS: f64 = 1e-9;
@@ -297,6 +300,17 @@ pub fn sweep_one(
             mesh.positions.push(position);
         }
     }
+    append_sweep_faces(&mut mesh, rows, cols, closed_rail, closed_section);
+    Ok(mesh)
+}
+
+fn append_sweep_faces(
+    mesh: &mut Mesh,
+    rows: usize,
+    cols: usize,
+    closed_rail: bool,
+    closed_section: bool,
+) {
     for i in 0..rows - usize::from(!closed_rail) {
         for j in 0..cols - usize::from(!closed_section) {
             let next_row = (i + 1) % rows;
@@ -309,5 +323,4 @@ pub fn sweep_one(
         }
     }
     mesh.recompute_normals();
-    Ok(mesh)
 }

@@ -3,7 +3,7 @@
 use super::{util, FnComponent};
 use crate::component::{Component, PortSpec};
 use crate::value::{Value, ValueKind};
-use mantis_kernel::sweep::sweep_one;
+use mantis_kernel::sweep::{sweep_one, sweep_two};
 use mantis_kernel::{ops, Mesh, Plane, Vec3};
 use std::sync::Arc;
 
@@ -120,6 +120,43 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
                 let section_segments = util::segments(inputs, 3, "section_segments", 3)?;
                 let tolerance = util::positive(inputs, 4, "tolerance")?;
                 let mesh = sweep_one(&rail, &sections, rail_segments, section_segments, tolerance)?;
+                Ok(vec![Value::Mesh(Arc::new(mesh))])
+            },
+        }),
+        Arc::new(FnComponent {
+            type_name: "sweep_two",
+            label: "Sweep 2 Rails",
+            category: "Surface",
+            inputs: || {
+                vec![
+                    PortSpec::item("rail_a", ValueKind::Curve),
+                    PortSpec::item("rail_b", ValueKind::Curve),
+                    PortSpec::list("sections", ValueKind::Curve),
+                    PortSpec::item_default("rail_segments", ValueKind::Number, Value::Number(32.0)),
+                    PortSpec::item_default(
+                        "section_segments",
+                        ValueKind::Number,
+                        Value::Number(32.0),
+                    ),
+                    PortSpec::item_default("tolerance", ValueKind::Number, Value::Number(0.001)),
+                ]
+            },
+            outputs: mesh_out,
+            eval: |inputs, _| {
+                let first = util::curve(inputs, 0, "rail_a")?;
+                let second = util::curve(inputs, 1, "rail_b")?;
+                let sections = util::curves(inputs, 2, "sections")?;
+                let rail_segments = util::segments(inputs, 3, "rail_segments", 3)?;
+                let section_segments = util::segments(inputs, 4, "section_segments", 3)?;
+                let tolerance = util::positive(inputs, 5, "tolerance")?;
+                let mesh = sweep_two(
+                    &first,
+                    &second,
+                    &sections,
+                    rail_segments,
+                    section_segments,
+                    tolerance,
+                )?;
                 Ok(vec![Value::Mesh(Arc::new(mesh))])
             },
         }),
