@@ -4,14 +4,13 @@ use std::collections::BTreeMap;
 
 const MAX_TRIANGLES: usize = 32_768;
 
-/// Recalculate vertex normals from the stored face winding.
-pub fn rebuild_mesh_normals(mesh: &Mesh) -> Result<Mesh, String> {
+fn validate_mesh(mesh: &Mesh, operation: &str) -> Result<(), String> {
     if mesh.indices.is_empty()
         || mesh.triangle_count() > MAX_TRIANGLES
         || mesh.vertex_count() > MAX_TRIANGLES * 3
     {
         return Err(format!(
-            "Rebuild Mesh Normals requires 1 to {MAX_TRIANGLES} triangles."
+            "{operation} requires 1 to {MAX_TRIANGLES} triangles."
         ));
     }
     if mesh.positions.iter().any(|point| {
@@ -22,13 +21,37 @@ pub fn rebuild_mesh_normals(mesh: &Mesh) -> Result<Mesh, String> {
         .flatten()
         .any(|&id| id as usize >= mesh.positions.len())
     {
-        return Err(
-            "Rebuild Mesh Normals requires valid face indices and finite vertices within ±1e9."
-                .into(),
-        );
+        return Err(format!(
+            "{operation} requires valid face indices and finite vertices within ±1e9."
+        ));
     }
+    Ok(())
+}
+
+/// Recalculate vertex normals from the stored face winding.
+pub fn rebuild_mesh_normals(mesh: &Mesh) -> Result<Mesh, String> {
+    validate_mesh(mesh, "Rebuild Mesh Normals")?;
     let mut output = mesh.clone();
     output.recompute_normals();
+    Ok(output)
+}
+
+/// Reverse the face winding and vertex normals without moving mesh positions.
+pub fn flip_mesh(mesh: &Mesh) -> Result<Mesh, String> {
+    validate_mesh(mesh, "Flip")?;
+    let mut output = mesh.clone();
+    for triangle in &mut output.indices {
+        triangle.swap(1, 2);
+    }
+    if output.normals.len() == output.positions.len()
+        && output.normals.iter().all(|normal| normal.is_finite())
+    {
+        for normal in &mut output.normals {
+            *normal = -*normal;
+        }
+    } else {
+        output.recompute_normals();
+    }
     Ok(output)
 }
 
@@ -102,6 +125,24 @@ pub fn unify_mesh_normals(mesh: &Mesh, tolerance: f64) -> Result<Mesh, String> {
 mod tests {
     use super::*;
     use crate::{Plane, Vec3};
+
+    #[test]
+    fn flip_changes_winding_and_normals_without_moving_vertices() {
+        let initial = Mesh::box_mesh(&Plane::world_xy(), 2.0, 3.0, 4.0);
+        let flipped = flip_mesh(&initial).unwrap();
+        assert_eq!(flipped.positions, initial.positions);
+        assert_eq!(
+            flipped.normals,
+            initial.normals.iter().map(|&n| -n).collect::<Vec<_>>()
+        );
+        assert!((flipped.volume() + initial.volume()).abs() < 1e-10);
+        assert_eq!(flip_mesh(&flipped).unwrap(), initial);
+        let missing = Mesh {
+            normals: Vec::new(),
+            ..initial
+        };
+        assert_eq!(flip_mesh(&missing).unwrap(), flipped);
+    }
 
     #[test]
     fn rebuild_respects_winding_and_unify_repairs_a_reversed_face_across_a_flat_seam() {

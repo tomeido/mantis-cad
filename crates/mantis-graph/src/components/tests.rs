@@ -103,6 +103,7 @@ const FROZEN_TYPE_NAMES: &[&str] = &[
     "rectangle",
     "end_points",
     "reverse_curve",
+    "flip_geometry",
     "join_curves",
     "explode_curves",
     "subcurve",
@@ -186,7 +187,7 @@ fn registry_contains_all_frozen_type_names() {
         // Port specs must be constructible without panicking.
         let _ = (c.inputs(), c.outputs());
     }
-    assert_eq!(FROZEN_TYPE_NAMES.len(), 130);
+    assert_eq!(FROZEN_TYPE_NAMES.len(), 131);
     assert_eq!(reg.iter().count(), FROZEN_TYPE_NAMES.len());
 }
 

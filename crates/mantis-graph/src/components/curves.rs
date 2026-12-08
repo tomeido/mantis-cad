@@ -577,10 +577,7 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             outputs: || vec![PortSpec::item("curve", ValueKind::Curve)],
             eval: |inputs, _| {
                 let curve = util::curve(inputs, 0, "curve")?;
-                util::finite_geometry(&Value::Curve(curve.clone()))?;
-                let reversed = Value::Curve(Arc::new(curve.reversed()?));
-                util::finite_geometry(&reversed)?;
-                Ok(vec![reversed])
+                Ok(vec![util::reversed_curve(&curve)?])
             },
         }),
     ]

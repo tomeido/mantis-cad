@@ -75,6 +75,23 @@ fn array_count(inputs: &[Value], index: usize, geometry: &Value) -> Result<usize
 pub(crate) fn all() -> Vec<Arc<dyn Component>> {
     vec![
         Arc::new(FnComponent {
+            type_name: "flip_geometry",
+            label: "Flip Geometry",
+            category: "Transform",
+            inputs: || vec![geo_in()],
+            outputs: geo_out,
+            eval: |inputs, _| {
+                let result = match util::any(inputs, 0, "geometry")? {
+                    Value::Curve(curve) => util::reversed_curve(curve)?,
+                    Value::Mesh(mesh) => {
+                        Value::Mesh(Arc::new(mantis_kernel::solid::flip_mesh(mesh)?))
+                    }
+                    _ => return Err("Flip requires a curve or mesh.".into()),
+                };
+                Ok(vec![result])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "project_to_cplane",
             label: "Project to CPlane",
             category: "Transform",

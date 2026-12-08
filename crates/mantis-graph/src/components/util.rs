@@ -141,6 +141,13 @@ pub(crate) fn mesh(inputs: &[Value], i: usize, name: &str) -> Result<Arc<Mesh>, 
         .ok_or_else(|| format!("input {name}: expected Mesh, got {}", v.describe()))
 }
 
+pub(crate) fn reversed_curve(curve: &Arc<Curve>) -> Result<Value, String> {
+    finite_geometry(&Value::Curve(Arc::clone(curve)))?;
+    let reversed = Value::Curve(Arc::new(curve.reversed()?));
+    finite_geometry(&reversed)?;
+    Ok(reversed)
+}
+
 /// Whole-list access (engine wraps scalars on `Access::List` ports).
 pub(crate) fn list<'a>(inputs: &'a [Value], i: usize, name: &str) -> Result<&'a [Value], String> {
     match any(inputs, i, name)? {

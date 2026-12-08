@@ -19,7 +19,7 @@ mod offset;
 mod sections;
 pub use edges::{mesh_border, mesh_edge_segments, mesh_wireframe, MeshEdgeKind};
 pub use mesh_check::{check_mesh, MeshCheck};
-pub use mesh_normals::{rebuild_mesh_normals, unify_mesh_normals};
+pub use mesh_normals::{flip_mesh, rebuild_mesh_normals, unify_mesh_normals};
 pub use mesh_parts::{join_meshes, split_disjoint_mesh};
 pub use offset::offset_mesh;
 pub use sections::MeshSections;
