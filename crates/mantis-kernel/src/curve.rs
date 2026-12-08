@@ -792,6 +792,19 @@ impl Curve {
     /// converted to an exact rational-quadratic NURBS (the transform of a
     /// circle under any affine map is an ellipse, represented exactly).
     /// Perspective components of `m` are not supported (affine assumed).
+    /// Construct an exact quadratic rational ellipse in the given plane.
+    pub fn ellipse(plane: &Plane, x_radius: f64, y_radius: f64) -> Curve {
+        if x_radius == y_radius {
+            return Curve::Circle {
+                plane: *plane,
+                radius: x_radius,
+            };
+        }
+        let circle = arc_to_nurbs(plane, 1.0, 0.0, std::f64::consts::TAU);
+        let transform = Mat4::scaling_in_plane(plane, Vec3::new(x_radius, y_radius, 1.0));
+        Curve::Nurbs(transform_nurbs(&circle, &transform))
+    }
+
     pub fn transformed(&self, m: &Mat4) -> Curve {
         match self {
             Curve::Line { a, b } => Curve::Line {
@@ -1321,6 +1334,21 @@ mod tests {
                 assert!(points[1].distance(v(1.0, 0.0, 5.0)) < 1e-12);
             }
             other => panic!("expected Polyline, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn exact_ellipse_evaluates_in_its_plane() {
+        let plane = Plane::from_normal(Vec3::new(3.0, 7.0, -2.0), Vec3::new(1.0, 2.0, 3.0));
+        let ellipse = Curve::ellipse(&plane, 5.0, 2.0);
+        assert!(matches!(ellipse, Curve::Nurbs(_)));
+        assert!(ellipse.is_closed());
+        for i in 0..=20 {
+            let delta = ellipse.point_at(i as f64 / 20.0) - plane.origin;
+            let x = delta.dot(plane.x_axis) / 5.0;
+            let y = delta.dot(plane.y_axis) / 2.0;
+            assert!(delta.dot(plane.normal()).abs() < 1e-12);
+            assert!((x * x + y * y - 1.0).abs() < 1e-12);
         }
     }
 

@@ -498,6 +498,8 @@ def exercise_joined_profile(base_url: str, session_id: str, timeout: float) -> d
         ("Contour 1 z", "mesh_contours", 1),
         ("Line 2 3 1 4 5 2", "line", 1),
         ("ProjectToCPlane xy", "project_to_cplane", 1),
+        ("Ellipse 5 3", "ellipse", 1),
+        ("Polygon 6 5 circumscribed", "regular_polygon", 1),
         ("Distance 0 0 0 3 4 0", "distance", 1),
         ("Angle 0 0 0 1 0 0 0 0 0 0 1 0", "angle_between_lines", 1),
         ("Circle 2", "circle", 1),
