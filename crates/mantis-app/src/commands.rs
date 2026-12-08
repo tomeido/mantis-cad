@@ -425,6 +425,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "two curves, first end to second start: optional gap, angle (degrees), curvature tolerances; ordered top to bottom, then left to right",
     },
     CommandSpec {
+        name: "Match",
+        component: "match_curve_ends",
+        example: "Match tangent",
+        help: "Match one open curve end to the other curve. Options: position/tangent/curvature and optional source and reference closest/start/end.",
+    },
+    CommandSpec {
         name: "BlendCurve",
         component: "blend_curve",
         example: "BlendCurve 1",
@@ -596,6 +602,7 @@ impl CommandPalette {
                     "Sweep1" => Some((false, "Rail curve. The other selected curves are sections.")),
                     "Sweep2" => Some((true, "Choose the first and second rail. The other selected curves are sections.")),
                     "Project" | "Pull" => Some((false, "Target mesh. The other selected nodes are points or curves.")),
+                    "Match" => Some((false, "Curve to edit. The other curve provides the reference endpoint.")),
                     _ => None,
                 });
                 if let Some((two_rails, primary_label)) = primary_label.filter(|(two, _)| selection.len() >= 2 + usize::from(*two)) {
@@ -1025,10 +1032,39 @@ fn execute_with_target(
         && args
             .first()
             .is_some_and(|argument| argument.eq_ignore_ascii_case("closed"));
+    let match_options =
+        if spec.name == "Match" {
+            arity(&[0, 1, 2, 3])?;
+            args.iter()
+                .enumerate()
+                .map(|(i, option)| {
+                    let option = option.to_ascii_lowercase();
+                    if i == 0 {
+                        match option.as_str() {
+                            "position" | "g0" => Ok(0.0),
+                            "tangent" | "tangency" | "g1" => Ok(1.0),
+                            "curvature" | "g2" => Ok(2.0),
+                            _ => Err("Match continuity must be position, tangent, or curvature."
+                                .to_owned()),
+                        }
+                    } else {
+                        match option.as_str() {
+                            "closest" | "auto" => Ok(0.0),
+                            "start" => Ok(1.0),
+                            "end" => Ok(2.0),
+                            _ => Err("Match endpoints must be closest, start, or end.".to_owned()),
+                        }
+                    }
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        } else {
+            Vec::new()
+        };
     let mut interpolation_degree = None;
     let mut interpolation_spacing = None;
     let mut interpolation_closed = false;
     let numeric_args = match spec.name {
+        "Match" => &[],
         "InterpCrv" => {
             let mut remaining = args.as_slice();
             while let Some((option, rest)) = remaining.split_first() {
@@ -1194,7 +1230,7 @@ fn execute_with_target(
         "Polyline" | "Curve" | "InterpCrv" => {
             return Err("Supply 2 to 100 points as x y z triples.".into())
         }
-        "Mirror" | "ProjectToCPlane" | "Orient" | "Orient3Pt" | "ExtractWireframe" => {}
+        "Mirror" | "ProjectToCPlane" | "Orient" | "Orient3Pt" | "ExtractWireframe" | "Match" => {}
         _ => arity(&[0])?,
     }
     if closed_polyline && nums.len() < 9 {
@@ -1342,9 +1378,11 @@ fn execute_with_target(
     }
     let mut recipe = Recipe::default();
     let corner = matches!(spec.name, "Fillet" | "Chamfer");
+    let matching = spec.name == "Match";
     let curve_pair = corner || matches!(spec.name, "CurveContinuity" | "BlendCurve");
     let binary = spec.name.starts_with("MeshBoolean")
         || curve_pair
+        || matching
         || (spec.name == "Distance" && !creation);
     if binary && selected.len() != 2 {
         if spec.name == "Distance" {
@@ -1355,6 +1393,9 @@ fn execute_with_target(
         }
         if spec.name == "Chamfer" {
             return Err("Select exactly two line nodes for Chamfer.".into());
+        }
+        if matching {
+            return Err("Select two open curves and choose the curve to edit.".into());
         }
         if curve_pair {
             return Err("Select exactly two curve nodes; first end connects to second start (node order: top to bottom, then left to right).".into());
@@ -1407,7 +1448,7 @@ fn execute_with_target(
             return Err("Samples must be a whole number from 3 to 2048.".into());
         }
     }
-    let target = if by_cutter || sweep || mesh_projection {
+    let target = if by_cutter || sweep || mesh_projection || matching {
         Some(
             target
                 .filter(|node| selected.contains(node))
@@ -1462,7 +1503,12 @@ fn execute_with_target(
             recipe.wire(source, id, 0);
         }
         if binary {
-            recipe.wire(selected[1], id, 1);
+            let reference = if matching && source == Some(selected[1]) {
+                selected[0]
+            } else {
+                selected[1]
+            };
+            recipe.wire(reference, id, 1);
         }
         match spec.name {
             "Project" | "Pull" => {
@@ -1911,6 +1957,13 @@ fn execute_with_target(
                     recipe.number(id, 4, nums[2], "curvature tolerance");
                 }
             }
+            "Match" => {
+                let labels = ["match continuity", "source end", "reference end"];
+                for (i, (&option, label)) in match_options.iter().zip(labels).enumerate() {
+                    recipe.number(id, i as u16 + 2, option, label);
+                }
+                recipe.param(target.unwrap(), "__preview", ParamValue::Bool(false));
+            }
             "BlendCurve" => {
                 if let Some(n) = nums.first() {
                     recipe.number(id, 2, *n, "tangent tension");
@@ -2174,6 +2227,39 @@ mod tests {
         assert!(!d.graph.nodes[outer.first().unwrap()]
             .params
             .contains_key("__preview"));
+    }
+
+    #[test]
+    fn match_command_uses_the_explicit_source_and_keeps_reference_visible() {
+        let mut d = doc();
+        let reference = run(&mut d, &BTreeSet::new(), "Line 3 1 0 7 1 0");
+        let source = run(&mut d, &BTreeSet::new(), "Line 0 0 0 2 0 0");
+        let reference_id = *reference.first().unwrap();
+        let source_id = *source.first().unwrap();
+        let selection = reference.union(&source).copied().collect();
+        let result = execute_with_target(
+            &mut d,
+            &selection,
+            "Match tangent end start",
+            Some(source_id),
+            None,
+            None,
+        )
+        .unwrap();
+        let curve = first(&mut d, &result.selection).as_curve().unwrap();
+        let reference = first(&mut d, &reference).as_curve().unwrap();
+        assert_eq!(curve.point_at(0.0), Vec3::ZERO);
+        assert!(
+            curve
+                .continuity_to(&reference, mantis_kernel::ContinuityTolerance::default())
+                .unwrap()
+                .g1
+        );
+        assert!(!d.graph.nodes[&source_id].preview());
+        assert!(d.graph.nodes[&reference_id].preview());
+        let installed = d.graph.clone();
+        assert!(execute(&mut d, &selection, "Match tangent middle").is_err());
+        assert_eq!(d.graph, installed);
     }
 
     #[test]
@@ -2682,7 +2768,7 @@ mod tests {
         for spec in COMMANDS {
             let mut d = doc();
             let selection = match spec.name {
-                "BlendCurve" | "CurveContinuity" => {
+                "BlendCurve" | "CurveContinuity" | "Match" => {
                     let a = run(&mut d, &BTreeSet::new(), "Line 0 0 0 2 0 0");
                     let b = run(&mut d, &BTreeSet::new(), "Line 4 1 0 6 1 0");
                     a.union(&b).copied().collect()
