@@ -374,13 +374,13 @@ const COMMANDS: &[CommandSpec] = &[
         name: "Scale1D",
         component: "scale_axes",
         example: "Scale1D 2 x",
-        help: "Scale selected geometry along x, y, or z. Optionally add center coordinates.",
+        help: "Scale selected geometry along x, y, or z. Add center coordinates or end with CPlane to use construction-plane axes.",
     },
     CommandSpec {
         name: "Scale2D",
         component: "scale_axes",
         example: "Scale2D 2 xy",
-        help: "Scale selected geometry in xy, xz, or yz. Optionally add center coordinates.",
+        help: "Scale selected geometry in xy, xz, or yz. Add center coordinates or end with CPlane to use construction-plane axes.",
     },
     CommandSpec {
         name: "ScaleNU",
@@ -585,7 +585,7 @@ const COMMANDS: &[CommandSpec] = &[
 const VIEW_COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "Gumball", component: "", example: "Gumball on",
-        help: "Show or hide the viewport handles for moving and rotating selected geometry.",
+        help: "Show or hide the viewport handles for moving, rotating, and scaling selected geometry.",
     },
     CommandSpec {
         name: "Group", component: "", example: "Group Assembly",
@@ -1512,6 +1512,14 @@ fn execute_with_context(
     if spatial_copy {
         args.pop();
     }
+    let directional_scale = matches!(spec.name, "Scale1D" | "Scale2D");
+    let scale_in_plane = directional_scale
+        && args
+            .last()
+            .is_some_and(|argument| argument.eq_ignore_ascii_case("cplane"));
+    if scale_in_plane {
+        args.pop();
+    }
     let mirror_by_points = spec.name == "Mirror"
         && args
             .first()
@@ -1552,7 +1560,6 @@ fn execute_with_context(
             _ => return Err("Section and Contour axis must be x, y, or z.".into()),
         };
     }
-    let directional_scale = matches!(spec.name, "Scale1D" | "Scale2D");
     let mut scale_axes = [true, false, false];
     if directional_scale {
         arity(&[1, 2, 4, 5])?;
@@ -2686,11 +2693,39 @@ fn execute_with_context(
                 } else {
                     ([nums[0], nums[1], nums[2]], &nums[3..])
                 };
-                if !center.is_empty() {
-                    let plane = recipe.add("xy_plane");
-                    recipe.param(plane, "__preview", ParamValue::Bool(false));
-                    recipe.vector(plane, 0, center, "scale center");
-                    recipe.wire(plane, id, 1);
+                if !center.is_empty() || scale_in_plane {
+                    use mantis_kernel::{Plane, Vec3};
+                    let frame = if scale_in_plane {
+                        construction_plane.unwrap_or_else(Plane::world_xy)
+                    } else {
+                        Plane::world_xy()
+                    };
+                    let world_aligned = frame.x_axis == Vec3::X && frame.y_axis == Vec3::Y;
+                    let plane_node = recipe.add(if world_aligned {
+                        "xy_plane"
+                    } else {
+                        "plane_axes"
+                    });
+                    recipe.param(plane_node, "__preview", ParamValue::Bool(false));
+                    let Vec3 { x, y, z } = frame.origin;
+                    let local_origin = [x, y, z];
+                    recipe.vector(
+                        plane_node,
+                        0,
+                        if center.is_empty() {
+                            &local_origin
+                        } else {
+                            center
+                        },
+                        "scale center",
+                    );
+                    if !world_aligned {
+                        let Vec3 { x, y, z } = frame.x_axis;
+                        recipe.vector(plane_node, 1, &[x, y, z], "x axis");
+                        let Vec3 { x, y, z } = frame.y_axis;
+                        recipe.vector(plane_node, 2, &[x, y, z], "y direction");
+                    }
+                    recipe.wire(plane_node, id, 1);
                 }
                 for (i, factor) in factors.into_iter().enumerate() {
                     if factor != 1.0 {
@@ -3609,6 +3644,25 @@ mod tests {
         let bounds = curve.bbox();
         assert!(bounds.min.distance(Vec3::new(-4., -6., 0.)) < 1e-10);
         assert!(bounds.max.distance(Vec3::new(4., 6., 0.)) < 1e-10);
+    }
+
+    #[test]
+    fn directional_scale_in_a_construction_plane_leaves_other_local_coordinates_fixed() {
+        let mut d = doc();
+        let line = run(&mut d, &BTreeSet::new(), "Line 0 1 2 0 3 6");
+        let frame = mantis_kernel::Plane {
+            origin: Vec3::new(0.0, 2.0, 4.0),
+            x_axis: Vec3::Y,
+            y_axis: Vec3::Z,
+        };
+        let before = d.graph.clone();
+        let result =
+            execute_viewport_command(&mut d, &line, "Scale1D 2 x CPlane", frame, None).unwrap();
+        let curve = first(&mut d, &result.selection).as_curve().unwrap();
+        assert_eq!(curve.point_at(0.0), Vec3::new(0.0, 0.0, 2.0));
+        assert_eq!(curve.point_at(1.0), Vec3::new(0.0, 4.0, 6.0));
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, before);
     }
 
     #[test]
