@@ -13,10 +13,6 @@ fn tolerance() -> PortSpec {
     PortSpec::item_default("tolerance", ValueKind::Number, Value::Number(1e-6))
 }
 
-fn line_input(name: &str) -> PortSpec {
-    PortSpec::item(name, ValueKind::Curve)
-}
-
 fn corner_result(
     inputs: &[Value],
     corner: LineCorner,
@@ -87,8 +83,8 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             category: "Curve",
             inputs: || {
                 vec![
-                    line_input("first"),
-                    line_input("second"),
+                    PortSpec::item("first", ValueKind::Curve),
+                    PortSpec::item("second", ValueKind::Curve),
                     PortSpec::item_default("radius", ValueKind::Number, Value::Number(1.0)),
                     tolerance(),
                 ]
@@ -105,8 +101,8 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             category: "Curve",
             inputs: || {
                 vec![
-                    line_input("first"),
-                    line_input("second"),
+                    PortSpec::item("first", ValueKind::Curve),
+                    PortSpec::item("second", ValueKind::Curve),
                     PortSpec::item_default("first distance", ValueKind::Number, Value::Number(1.0)),
                     PortSpec::item_default(
                         "second distance",
