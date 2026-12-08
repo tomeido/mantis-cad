@@ -4,12 +4,14 @@
 //! Camera/projection math is written with `mantis_kernel::Mat4` (f64) and
 //! converted to f32 column-major arrays right before upload.
 
+mod construction_plane;
 mod drawing;
 
 use crate::state::Document;
+pub use construction_plane::ConstructionPlanes;
 use drawing::{Drawing, Tool};
 use mantis_graph::{EvalOutput, Graph, NodeId, Value};
-use mantis_kernel::{BBox, Curve, Mat4, Mesh, Vec3};
+use mantis_kernel::{BBox, Curve, Mat4, Mesh, Plane, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
@@ -100,7 +102,7 @@ pub fn mat4_to_f32(m: &Mat4) -> [f32; 16] {
     out
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CameraView {
     #[default]
@@ -149,18 +151,6 @@ impl CameraView {
             Self::Back => Some(-Vec3::Y),
             Self::Right => Some(-Vec3::X),
             Self::Left => Some(Vec3::X),
-        }
-    }
-
-    fn grid_transform(self) -> Mat4 {
-        match self {
-            Self::Front | Self::Back => {
-                Mat4::rotation_axis(Vec3::ZERO, Vec3::X, std::f64::consts::FRAC_PI_2)
-            }
-            Self::Right | Self::Left => {
-                Mat4::rotation_axis(Vec3::ZERO, Vec3::Y, std::f64::consts::FRAC_PI_2)
-            }
-            _ => Mat4::identity(),
         }
     }
 }
@@ -1094,6 +1084,7 @@ pub fn destroy_gl(shared: &Arc<Mutex<ViewportShared>>, gl: &glow::Context) {
 /// Per-app viewport state (camera + shared GL handle + cached stats).
 pub struct ViewportPanel {
     pub camera: Camera,
+    pub construction_planes: ConstructionPlanes,
     drawing: Drawing,
     pub shared: Arc<Mutex<ViewportShared>>,
     pub stats: SceneStats,
@@ -1106,6 +1097,7 @@ impl ViewportPanel {
     pub fn new() -> ViewportPanel {
         ViewportPanel {
             camera: Camera::default(),
+            construction_planes: ConstructionPlanes::new(),
             drawing: Drawing::default(),
             shared: ViewportShared::new(),
             stats: SceneStats::default(),
@@ -1129,6 +1121,7 @@ impl ViewportPanel {
 
     /// Draw the viewport into the given ui (fills the available rect).
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<ViewportEvent> {
+        let previous_view = self.camera.view;
         ui.horizontal_wrapped(|ui| {
             egui::ComboBox::from_id_salt("viewport_orientation")
                 .selected_text(self.camera.view.label())
@@ -1144,11 +1137,19 @@ impl ViewportPanel {
             ui.selectable_value(&mut self.surface_display, SurfaceDisplay::Shaded, "Shaded");
             ui.selectable_value(&mut self.surface_display, SurfaceDisplay::Zebra, "Zebra")
                 .on_hover_text(ZEBRA_HELP);
+            if self.construction_planes.contains_key(&self.camera.view) {
+                ui.weak("Custom CPlane")
+                    .on_hover_text("CPlane reset restores the default grid for this view.");
+            }
             if self.surface_display == SurfaceDisplay::Zebra {
                 ui.add(egui::Slider::new(&mut self.stripe_density, 4.0..=40.0).text("Density"));
                 ui.weak("Mesh preview").on_hover_text(ZEBRA_HELP);
             }
         });
+        if previous_view != self.camera.view {
+            self.drawing.cancel();
+        }
+        let plane = self.construction_plane();
         let rect = ui.available_rect_before_wrap();
         let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
 
@@ -1162,7 +1163,6 @@ impl ViewportPanel {
         }
         let project = ViewportProjection::new(&self.camera, rect);
         let drawing = self.drawing.tool != Tool::Select;
-        let normal = drawing::plane_normal(&self.camera);
         let mut event = if self.drawing.tool == Tool::Polyline
             && ui.ctx().memory(|memory| memory.focused().is_none())
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
@@ -1174,13 +1174,11 @@ impl ViewportPanel {
         if event.is_none() && response.clicked_by(egui::PointerButton::Primary) {
             if let Some(pointer) = response.interact_pointer_pos() {
                 if drawing {
-                    event = match self.drawing.candidate(
-                        &self.camera,
-                        &project,
-                        &self.scene,
-                        pointer,
-                    ) {
-                        Some((point, _)) => match self.drawing.place(point, normal) {
+                    event = match self
+                        .drawing
+                        .candidate(&plane, &project, &self.scene, pointer)
+                    {
+                        Some((point, _)) => match self.drawing.place(point, &plane) {
                             Ok(action) => action.map(ViewportEvent::Draw),
                             Err(error) => Some(ViewportEvent::InvalidDraw(error)),
                         },
@@ -1224,7 +1222,7 @@ impl ViewportPanel {
         let aspect = (rect.width() / rect.height().max(1.0)) as f64;
         let view_projection = self.camera.view_proj(aspect);
         let mvp = mat4_to_f32(&view_projection);
-        let grid_mvp = mat4_to_f32(&(view_projection * self.camera.view.grid_transform()));
+        let grid_mvp = mat4_to_f32(&(view_projection * construction_plane::transform(&plane)));
         let camera_eye = self.camera.eye();
         let surface_display = self.surface_display;
         let stripe_density = self.stripe_density;
@@ -1296,9 +1294,9 @@ impl ViewportPanel {
             let project = ViewportProjection::new(&self.camera, rect);
             if let Some(candidate) = response.hover_pos().and_then(|pointer| {
                 self.drawing
-                    .candidate(&self.camera, &project, &self.scene, pointer)
+                    .candidate(&plane, &project, &self.scene, pointer)
             }) {
-                self.drawing.preview(&painter, &project, candidate, normal);
+                self.drawing.preview(&painter, &project, candidate, &plane);
             }
         }
         event
@@ -1306,6 +1304,24 @@ impl ViewportPanel {
 
     pub fn cancel_drawing(&mut self) {
         self.drawing.cancel();
+    }
+
+    pub fn construction_plane(&self) -> Plane {
+        self.construction_planes
+            .get(&self.camera.view)
+            .copied()
+            .unwrap_or_else(|| construction_plane::default_plane(self.camera.view))
+    }
+
+    pub fn set_construction_plane(&mut self, options: &[&str]) -> Result<(), String> {
+        let current = self.construction_plane();
+        let changed = construction_plane::from_command(options, current)?;
+        match changed {
+            Some(plane) => self.construction_planes.insert(self.camera.view, plane),
+            None => self.construction_planes.remove(&self.camera.view),
+        };
+        self.cancel_drawing();
+        Ok(())
     }
 
     pub fn geometry_bytes(&self) -> usize {

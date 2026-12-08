@@ -60,7 +60,8 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 거리·각도·곡률 반지름 | `Distance`, `Angle`, `Radius 0.5` | 두 점 사이 거리, 두 방향 사이 각도, 곡선 위치의 곡률 반지름 측정 |
 | 기준점 정렬 | `Orient`, `Orient3Pt` | 기준점과 목표점으로 선택 형상의 위치와 방향 맞추기 |
 | 대칭 | `Mirror yz` | 원점을 지나는 `xy`, `xz`, `yz` 평면 |
-| 작업 평면 투영 | `ProjectToCPlane xy` | 점·곡선·메시를 세계 XY·XZ·YZ 평면에 직교 투영 |
+| 작업 평면 설정 | `CPlane 3Point 0 0 1 1 0 1 0 1 2` | 현재 뷰의 그리드를 세 점으로 설정 |
+| 작업 평면 투영 | `ProjectToCPlane`, `ProjectToCPlane xy` | 점·곡선·메시를 현재 작업 평면 또는 지정한 세계 평면에 직교 투영 |
 | 메시 투영 | `Project 0 0 -1` | 점과 곡선을 지정한 방향으로 대상 메시 면에 투영 |
 | 메시 최근접 투영 | `Pull 64` | 점과 곡선 표본을 대상 메시의 가장 가까운 위치로 이동 |
 | 직선 배열 | `ArrayLinear 5 10 0 0` | 원본 포함 개수, 간격 벡터 |
@@ -174,9 +175,9 @@ Loft의 단면 순서는 노드 위치의 위→아래, 같은 높이에서는 �
 세 번째 인수로 정점 용접 공차를 지정합니다. 솔리드 생성은 자체 교차와 뒤집힘이 없는
 결과만 허용하며, 입력 메시당 최대 4,096개 삼각형을 처리합니다.
 
-`ProjectToCPlane xy`는 형상을 세계 XY 평면에 내립니다. 예를 들어 `Point 2 3 4`의
-투영점은 `2 3 0`입니다. 명령에서 `xz`와 `yz`도 선택할 수 있고, 그래프의 평면
-입력에는 원점에서 떨어진 평면이나 기울어진 평면을 연결할 수 있습니다. 기울어진 원은
+`ProjectToCPlane`은 현재 뷰의 작업 평면에 투영합니다. `ProjectToCPlane xy`는
+`Point 2 3 4`를 세계 XY 평면의 `2 3 0`으로 투영하며 `xz`와 `yz`도 선택할 수
+있습니다. 실행할 때 사용한 평면의 원점과 법선이 그래프에 기록됩니다. 기울어진 원은
 투영된 타원의 정확한 유리 NURBS 형상을 유지합니다. 메시는 정점을 투영하고 면 연결을 유지합니다.
 
 `Project`는 점 또는 곡선과 대상 메시를 함께 선택한 상태에서 실행합니다. 명령 창에서
@@ -259,6 +260,12 @@ CATIA식 모델 탐색·주요 치수 편집과 Alias식 제브라·곡선 품�
 방향과 확대 상태는 현재 기기의 작업공간에 저장됩니다.
 [Rhino SetView](https://docs.mcneel.com/rhino/8/help/en-us/commands/plan.htm)
 
+`CPlane 3Point 0 0 1 1 0 1 0 1 2`는 세 세계 좌표를 원점, X축 위의 점,
+Y축 쪽의 점으로 사용해 현재 뷰의 작업 평면을 설정합니다. 그리드와 그리기 도구는
+이 평면을 따릅니다. `CPlane origin x y z`는 축을 유지한 채 원점을 옮기고,
+`CPlane reset`은 현재 뷰의 기본 작업 평면을 복원합니다. 각 뷰의 작업 평면은
+현재 기기의 작업공간에 저장됩니다.
+
 뷰포트의 `Select` 메뉴에서 점·선·폴리라인·사각형·원을 그릴 수 있습니다.
 `Polyline`은 꼭짓점을 클릭한 뒤 `Enter`로 끝내거나 첫 꼭짓점을 다시 클릭해 닫습니다.
 `Rectangle`은 서로 마주 보는 두 꼭짓점을 클릭하고, `Circle`은 중심과 반지름을
@@ -275,7 +282,7 @@ CATIA식 모델 탐색·주요 치수 편집과 Alias식 제브라·곡선 품�
 
 ## Grasshopper식 노드
 
-**80종의 명령과 120종의 컴포넌트**를 제공합니다.
+**81종의 명령과 120종의 컴포넌트**를 제공합니다.
 캔버스 추가 메뉴에서 이름 또는 카테고리로 검색하고 출력 포트를 입력 포트에 연결합니다.
 
 | 새 컴포넌트 ID | 기능 |
@@ -360,6 +367,7 @@ Sweep1은 단면의 방향을 레일을 따라 운반해 메시를 만듭니다.
 [DupBorder](https://docs.mcneel.com/rhino/8/help/en-us/commands/dupborder.htm),
 [ExtractWireframe](https://docs.mcneel.com/rhino/8/help/en-us/commands/extractwireframe.htm),
 [ProjectToCPlane](https://docs.mcneel.com/rhino/8mac/help/en-us/commands/projecttocplane.htm),
+[CPlane](https://docs.mcneel.com/rhino/8/help/en-us/commands/cplane.htm),
 [Project](https://docs.mcneel.com/rhino/8mac/help/en-us/commands/project.htm),
 [Pull](https://docs.mcneel.com/rhino/8/help/en-us/commands/pull.htm),
 [Scale](https://docs.mcneel.com/rhino/8/help/en-us/commands/scale.htm),

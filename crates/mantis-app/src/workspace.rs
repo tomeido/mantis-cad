@@ -4,7 +4,7 @@
 //! ledger. Signing material deliberately lives in device settings instead of
 //! the portable workspace value.
 
-use crate::viewport::{Camera, CameraView};
+use crate::viewport::{Camera, CameraView, ConstructionPlanes};
 use mantis_chain::Chain;
 use mantis_graph::{GraphOp, NodeId};
 use mantis_kernel::Vec3;
@@ -125,6 +125,8 @@ pub struct ViewMetadataV1 {
     pub selected_nodes: Vec<NodeId>,
     #[serde(default)]
     pub camera: CameraMetadataV1,
+    #[serde(default, skip_serializing_if = "ConstructionPlanes::is_empty")]
+    pub construction_planes: ConstructionPlanes,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -161,6 +163,24 @@ impl WorkspaceSnapshotV1 {
             return Err("workspace name is empty".into());
         }
         self.view.camera.validate()?;
+        for plane in self.view.construction_planes.values() {
+            if !plane.origin.is_finite()
+                || plane
+                    .origin
+                    .x
+                    .abs()
+                    .max(plane.origin.y.abs())
+                    .max(plane.origin.z.abs())
+                    > 1.0e9
+                || !plane.x_axis.is_finite()
+                || !plane.y_axis.is_finite()
+                || (plane.x_axis.length_sq() - 1.0).abs() > 1e-9
+                || (plane.y_axis.length_sq() - 1.0).abs() > 1e-9
+                || plane.x_axis.dot(plane.y_axis).abs() > 1e-9
+            {
+                return Err("Workspace contains an invalid construction plane.".into());
+            }
+        }
         Ok(())
     }
 
