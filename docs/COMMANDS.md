@@ -34,6 +34,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 곡선 구간 추출·분할 | `SubCrv 0.2 0.8`, `SplitCurve 0.5` | 선택 곡선의 0~1 매개변수로 구간을 남기거나 두 토막으로 분할 |
 | 곡선 연결·분해 | `Join 0.001`, `Explode` | 선택 곡선의 끝점 연결 또는 폴리라인·복합 곡선의 세그먼트 분리 |
 | 원·호 | `Circle 5`, `Arc 5 0 180` | 원점의 XY 평면, 반지름·각도 |
+| 세 점으로 원·호 만들기 | `Circle3Pt`, `Arc3Pt` | 임의 평면의 세 점을 지나는 원 또는 호 생성 |
 | 타원·정다각형 | `Ellipse 5 3`, `Polygon 6 5 circumscribed` | 두 반축의 유리 곡선 또는 닫힌 정다각형 생성 |
 | 사각형 | `Rectangle 10 20` | 원점에서 양의 X/Y 방향, 너비·높이 |
 | 기본 입체 | `Box 10 20 30`, `Sphere 5` | 크기 또는 반지름 |
@@ -217,6 +218,10 @@ Loft의 단면 순서는 노드 위치의 위→아래, 같은 높이에서는 �
 반지름 5의 원에 닿는 정육각형을 만듭니다. `Polygon 6 5 circumscribed`에서는
 변의 중점이 그 원에 닿습니다. 두 명령 모두 끝에 XYZ 중심 좌표를 추가할 수 있습니다.
 
+`Circle3Pt 1 0 0 0 1 0 -1 0 0`은 입력한 세 점을 지나는 원을 만듭니다.
+`Arc3Pt`에 같은 좌표를 입력하면 첫 점에서 시작해 두 번째 점을 지나 세 번째 점에서
+끝나는 호를 만듭니다. 세 점은 일직선 위에 있지 않아야 합니다.
+
 **OBJ…**에서 현재 미리보기가 켜진 메시들을 하나의 OBJ로 저장할 수 있습니다.
 설치형 앱은 새 파일 경로를 입력하고 **Save OBJ**, 웹 앱은 **Download OBJ**를 누릅니다.
 곡선과 점은 OBJ 내보내기에 포함되지 않으므로 먼저 돌출·파이프·평면으로 만드세요.
@@ -256,7 +261,7 @@ CATIA식 모델 탐색·주요 치수 편집과 Alias식 제브라·곡선 품�
 
 ## Grasshopper식 노드
 
-**76종의 명령과 116종의 컴포넌트**를 제공합니다.
+**78종의 명령과 118종의 컴포넌트**를 제공합니다.
 캔버스 추가 메뉴에서 이름 또는 카테고리로 검색하고 출력 포트를 입력 포트에 연결합니다.
 
 | 새 컴포넌트 ID | 기능 |
@@ -321,6 +326,7 @@ Sweep1은 단면의 방향을 레일을 따라 운반해 메시를 만듭니다.
 
 명령의 목적과 입력 흐름은 McNeel의
 [Circle](https://docs.mcneel.com/rhino/8/help/en-us/commands/circle.htm),
+[Arc](https://docs.mcneel.com/rhino/8/help/en-us/commands/arc.htm),
 [Ellipse](https://docs.mcneel.com/rhino/8mac/help/en-us/commands/ellipse.htm),
 [Polygon](https://docs.mcneel.com/rhino/8mac/help/en-us/commands/polygon.htm),
 [ExtrudeCrv](https://docs.mcneel.com/rhino/8/help/en-us/commands/extrudecrv.htm),

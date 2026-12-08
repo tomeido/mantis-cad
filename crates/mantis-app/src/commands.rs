@@ -137,6 +137,18 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Bevel a corner between two line curves. Supply one or two distances and optional tolerance.",
     },
     CommandSpec {
+        name: "Circle3Pt",
+        component: "circle_three_points",
+        example: "Circle3Pt 1 0 0 0 1 0 -1 0 0",
+        help: "Create a circle through three XYZ points.",
+    },
+    CommandSpec {
+        name: "Arc3Pt",
+        component: "arc_three_points",
+        example: "Arc3Pt 1 0 0 0 1 0 -1 0 0",
+        help: "Create an arc from the first XYZ point through the second to the third.",
+    },
+    CommandSpec {
         name: "Ellipse",
         component: "ellipse",
         example: "Ellipse 5 3",
@@ -986,6 +998,7 @@ fn execute_with_target(
     match spec.name {
         "Point" | "Box" | "Arc" | "Move" | "Copy" | "Series" | "Range" => arity(&[3])?,
         "Line" => arity(&[6])?,
+        "Circle3Pt" | "Arc3Pt" => arity(&[9])?,
         "Distance" => arity(&[0, 6])?,
         "Angle" => arity(&[12])?,
         "Radius" => arity(&[0, 1])?,
@@ -1105,6 +1118,8 @@ fn execute_with_target(
         "Ellipse",
         "Polygon",
         "Arc",
+        "Arc3Pt",
+        "Circle3Pt",
         "Rectangle",
         "Box",
         "Sphere",
@@ -1484,6 +1499,15 @@ fn execute_with_target(
                     .inputs();
                 recipe.number(id, 1, nums[0], ports[1].name);
                 recipe.number(id, 2, nums[1], ports[2].name);
+            }
+            "Arc3Pt" | "Circle3Pt" => {
+                for (i, (point, label)) in nums
+                    .chunks_exact(3)
+                    .zip(["start", "through", "end"])
+                    .enumerate()
+                {
+                    recipe.vector(id, i as u16, point, label);
+                }
             }
             "Arc" => {
                 recipe.number(id, 1, nums[0], "radius");
