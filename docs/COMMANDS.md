@@ -43,6 +43,8 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 단일 레일 스윕 | `Sweep1 32` | 레일을 따라 하나 이상의 단면을 이동하고 단면 사이를 연결 |
 | 이중 레일 스윕 | `Sweep2 32` | 두 레일을 경계로 삼아 하나 이상의 단면을 연결 |
 | 평면 개구부 막기 | `Cap` | 메시의 분리된 평면 경계에 삼각형 면을 추가해 닫힌 메시 생성 |
+| 메시 단면 | `Section 1 z` | Z 좌표 1에서 메시와 평면의 교차 폴리라인 생성 |
+| 등간격 단면 | `Contour 1 z` | Z축을 따라 간격 1로 교차 폴리라인 생성 |
 | 파이프 | `Pipe 0.5` | 선택한 경로 곡선, 관반지름 |
 | 평면 | `PlanarSrf` | 선택한 닫힌 평면 곡선 |
 | 이동·복사 | `Move 10 0 0`, `Copy 10 0 0` | 선택 형상, XYZ 이동량 |
@@ -166,6 +168,12 @@ Loft의 단면 순서는 노드 위치의 위→아래, 같은 높이에서는 �
 연결한 폴리라인이며, 결과가 서로 연결되지 않은 메시 부분으로 이동하면 분리합니다.
 `Pull 128`로 곡선 표본 수를 늘릴 수 있습니다.
 
+`Box 2 2 2`를 만든 뒤 `Section 1 z`를 실행하면 Z 좌표 1의 단면이 생성됩니다.
+상자를 다시 선택하고 `Contour 1 z`를 실행하면 Z 좌표 0, 1, 2의 단면을 얻습니다.
+축은 `x`, `y`, `z` 중 선택할 수 있고 기본값은 `z`입니다. 노드에서 임의 방향의
+절단 평면을 연결할 수 있습니다. 메시마다 삼각형 8,192개, `Contour`는 절단 평면
+64개까지 처리합니다. 원본 메시를 유지하며, 절단 평면과 겹치는 면에서는 외곽선이 생성됩니다.
+
 **OBJ…**에서 현재 미리보기가 켜진 메시들을 하나의 OBJ로 저장할 수 있습니다.
 설치형 앱은 새 파일 경로를 입력하고 **Save OBJ**, 웹 앱은 **Download OBJ**를 누릅니다.
 곡선과 점은 OBJ 내보내기에 포함되지 않으므로 먼저 돌출·파이프·평면으로 만드세요.
@@ -183,7 +191,7 @@ CATIA식 모델 탐색·주요 치수 편집과 Alias식 제브라·곡선 품�
 
 ## Grasshopper식 노드
 
-**61종의 명령과 104종의 컴포넌트**를 제공합니다.
+**63종의 명령과 106종의 컴포넌트**를 제공합니다.
 0.2.0에는 메시 Boolean 3종, 평면 Trim/Split, CAD Geometry, Stored List를 추가했습니다.
 캔버스 추가 메뉴에서 이름 또는 카테고리로 검색하고 출력 포트를 입력 포트에 연결합니다.
 
@@ -257,6 +265,7 @@ Sweep1은 단면의 방향을 레일을 따라 운반해 메시를 만듭니다.
 [Chamfer](https://docs.mcneel.com/rhino/8/help/en-us/commands/chamfer.htm),
 [Extend](https://docs.mcneel.com/rhino/8/help/en-us/commands/extend.htm),
 [Cap](https://docs.mcneel.com/rhino/8/help/en-us/commands/cap.htm),
+[Contour·Section](https://docs.mcneel.com/rhino/8/help/en-us/commands/contour.htm),
 [ProjectToCPlane](https://docs.mcneel.com/rhino/8mac/help/en-us/commands/projecttocplane.htm),
 [Project](https://docs.mcneel.com/rhino/8mac/help/en-us/commands/project.htm),
 [Pull](https://docs.mcneel.com/rhino/8/help/en-us/commands/pull.htm),

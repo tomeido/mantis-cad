@@ -484,6 +484,10 @@ def exercise_joined_profile(base_url: str, session_id: str, timeout: float) -> d
         ("Line 3 0 0 3 0 5", "line", 1),
         ("Revolve 360", "revolve", 1),
         ("Cap", "cap_planar_holes", 1),
+        ("Box 2 2 2", "box_mesh", 1),
+        ("Section 1 z", "mesh_section", 1),
+        ("Box 2 2 2", "box_mesh", 1),
+        ("Contour 1 z", "mesh_contours", 1),
         ("Line 2 3 1 4 5 2", "line", 1),
         ("ProjectToCPlane xy", "project_to_cplane", 1),
     ):
