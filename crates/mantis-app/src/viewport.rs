@@ -6,6 +6,7 @@
 
 mod construction_plane;
 mod drawing;
+mod named_selections;
 mod named_views;
 mod snapping;
 
@@ -14,6 +15,7 @@ pub use construction_plane::ConstructionPlanes;
 use drawing::{Drawing, Tool};
 use mantis_graph::{EvalOutput, Graph, NodeId, Value};
 use mantis_kernel::{BBox, Curve, Mat4, Mesh, Plane, Vec3};
+pub use named_selections::NamedSelections;
 pub use named_views::NamedViewportViews;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -556,6 +558,7 @@ pub enum ViewportEvent {
         node: Option<NodeId>,
         additive: bool,
     },
+    RestoreSelection(BTreeSet<NodeId>),
     Draw(drawing::Draw),
     InvalidDraw(&'static str),
 }
@@ -1165,6 +1168,7 @@ pub struct ViewportPanel {
     pub drawing_settings: DrawingSettings,
     pub object_visibility: ObjectVisibility,
     pub named_views: NamedViewportViews,
+    pub named_selections: NamedSelections,
     drawing: Drawing,
     pub shared: Arc<Mutex<ViewportShared>>,
     pub stats: SceneStats,
@@ -1183,6 +1187,7 @@ impl ViewportPanel {
             drawing_settings: DrawingSettings::default(),
             object_visibility: ObjectVisibility::default(),
             named_views: NamedViewportViews::default(),
+            named_selections: NamedSelections::default(),
             drawing: Drawing::default(),
             shared: ViewportShared::new(),
             stats: SceneStats::default(),
@@ -1362,6 +1367,7 @@ impl ViewportPanel {
         }
         let previous_view = self.camera.view;
         let mut named_view = None;
+        let mut named_selection = None;
         ui.horizontal_wrapped(|ui| {
             egui::ComboBox::from_id_salt("viewport_orientation")
                 .selected_text(self.camera.view.label())
@@ -1400,6 +1406,9 @@ impl ViewportPanel {
                 ui.add(egui::Slider::new(&mut self.stripe_density, 4.0..=40.0).text("Density"));
                 ui.weak("Mesh preview").on_hover_text(ZEBRA_HELP);
             }
+            if !self.named_selections.is_empty() {
+                named_selection = self.named_selections.menu(ui, &self.scene);
+            }
         });
         if let Some(name) = named_view {
             let _ = self.named_view_command(&["restore", &name]);
@@ -1429,7 +1438,9 @@ impl ViewportPanel {
             || self.drawing.tool.translates_objects())
             && ui.ctx().memory(|memory| memory.focused().is_none())
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-        let mut event = if enter && self.drawing.tool.accepts_point_sequence() {
+        let mut event = if let Some(selection) = named_selection {
+            Some(ViewportEvent::RestoreSelection(selection))
+        } else if enter && self.drawing.tool.accepts_point_sequence() {
             self.drawing.finish_sequence().map(ViewportEvent::Draw)
         } else if enter {
             self.drawing
