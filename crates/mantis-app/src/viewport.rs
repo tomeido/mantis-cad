@@ -41,6 +41,7 @@ pub struct DrawingSettings {
     pub show_move_handles: bool,
     pub project_object_snaps: bool,
     pub object_snaps_disabled: bool,
+    pub snap_to_locked: bool,
     pub planar: bool,
 }
 
@@ -54,6 +55,7 @@ impl Default for DrawingSettings {
             show_move_handles: false,
             project_object_snaps: false,
             object_snaps_disabled: false,
+            snap_to_locked: true,
             planar: false,
         }
     }
@@ -1366,7 +1368,8 @@ impl ViewportPanel {
         }
         self.selection_bbox = selection_bounds(&items, selection);
         let plane = self.construction_plane();
-        self.drawing.refresh_snaps(&items, plane);
+        self.drawing
+            .refresh_snaps(&items, plane, self.drawing_settings.snap_to_locked);
         self.scene = items;
         self.refresh_batches(graph, selection);
     }
@@ -2083,6 +2086,26 @@ impl ViewportPanel {
         .into())
     }
 
+    pub fn set_snap_to_locked(&mut self, options: &[&str]) -> Result<String, String> {
+        let was_enabled = self.drawing_settings.snap_to_locked;
+        let enabled = match options {
+            [] => !was_enabled,
+            [mode] if mode.eq_ignore_ascii_case("toggle") => !was_enabled,
+            [mode] if mode.eq_ignore_ascii_case("on") => true,
+            [mode] if mode.eq_ignore_ascii_case("off") => false,
+            _ => return Err("Use SnapToLocked with On, Off, or Toggle.".into()),
+        };
+        self.drawing_settings.snap_to_locked = enabled;
+        let plane = self.construction_plane();
+        self.drawing.refresh_snaps(&self.scene, plane, enabled);
+        Ok(if enabled {
+            "Snapping to locked objects on."
+        } else {
+            "Snapping to locked objects off."
+        }
+        .into())
+    }
+
     pub fn set_planar(&mut self, options: &[&str]) -> Result<String, String> {
         let planar = &mut self.drawing_settings.planar;
         *planar = match options {
@@ -2190,6 +2213,10 @@ mod tests {
         viewport.set_object_snap_suspension(&["On"]).unwrap();
         assert!(viewport.drawing_settings.object_snaps_disabled);
         assert!(viewport.set_object_snap_suspension(&["invalid"]).is_err());
+        assert!(viewport.drawing_settings.snap_to_locked);
+        viewport.set_snap_to_locked(&["Off"]).unwrap();
+        assert!(!viewport.drawing_settings.snap_to_locked);
+        assert!(viewport.set_snap_to_locked(&["invalid"]).is_err());
         viewport.set_planar(&["On"]).unwrap();
         assert!(viewport.drawing_settings.planar);
         assert!(viewport.set_planar(&["auto"]).is_err());
@@ -2218,6 +2245,13 @@ mod tests {
         assert!(viewport.drawing_settings.project_object_snaps);
         viewport.set_object_snap_suspension(&["Toggle"]).unwrap();
         assert!(!viewport.drawing_settings.object_snaps_disabled);
+        viewport.set_snap_to_locked(&["Toggle"]).unwrap();
+        assert!(viewport.drawing_settings.snap_to_locked);
+        assert!(
+            serde_json::from_str::<DrawingSettings>("{}")
+                .unwrap()
+                .snap_to_locked
+        );
         assert!(
             !serde_json::from_str::<DrawingSettings>("{}")
                 .unwrap()

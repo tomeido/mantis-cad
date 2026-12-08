@@ -712,6 +712,10 @@ const VIEW_COMMANDS: &[CommandSpec] = &[
         help: "Suspend object snaps while keeping the chosen mode. Use On, Off, or Toggle. Hold Alt to reverse temporarily.",
     },
     CommandSpec {
+        name: "SnapToLocked", component: "", example: "SnapToLocked Off",
+        help: "Allow or suspend object snaps on locked geometry. Use On, Off, or Toggle.",
+    },
+    CommandSpec {
         name: "Planar", component: "set_planar", example: "Planar On",
         help: "Keep successive free picks at the previous point's construction-plane elevation. Use On, Off, or Toggle.",
     },
@@ -945,6 +949,12 @@ impl CommandPalette {
                     }),
                 Ok((spec, options)) if spec.name == "DisableOsnap" => viewport
                     .set_object_snap_suspension(&options)
+                    .map(|message| CommandResult {
+                        selection: selection.clone(),
+                        message,
+                    }),
+                Ok((spec, options)) if spec.name == "SnapToLocked" => viewport
+                    .set_snap_to_locked(&options)
                     .map(|message| CommandResult {
                         selection: selection.clone(),
                         message,
