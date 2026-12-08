@@ -140,6 +140,25 @@ impl Mat4 {
         m.0[2][2] = s.z;
         m
     }
+    /// Scale along an orthonormal plane's local x, y and normal axes.
+    pub fn scaling_in_plane(plane: &Plane, factors: Vec3) -> Mat4 {
+        let x = plane.x_axis;
+        let y = plane.y_axis;
+        let z = plane.normal();
+        let mut scale = Mat4::identity();
+        for (index, axis) in [Vec3::X, Vec3::Y, Vec3::Z].into_iter().enumerate() {
+            let column = x * (axis.dot(x) * factors.x)
+                + y * (axis.dot(y) * factors.y)
+                + z * (axis.dot(z) * factors.z);
+            scale.0[index] = [column.x, column.y, column.z, 0.0];
+        }
+        scale.0[3] = {
+            let translation = plane.origin - scale.transform_vector(plane.origin);
+            [translation.x, translation.y, translation.z, 1.0]
+        };
+        scale
+    }
+
     /// Rotation about an axis through `origin` by `angle` radians (right-handed).
     pub fn rotation_axis(origin: Vec3, axis: Vec3, angle: f64) -> Mat4 {
         let a = axis.normalized();
