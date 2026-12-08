@@ -14,6 +14,7 @@ pub mod mesh;
 pub mod mesh_projection;
 pub mod mesh_pull;
 pub mod ops;
+pub mod orient;
 pub mod polycurve;
 pub mod solid;
 pub mod sweep;

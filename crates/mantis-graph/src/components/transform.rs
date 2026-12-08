@@ -8,6 +8,7 @@ use super::{analysis, util, FnComponent};
 use crate::component::{Component, PortSpec};
 use crate::value::{Value, ValueKind};
 use mantis_kernel::curve_projection::project_curve_to_plane;
+use mantis_kernel::orient::{orient_three, orient_two, OrientScale};
 use mantis_kernel::{Mat4, Plane, Vec3};
 use std::sync::Arc;
 
@@ -23,6 +24,19 @@ fn transform_geo(v: &Value, m: &Mat4, verb: &str) -> Result<Value, String> {
             other.describe()
         )),
     }
+}
+
+fn checked_transform(v: &Value, matrix: &Mat4, verb: &str) -> Result<Vec<Value>, String> {
+    let mut transformed = transform_geo(v, matrix, verb)?;
+    if let Value::Plane(plane) = &mut transformed {
+        let normal = plane.normal();
+        if normal == Vec3::ZERO {
+            return Err(format!("{verb}: transformation collapses the input plane"));
+        }
+        plane.y_axis = normal.cross(plane.x_axis);
+    }
+    util::finite_geometry(&transformed)?;
+    Ok(vec![transformed])
 }
 
 fn geo_in() -> PortSpec {
@@ -149,6 +163,81 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         Arc::new(FnComponent {
+            type_name: "orient_two",
+            label: "Orient 2 Points",
+            category: "Transform",
+            inputs: || {
+                vec![
+                    geo_in(),
+                    PortSpec::item("reference origin", ValueKind::Vector),
+                    PortSpec::item("reference direction point", ValueKind::Vector),
+                    PortSpec::item("target origin", ValueKind::Vector),
+                    PortSpec::item("target direction point", ValueKind::Vector),
+                    PortSpec::item_default("scale mode", ValueKind::Number, Value::Number(3.0)),
+                ]
+            },
+            outputs: geo_out,
+            eval: |inputs, _| {
+                let geometry = util::any(inputs, 0, "geometry")?;
+                let source = [
+                    util::vector(inputs, 1, "reference origin")?,
+                    util::vector(inputs, 2, "reference direction point")?,
+                ];
+                let target = [
+                    util::vector(inputs, 3, "target origin")?,
+                    util::vector(inputs, 4, "target direction point")?,
+                ];
+                let scale = match util::finite(inputs, 5, "scale mode")? {
+                    0.0 => OrientScale::None,
+                    1.0 => OrientScale::AlongAxis,
+                    3.0 => OrientScale::Uniform,
+                    _ => {
+                        return Err("Use scale mode 0 (none), 1 (one axis), or 3 (uniform).".into())
+                    }
+                };
+                let transform = orient_two(source, target, scale)?;
+                checked_transform(geometry, &transform, "orient")
+            },
+        }),
+        Arc::new(FnComponent {
+            type_name: "orient_three",
+            label: "Orient 3 Points",
+            category: "Transform",
+            inputs: || {
+                vec![
+                    geo_in(),
+                    PortSpec::item("reference origin", ValueKind::Vector),
+                    PortSpec::item("reference direction point", ValueKind::Vector),
+                    PortSpec::item("reference plane point", ValueKind::Vector),
+                    PortSpec::item("target origin", ValueKind::Vector),
+                    PortSpec::item("target direction point", ValueKind::Vector),
+                    PortSpec::item("target plane point", ValueKind::Vector),
+                    PortSpec::item_default("scale mode", ValueKind::Number, Value::Number(0.0)),
+                ]
+            },
+            outputs: geo_out,
+            eval: |inputs, _| {
+                let geometry = util::any(inputs, 0, "geometry")?;
+                let source = [
+                    util::vector(inputs, 1, "reference origin")?,
+                    util::vector(inputs, 2, "reference direction point")?,
+                    util::vector(inputs, 3, "reference plane point")?,
+                ];
+                let target = [
+                    util::vector(inputs, 4, "target origin")?,
+                    util::vector(inputs, 5, "target direction point")?,
+                    util::vector(inputs, 6, "target plane point")?,
+                ];
+                let scale = match util::finite(inputs, 7, "scale mode")? {
+                    0.0 => false,
+                    3.0 => true,
+                    _ => return Err("Use scale mode 0 (none) or 3 (uniform).".into()),
+                };
+                let transform = orient_three(source, target, scale)?;
+                checked_transform(geometry, &transform, "orient three points")
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "scale_axes",
             label: "Scale Axes",
             category: "Transform",
@@ -177,16 +266,7 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
                     util::finite(inputs, 4, "z factor")?,
                 );
                 let transform = Mat4::scaling_in_plane(&plane, factors);
-                let mut scaled = transform_geo(geometry, &transform, "scale axes")?;
-                if let Value::Plane(plane) = &mut scaled {
-                    let normal = plane.normal();
-                    if normal == Vec3::ZERO {
-                        return Err("Scaling collapses the input plane.".into());
-                    }
-                    plane.y_axis = normal.cross(plane.x_axis);
-                }
-                util::finite_geometry(&scaled)?;
-                Ok(vec![scaled])
+                checked_transform(geometry, &transform, "scale axes")
             },
         }),
         Arc::new(FnComponent {

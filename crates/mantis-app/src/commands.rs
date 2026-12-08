@@ -281,6 +281,18 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Scale selected geometry by separate x, y, z factors. Optionally add center coordinates.",
     },
     CommandSpec {
+        name: "Orient",
+        component: "orient_two",
+        example: "Orient 0 0 0 1 0 0 5 0 0 5 2 0",
+        help: "Two reference then two target XYZ points. Optional none, 1d, or 3d scale, and copy.",
+    },
+    CommandSpec {
+        name: "Orient3Pt",
+        component: "orient_three",
+        example: "Orient3Pt 0 0 0 1 0 0 0 1 0 5 0 0 5 1 0 5 0 1",
+        help: "Three reference then three target XYZ points. Optional 3d scale and copy.",
+    },
+    CommandSpec {
         name: "Pull",
         component: "pull_onto_mesh",
         example: "Pull 64",
@@ -841,6 +853,27 @@ fn execute_with_target(
             _ => return Err(format!("Usage: {} — {}", spec.example, spec.help)),
         };
     }
+    let mut orient_mode = None;
+    let mut orient_copy = false;
+    let numeric_args = match spec.name {
+        "Orient" | "Orient3Pt" => {
+            let coordinate_count = if spec.name == "Orient" { 12 } else { 18 };
+            arity(&[coordinate_count, coordinate_count + 1, coordinate_count + 2])?;
+            for option in &args[coordinate_count..] {
+                match option.to_ascii_lowercase().as_str() {
+                    "copy" if !orient_copy => orient_copy = true,
+                    "none" if orient_mode.is_none() => orient_mode = Some(0.0),
+                    "1d" if spec.name == "Orient" && orient_mode.is_none() => {
+                        orient_mode = Some(1.0)
+                    }
+                    "3d" if orient_mode.is_none() => orient_mode = Some(3.0),
+                    _ => return Err(format!("Usage: {} — {}", spec.example, spec.help)),
+                }
+            }
+            &args[..coordinate_count]
+        }
+        _ => args.as_slice(),
+    };
     let nums = if matches!(spec.name, "Mirror" | "ProjectToCPlane") {
         arity(&[0, 1])?;
         if args
@@ -854,7 +887,8 @@ fn execute_with_target(
         }
         Vec::new()
     } else {
-        args.iter()
+        numeric_args
+            .iter()
             .enumerate()
             .filter(|(index, _)| {
                 !matches!(spec.name, "Offset" | "Extend" | "Section" | "Contour") || *index != 1
@@ -896,7 +930,7 @@ fn execute_with_target(
         "ArrayPolar" => arity(&[1, 2])?,
         "Polyline" | "Curve" if nums.len() >= 6 && nums.len() % 3 == 0 && nums.len() <= 300 => {}
         "Polyline" | "Curve" => return Err("Supply 2 to 100 points as x y z triples.".into()),
-        "Mirror" | "ProjectToCPlane" => {}
+        "Mirror" | "ProjectToCPlane" | "Orient" | "Orient3Pt" => {}
         _ => arity(&[0])?,
     }
     let count = match spec.name {
@@ -1342,6 +1376,34 @@ fn execute_with_target(
                     }
                 }
             }
+            "Orient" | "Orient3Pt" => {
+                let labels: &[&str] = if spec.name == "Orient" {
+                    &[
+                        "reference origin",
+                        "reference direction point",
+                        "target origin",
+                        "target direction point",
+                    ]
+                } else {
+                    &[
+                        "reference origin",
+                        "reference direction point",
+                        "reference plane point",
+                        "target origin",
+                        "target direction point",
+                        "target plane point",
+                    ]
+                };
+                for (i, (point, label)) in nums.chunks_exact(3).zip(labels).enumerate() {
+                    recipe.vector(id, (i + 1) as u16, point, label);
+                }
+                if let Some(mode) = orient_mode {
+                    recipe.number(id, (labels.len() + 1) as u16, mode, "scale mode");
+                }
+                if let Some(source) = source.filter(|_| !orient_copy) {
+                    recipe.param(source, "__preview", ParamValue::Bool(false));
+                }
+            }
             "Mirror" | "ProjectToCPlane" => {
                 let mirror = spec.name == "Mirror";
                 let normal = match args
@@ -1546,6 +1608,39 @@ mod tests {
         doc.evaluate();
         doc.last_eval.outputs[ids.first().unwrap()][0].clone()
     }
+    #[test]
+    fn orient_commands_apply_scaling_and_copy_options() {
+        let mut d = doc();
+        let source = run(&mut d, &BTreeSet::new(), "Point 1 1 0");
+        let before = d.graph.clone();
+        assert!(execute(&mut d, &source, "Orient 0 0 0 0 0 0 5 0 0 5 2 0").is_err());
+        assert_eq!(d.graph, before);
+        let oriented = run(&mut d, &source, "Orient 0 0 0 1 0 0 5 0 0 5 2 0 1d copy");
+        assert!(
+            first(&mut d, &oriented)
+                .as_vector()
+                .unwrap()
+                .distance(Vec3::new(4., 2., 0.))
+                < 1e-10
+        );
+        assert!(d.graph.nodes[source.first().unwrap()].preview());
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, before);
+        let oriented = run(
+            &mut d,
+            &source,
+            "Orient3Pt 0 0 0 1 0 0 0 1 0 5 0 0 5 2 0 5 0 3 3d",
+        );
+        assert!(
+            first(&mut d, &oriented)
+                .as_vector()
+                .unwrap()
+                .distance(Vec3::new(5., 2., 2.))
+                < 1e-10
+        );
+        assert!(!d.graph.nodes[source.first().unwrap()].preview());
+    }
+
     #[test]
     fn directional_scale_keeps_pivot_and_preserves_nonuniform_curve_geometry() {
         let mut d = doc();
