@@ -354,7 +354,7 @@ const COMMANDS: &[CommandSpec] = &[
         name: "Scale",
         component: "scale",
         example: "Scale 2",
-        help: "selected geometry: uniform factor about origin",
+        help: "Scale selected geometry uniformly. Optionally enter center XYZ and Copy to retain the originals.",
     },
     CommandSpec {
         name: "Scale1D",
@@ -1284,7 +1284,7 @@ fn execute_with_target(
         return Err("History is read-only; return to the latest block first.".into());
     }
     let (spec, mut args) = parse(input)?;
-    let spatial_copy = matches!(spec.name, "Rotate3D" | "Mirror")
+    let spatial_copy = matches!(spec.name, "Rotate3D" | "Mirror" | "Scale")
         && args
             .last()
             .is_some_and(|value| value.eq_ignore_ascii_case("copy"));
@@ -1535,7 +1535,8 @@ fn execute_with_target(
         "Circle" => arity(&[1, 4, 7])?,
         "Ellipse" => arity(&[2, 5])?,
         "Polygon" => {}
-        "Sphere" | "Pipe" | "Rotate" | "Scale" | "Divide" | "EvaluateCurve" => arity(&[1])?,
+        "Sphere" | "Pipe" | "Rotate" | "Divide" | "EvaluateCurve" => arity(&[1])?,
+        "Scale" => arity(&[1, 4])?,
         "Rectangle" | "Cylinder" | "Cone" | "Torus" => arity(&[2])?,
         "ExtrudeCrv" => arity(&[1, 3])?,
         "Revolve" | "BlendCurve" | "Join" | "JoinCopy" | "SplitDisjointMesh" | "SplitCurve"
@@ -2228,7 +2229,12 @@ fn execute_with_target(
             }
             "Move" | "Copy" => recipe.vector(id, 1, &nums, "motion"),
             "Rotate" => recipe.number(id, 2, nums[0].to_radians(), "angle radians"),
-            "Scale" => recipe.number(id, 2, nums[0], "factor"),
+            "Scale" => {
+                if nums.len() == 4 {
+                    recipe.vector(id, 1, &nums[1..], "scale center");
+                }
+                recipe.number(id, 2, nums[0], "factor");
+            }
             "Scale1D" | "Scale2D" | "ScaleNU" => {
                 let (factors, center) = if directional_scale {
                     (
@@ -2960,6 +2966,21 @@ mod tests {
             .err()
             .is_some_and(|error| error.contains("infinite")));
         assert_eq!(d.graph, before);
+    }
+
+    #[test]
+    fn uniform_scale_accepts_a_pivot_and_can_keep_source_geometry_visible() {
+        let mut d = doc();
+        let source = run(&mut d, &BTreeSet::new(), "Point 5 4 5");
+        let original = d.graph.clone();
+        let scaled = run(&mut d, &source, "Scale 2 3 4 5 copy");
+        assert_eq!(
+            first(&mut d, &scaled).as_vector().unwrap(),
+            Vec3::new(7.0, 4.0, 5.0)
+        );
+        assert!(d.graph.nodes[source.first().unwrap()].preview());
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, original);
     }
 
     #[test]
