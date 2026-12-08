@@ -2,6 +2,7 @@ use super::{util, FnComponent};
 use crate::component::{Component, PortSpec};
 use crate::value::{Value, ValueKind};
 use mantis_kernel::curve::{curve_intersections, cut_curve, CurveIntersection};
+use mantis_kernel::curve_corner::{line_corner, LineCorner};
 use mantis_kernel::curve_offset::{offset_curve, OffsetCorner};
 use mantis_kernel::{Curve, Vec3};
 use std::sync::Arc;
@@ -10,6 +11,20 @@ const MAX_CURVES: usize = 32;
 
 fn tolerance() -> PortSpec {
     PortSpec::item_default("tolerance", ValueKind::Number, Value::Number(1e-6))
+}
+
+fn corner_result(
+    inputs: &[Value],
+    corner: LineCorner,
+    tolerance_index: usize,
+) -> Result<Vec<Value>, String> {
+    let first = util::curve(inputs, 0, "first")?;
+    let second = util::curve(inputs, 1, "second")?;
+    let tolerance = util::finite(inputs, tolerance_index, "tolerance")?;
+    let curve = line_corner(&first, &second, corner, tolerance)?;
+    let value = Value::Curve(Arc::new(curve));
+    util::finite_geometry(&value)?;
+    Ok(vec![value])
 }
 
 fn checked_curves<'a>(values: &'a [Value], name: &str) -> Result<Vec<&'a Curve>, String> {
@@ -62,6 +77,54 @@ fn cut(inputs: &[Value], discard: Option<f64>) -> Result<Vec<Value>, String> {
 
 pub(crate) fn all() -> Vec<Arc<dyn Component>> {
     vec![
+        Arc::new(FnComponent {
+            type_name: "fillet_lines",
+            label: "Fillet Lines",
+            category: "Curve",
+            inputs: || {
+                vec![
+                    PortSpec::item("first", ValueKind::Curve),
+                    PortSpec::item("second", ValueKind::Curve),
+                    PortSpec::item_default("radius", ValueKind::Number, Value::Number(1.0)),
+                    tolerance(),
+                ]
+            },
+            outputs: || vec![PortSpec::item("curve", ValueKind::Curve)],
+            eval: |inputs, _| {
+                let radius = util::finite(inputs, 2, "radius")?;
+                corner_result(inputs, LineCorner::Fillet { radius }, 3)
+            },
+        }),
+        Arc::new(FnComponent {
+            type_name: "chamfer_lines",
+            label: "Chamfer Lines",
+            category: "Curve",
+            inputs: || {
+                vec![
+                    PortSpec::item("first", ValueKind::Curve),
+                    PortSpec::item("second", ValueKind::Curve),
+                    PortSpec::item_default("first distance", ValueKind::Number, Value::Number(1.0)),
+                    PortSpec::item_default(
+                        "second distance",
+                        ValueKind::Number,
+                        Value::Number(1.0),
+                    ),
+                    tolerance(),
+                ]
+            },
+            outputs: || vec![PortSpec::item("curve", ValueKind::Curve)],
+            eval: |inputs, _| {
+                let first = util::finite(inputs, 2, "first distance")?;
+                let second = util::finite(inputs, 3, "second distance")?;
+                corner_result(
+                    inputs,
+                    LineCorner::Chamfer {
+                        distances: [first, second],
+                    },
+                    4,
+                )
+            },
+        }),
         Arc::new(FnComponent {
             type_name: "intersect_curves",
             label: "Intersect Curves",

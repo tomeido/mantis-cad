@@ -28,6 +28,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | NURBS 곡선 | `Curve 0 0 0 5 5 0 10 0 0` | 제어점, 보간점이 아님 |
 | 곡선 교차·절단 | `Intersect`, `Split`, `Trim 0.25` | 실제 3D 교차점과 겹침 구간 생성, 커터로 나누거나 지정 부분 제거 |
 | 곡선 오프셋 | `Offset -1 round` | 평면 곡선의 외곽을 벌리거나 안쪽으로 줄이기, 코너 연결 방식 선택 |
+| 직선 코너 라운드·모따기 | `Fillet 1`, `Chamfer 1 2` | 두 직선을 접선 원호 또는 짧은 직선으로 연결 |
 | 곡선 구간 추출·분할 | `SubCrv 0.2 0.8`, `SplitCurve 0.5` | 선택 곡선의 0~1 매개변수로 구간을 남기거나 두 토막으로 분할 |
 | 곡선 연결·분해 | `Join 0.001`, `Explode` | 선택 곡선의 끝점 연결 또는 폴리라인·복합 곡선의 세그먼트 분리 |
 | 원·호 | `Circle 5`, `Arc 5 0 180` | 원점의 XY 평면, 반지름·각도 |
@@ -99,6 +100,15 @@ Copy는 원본 미리보기도 유지합니다. 실패한 명령은 일부 노�
 폴리라인으로 생성합니다. 안쪽 코너는 인접 오프셋 구간의 교차점에서 자릅니다.
 서로 떨어진 구간에 생기는 자체 교차는 후속 `Trim`·`Split` 연산에서 다룰 수 있습니다.
 
+`Fillet`과 `Chamfer`는 같은 평면에 놓인 두 직선 사이의 코너를 편집합니다.
+예를 들어 `Line 5 0 0 0 0 0`과 `Line 0 5 0 0 0 0`을 선택하면
+`Fillet 1`은 반지름 1의 접선 원호를, `Chamfer 1 2`는 교점에서
+각각 1과 2만큼 떨어진 두 점을 잇는 직선을 삽입합니다. 거리 두 개는
+노드의 위→아래, 같은 높이에서는 왼쪽→오른쪽 순서에 적용됩니다.
+필요한 만큼 직선을 자르거나 연장하고, 접점과 먼 쪽 끝은 보존합니다.
+결과는 편집 가능한 복합 곡선이며 입력 직선의 미리보기는 숨깁니다.
+`Fillet 1 0.001` 또는 `Chamfer 1 2 0.001`로 모델 단위 평면 공차를 지정할 수 있습니다.
+
 Loft의 단면 순서는 노드 위치의 위→아래, 같은 높이에서는 왼쪽→오른쪽입니다.
 예를 들어 `Circle 2` → `Copy 0 0 5`로 두 단면을 만들고 두 출력 노드를 함께 선택한 뒤
 `Loft`를 실행합니다. 필요하면 단면 노드 위치 또는 곡선 방향을 조정합니다.
@@ -138,7 +148,7 @@ CATIA식 모델 탐색·주요 치수 편집과 Alias식 제브라·곡선 품�
 
 ## Grasshopper식 노드
 
-**53종의 명령과 96종의 컴포넌트**를 제공합니다.
+**55종의 명령과 98종의 컴포넌트**를 제공합니다.
 0.2.0에는 메시 Boolean 3종, 평면 Trim/Split, CAD Geometry, Stored List를 추가했습니다.
 캔버스 추가 메뉴에서 이름 또는 카테고리로 검색하고 출력 포트를 입력 포트에 연결합니다.
 
@@ -208,6 +218,8 @@ Sweep1은 단면의 방향을 레일을 따라 운반해 메시를 만듭니다.
 [Loft](https://docs.mcneel.com/rhino/8/help/en-us/commands/loft.htm),
 [Sweep1](https://docs.mcneel.com/rhino/8/help/en-us/commands/sweep1.htm),
 [Sweep2](https://docs.mcneel.com/rhino/8/help/en-us/commands/sweep2.htm),
+[Fillet](https://docs.mcneel.com/rhino/8/help/en-us/commands/fillet.htm),
+[Chamfer](https://docs.mcneel.com/rhino/8/help/en-us/commands/chamfer.htm),
 [Array](https://docs.mcneel.com/rhino/8/help/en-us/commands/array.htm),
 [Join](https://docs.mcneel.com/rhino/8/help/en-us/commands/joincopy.htm),
 [Explode](https://docs.mcneel.com/rhino/8/help/en-us/commands/explode.htm),
