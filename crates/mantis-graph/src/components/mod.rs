@@ -32,6 +32,7 @@
 //!            blend_curve(a,b,tension -> curve)
 //! Surface:   extrude(curve,dir) · revolve(curve,axis origin+dir,angle) ·
 //!            loft(curves) · pipe(curve,radius) · planar_srf(curve) ·
+//!            planar_srf_regions(boundaries,segments -> meshes) ·
 //!            box_mesh(plane,x,y,z) · sphere(center,radius) ·
 //!            cylinder(plane,radius,height) · cone · torus
 //!            mesh_boolean_union/difference/intersection(a,b,tolerance) ·

@@ -742,6 +742,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
+name = "earcutr"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "afc28d89ac6cb489f679fcf51aaa62b4667bb0fb73a30f1d4d23949069707c07"
+dependencies = [
+ "itertools",
+ "num-traits",
+]
+
+[[package]]
 name = "ecolor"
 version = "0.31.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -905,6 +915,12 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
 ]
+
+[[package]]
+name = "either"
+version = "1.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
 name = "emath"
@@ -1496,6 +1512,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "itertools"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b192c782037fadd9cfa75548310488aabdbf3d2da73885b31bd0abd03351285"
+dependencies = [
+ "either",
+]
+
+[[package]]
 name = "itoa"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1675,7 +1700,7 @@ dependencies = [
 
 [[package]]
 name = "mantis-admin"
-version = "0.2.35"
+version = "0.2.36"
 dependencies = [
  "argon2",
  "base64 0.23.1",
@@ -1692,7 +1717,7 @@ dependencies = [
 
 [[package]]
 name = "mantis-app"
-version = "0.2.35"
+version = "0.2.36"
 dependencies = [
  "argon2",
  "base64 0.23.1",
@@ -1721,7 +1746,7 @@ dependencies = [
 
 [[package]]
 name = "mantis-chain"
-version = "0.2.35"
+version = "0.2.36"
 dependencies = [
  "ed25519-dalek",
  "getrandom 0.2.17",
@@ -1734,7 +1759,7 @@ dependencies = [
 
 [[package]]
 name = "mantis-cli"
-version = "0.2.35"
+version = "0.2.36"
 dependencies = [
  "mantis-chain",
  "mantis-graph",
@@ -1750,7 +1775,7 @@ dependencies = [
 
 [[package]]
 name = "mantis-graph"
-version = "0.2.35"
+version = "0.2.36"
 dependencies = [
  "mantis-kernel",
  "serde",
@@ -1759,7 +1784,7 @@ dependencies = [
 
 [[package]]
 name = "mantis-history"
-version = "0.2.35"
+version = "0.2.36"
 dependencies = [
  "mantis-chain",
  "mantis-graph",
@@ -1771,15 +1796,16 @@ dependencies = [
 
 [[package]]
 name = "mantis-kernel"
-version = "0.2.35"
+version = "0.2.36"
 dependencies = [
+ "earcutr",
  "serde",
  "serde_json",
 ]
 
 [[package]]
 name = "mantis-protocol"
-version = "0.2.35"
+version = "0.2.36"
 dependencies = [
  "ed25519-dalek",
  "getrandom 0.2.17",
@@ -1793,7 +1819,7 @@ dependencies = [
 
 [[package]]
 name = "mantis-server"
-version = "0.2.35"
+version = "0.2.36"
 dependencies = [
  "base64 0.23.1",
  "getrandom 0.2.17",
