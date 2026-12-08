@@ -955,12 +955,17 @@ impl Renderer {
                 camera_eye.z as f32,
             );
             gl.uniform_1_f32(self.u_stripe_density.as_ref(), stripe_density);
+            // Construction scenery is visual guidance and must not occlude coincident geometry.
+            gl.depth_mask(false);
             for (i, b) in self
                 .static_batches
                 .iter()
                 .chain(self.scene_batches.iter())
                 .enumerate()
             {
+                if i == self.static_batches.len() {
+                    gl.depth_mask(true);
+                }
                 if i < 2 {
                     let projection = if i == 0 { grid_mvp } else { mvp };
                     gl.uniform_matrix_4_f32_slice(self.u_mvp.as_ref(), false, projection);
@@ -980,6 +985,7 @@ impl Renderer {
                     None => gl.draw_arrays(b.mode, 0, b.draw_count),
                 }
             }
+            gl.depth_mask(true);
             gl.bind_vertex_array(None);
             gl.disable(glow::DEPTH_TEST);
         }
