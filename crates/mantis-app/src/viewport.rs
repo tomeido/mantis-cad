@@ -38,6 +38,7 @@ pub struct DrawingSettings {
     pub ortho_angle: f64,
     pub show_grid: bool,
     pub show_move_handles: bool,
+    pub project_object_snaps: bool,
 }
 
 impl Default for DrawingSettings {
@@ -48,6 +49,7 @@ impl Default for DrawingSettings {
             ortho_angle: 90.0,
             show_grid: true,
             show_move_handles: false,
+            project_object_snaps: false,
         }
     }
 }
@@ -1647,7 +1649,7 @@ impl ViewportPanel {
                 .response
                 .on_hover_text("Viewport direction");
             let plane = self.construction_plane();
-            self.drawing.toolbar(ui, &self.scene, selection, editable, plane);
+            self.drawing.toolbar(ui, &self.scene, selection, editable, plane, &mut self.drawing_settings.project_object_snaps);
             if self.ortho || self.drawing.tool.draws_segments() {
                 ui.toggle_value(&mut self.ortho, "Ortho")
                     .on_hover_text(format!(
@@ -2012,6 +2014,28 @@ impl ViewportPanel {
         Ok(())
     }
 
+    pub fn set_snap_projection(&mut self, options: &[&str]) -> Result<String, String> {
+        const USAGE: &str = "Use ProjectOsnap with Enable, Disable, or Toggle.";
+        let mode = match options {
+            [] => "toggle",
+            [mode] => mode,
+            _ => return Err(USAGE.into()),
+        };
+        let active = &mut self.drawing_settings.project_object_snaps;
+        *active = match mode.to_ascii_lowercase().as_str() {
+            "enable" | "on" => true,
+            "disable" | "off" => false,
+            "toggle" => !*active,
+            _ => return Err(USAGE.into()),
+        };
+        Ok(if *active {
+            "Object snaps project to the active construction plane."
+        } else {
+            "Object snaps use their original coordinates."
+        }
+        .into())
+    }
+
     pub fn set_grid(&mut self, options: &[&str]) -> Result<String, String> {
         let mut settings = self.drawing_settings;
         let spacing = |value: &str| {
@@ -2103,6 +2127,10 @@ mod tests {
         viewport.set_grid(&["lines", "2"]).unwrap();
         viewport.set_grid(&["hide"]).unwrap();
         viewport.set_ortho_angle(&["30"]).unwrap();
+        viewport.set_snap_projection(&["Enable"]).unwrap();
+        assert!(viewport.drawing_settings.project_object_snaps);
+        assert!(viewport.set_snap_projection(&["unknown"]).is_err());
+        assert!(viewport.drawing_settings.project_object_snaps);
         assert!(viewport.set_grid(&["snap", "0"]).is_err());
         assert!(viewport.set_ortho_angle(&["NaN"]).is_err());
         let settings = viewport.drawing_settings;
@@ -2118,6 +2146,16 @@ mod tests {
         viewport.set_grid(&["reset"]).unwrap();
         assert_eq!(viewport.drawing_settings.grid_spacing, 1.0);
         assert_eq!(viewport.drawing_settings.ortho_angle, 30.0);
+        assert!(viewport.drawing_settings.project_object_snaps);
+        viewport.set_snap_projection(&["Disable"]).unwrap();
+        assert!(!viewport.drawing_settings.project_object_snaps);
+        viewport.set_snap_projection(&["Toggle"]).unwrap();
+        assert!(viewport.drawing_settings.project_object_snaps);
+        assert!(
+            !serde_json::from_str::<DrawingSettings>("{}")
+                .unwrap()
+                .project_object_snaps
+        );
     }
 
     #[test]
