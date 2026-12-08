@@ -1572,7 +1572,7 @@ impl ViewportPanel {
                     ui.toggle_value(&mut self.drawing_settings.show_move_handles, "Move handles")
                 })
                 .inner
-                .on_hover_text("Drag a labeled axis handle to move the selection");
+                .on_hover_text("Drag an axis handle or the center to move the selection");
             }
         });
         if let Some(name) = named_view {
