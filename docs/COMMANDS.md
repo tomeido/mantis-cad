@@ -48,6 +48,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 이동·복사 | `Move 10 0 0`, `Copy 10 0 0` | 선택 형상, XYZ 이동량 |
 | 회전·배율 | `Rotate 45`, `Scale 2` | 원점·Z축 기준 회전, 원점 기준 균일 배율 |
 | 대칭 | `Mirror yz` | 원점을 지나는 `xy`, `xz`, `yz` 평면 |
+| 작업 평면 투영 | `ProjectToCPlane xy` | 점·곡선·메시를 세계 XY·XZ·YZ 평면에 직교 투영 |
 | 직선 배열 | `ArrayLinear 5 10 0 0` | 원본 포함 개수, 간격 벡터 |
 | 원형 배열 | `ArrayPolar 6 360` | 원본 포함 개수, 원점·Z축 기준 전체 각도 |
 | 분할·평가 | `Divide 10`, `EvaluateCurve 0.5` | 선택 곡선의 분할 개수 또는 0~1 매개변수 |
@@ -147,6 +148,11 @@ Loft의 단면 순서는 노드 위치의 위→아래, 같은 높이에서는 �
 겹치지 않는 평면 루프여야 합니다. `Cap 0.001`로 모델 단위 공차를 지정할 수 있으며,
 결과 메시에서 캡과 기존 면은 경계 정점을 공유합니다.
 
+`ProjectToCPlane xy`는 형상을 세계 XY 평면에 내립니다. 예를 들어 `Point 2 3 4`의
+투영점은 `2 3 0`입니다. 명령에서 `xz`와 `yz`도 선택할 수 있고, 그래프의 평면
+입력에는 원점에서 떨어진 평면이나 기울어진 평면을 연결할 수 있습니다. 기울어진 원은
+투영된 타원의 정확한 유리 NURBS 형상을 유지합니다. 메시는 정점을 투영하고 면 연결을 유지합니다.
+
 **OBJ…**에서 현재 미리보기가 켜진 메시들을 하나의 OBJ로 저장할 수 있습니다.
 설치형 앱은 새 파일 경로를 입력하고 **Save OBJ**, 웹 앱은 **Download OBJ**를 누릅니다.
 곡선과 점은 OBJ 내보내기에 포함되지 않으므로 먼저 돌출·파이프·평면으로 만드세요.
@@ -164,7 +170,7 @@ CATIA식 모델 탐색·주요 치수 편집과 Alias식 제브라·곡선 품�
 
 ## Grasshopper식 노드
 
-**58종의 명령과 101종의 컴포넌트**를 제공합니다.
+**59종의 명령과 102종의 컴포넌트**를 제공합니다.
 0.2.0에는 메시 Boolean 3종, 평면 Trim/Split, CAD Geometry, Stored List를 추가했습니다.
 캔버스 추가 메뉴에서 이름 또는 카테고리로 검색하고 출력 포트를 입력 포트에 연결합니다.
 
@@ -238,6 +244,7 @@ Sweep1은 단면의 방향을 레일을 따라 운반해 메시를 만듭니다.
 [Chamfer](https://docs.mcneel.com/rhino/8/help/en-us/commands/chamfer.htm),
 [Extend](https://docs.mcneel.com/rhino/8/help/en-us/commands/extend.htm),
 [Cap](https://docs.mcneel.com/rhino/8/help/en-us/commands/cap.htm),
+[ProjectToCPlane](https://docs.mcneel.com/rhino/8mac/help/en-us/commands/projecttocplane.htm),
 [Array](https://docs.mcneel.com/rhino/8/help/en-us/commands/array.htm),
 [Join](https://docs.mcneel.com/rhino/8/help/en-us/commands/joincopy.htm),
 [Explode](https://docs.mcneel.com/rhino/8/help/en-us/commands/explode.htm),

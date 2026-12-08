@@ -7,6 +7,7 @@
 use super::{analysis, util, FnComponent};
 use crate::component::{Component, PortSpec};
 use crate::value::{Value, ValueKind};
+use mantis_kernel::curve_projection::project_curve_to_plane;
 use mantis_kernel::{Mat4, Plane, Vec3};
 use std::sync::Arc;
 
@@ -57,6 +58,38 @@ fn array_count(inputs: &[Value], index: usize, geometry: &Value) -> Result<usize
 
 pub(crate) fn all() -> Vec<Arc<dyn Component>> {
     vec![
+        Arc::new(FnComponent {
+            type_name: "project_to_cplane",
+            label: "Project to CPlane",
+            category: "Transform",
+            inputs: || vec![geo_in(), plane_in()],
+            outputs: geo_out,
+            eval: |inputs, _| {
+                let geometry = util::any(inputs, 0, "geometry")?;
+                let plane = util::plane(inputs, 1, "plane")?;
+                if plane.normal() == Vec3::ZERO {
+                    return Err("Provide a valid projection plane.".into());
+                }
+                let transform = Mat4::project_to_plane(&plane);
+                let projected = match geometry {
+                    Value::Vector(point) => Value::Vector(transform.transform_point(*point)),
+                    Value::Curve(curve) => {
+                        Value::Curve(Arc::new(project_curve_to_plane(curve, &plane)?))
+                    }
+                    Value::Mesh(mesh) => {
+                        let mut mesh = (**mesh).clone();
+                        for point in &mut mesh.positions {
+                            *point = transform.transform_point(*point);
+                        }
+                        mesh.recompute_normals();
+                        Value::Mesh(Arc::new(mesh))
+                    }
+                    _ => return Err("ProjectToCPlane accepts points, curves, and meshes.".into()),
+                };
+                util::finite_geometry(&projected)?;
+                Ok(vec![projected])
+            },
+        }),
         Arc::new(FnComponent {
             type_name: "move",
             label: "Move",

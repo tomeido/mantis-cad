@@ -134,6 +134,7 @@ const FROZEN_TYPE_NAMES: &[&str] = &[
     "rotate",
     "scale",
     "mirror",
+    "project_to_cplane",
     "array_linear",
     "array_polar",
     // Analysis
@@ -157,7 +158,7 @@ fn registry_contains_all_frozen_type_names() {
         // Port specs must be constructible without panicking.
         let _ = (c.inputs(), c.outputs());
     }
-    assert_eq!(FROZEN_TYPE_NAMES.len(), 101);
+    assert_eq!(FROZEN_TYPE_NAMES.len(), 102);
     assert_eq!(reg.iter().count(), FROZEN_TYPE_NAMES.len());
 }
 
