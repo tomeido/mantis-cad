@@ -5,6 +5,7 @@
 //! converted to f32 column-major arrays right before upload.
 
 mod construction_plane;
+mod curve_snap;
 mod drawing;
 mod edge_overlay;
 pub(crate) mod groups;
@@ -12,7 +13,6 @@ mod intersection_snaps;
 pub(crate) mod layers;
 mod named_selections;
 mod named_views;
-mod near_curve_snap;
 pub(crate) mod object_locks;
 mod snapping;
 mod transform_handles;

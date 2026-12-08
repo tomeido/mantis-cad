@@ -385,6 +385,7 @@ impl Drawing {
                 Snap::MeshEdges => "Snap to mesh edges",
                 Snap::Intersections => "Snap to intersections",
                 Snap::NearCurves => "Snap along curves",
+                Snap::Perpendicular => "Snap perpendicular to curves",
             };
             egui::ComboBox::from_id_salt("viewport_snap")
                 .selected_text(selected)
@@ -407,6 +408,14 @@ impl Drawing {
                     ui.selectable_value(&mut self.snap, Snap::MeshEdges, "Near mesh edges");
                     ui.selectable_value(&mut self.snap, Snap::Intersections, "Curve intersections");
                     ui.selectable_value(&mut self.snap, Snap::NearCurves, "Near curves");
+                    ui.selectable_value(
+                        &mut self.snap,
+                        Snap::Perpendicular,
+                        "Perpendicular to curves",
+                    )
+                    .on_hover_text(
+                        "Snap the next pick perpendicular to a curve from the previous point",
+                    );
                     ui.separator();
                     ui.checkbox(&mut settings.project_object_snaps, "Project to CPlane")
                         .on_hover_text("Place object snaps on the active construction plane");
@@ -728,6 +737,10 @@ impl Drawing {
             None
         } else if self.snap == Snap::Intersections {
             self.intersection_snaps.nearest(project, pointer)
+        } else if self.snap == Snap::Perpendicular {
+            self.points.last().and_then(|reference| {
+                snapping::perpendicular(project, &self.snap_targets, pointer, *reference)
+            })
         } else {
             snapping::nearest(project, &self.snap_targets, pointer)
         };
@@ -1332,6 +1345,51 @@ mod tests {
             .unwrap();
         assert_eq!(snapped, SnapPreview::Free);
         assert!(free.distance(Vec3::new(point.x, 0.0, point.z)) < 1e-6);
+    }
+
+    #[test]
+    fn perpendicular_drawing_snap_requires_a_previous_pick() {
+        let plane = Plane::world_xy();
+        let camera = Camera {
+            view: CameraView::Top,
+            ..Camera::default()
+        };
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let project = ViewportProjection::new(&camera, rect);
+        let foot = Vec3::new(1.0, 0.0, 3.0);
+        let pointer = project.point(foot).unwrap() + egui::vec2(4.0, -4.0);
+        let items = [SceneItem {
+            locked: false,
+            node: NodeId(1),
+            geom: SceneGeom::Curve(std::sync::Arc::new(mantis_kernel::Curve::Line {
+                a: Vec3::new(-3.0, 0.0, 3.0),
+                b: Vec3::new(3.0, 0.0, 3.0),
+            })),
+        }];
+        let mut drawing = Drawing {
+            tool: Tool::Line,
+            snap: Snap::Perpendicular,
+            ..Drawing::default()
+        };
+        drawing.refresh_snaps(&items, plane, true);
+        let settings = DrawingSettings::default();
+        let (_, preview) = drawing
+            .candidate(&plane, &project, pointer, false, settings)
+            .unwrap();
+        assert_eq!(preview, SnapPreview::Free);
+        drawing.place(Vec3::new(1.0, 4.0, 0.0), &plane).unwrap();
+        assert_eq!(
+            drawing.candidate(&plane, &project, pointer, false, settings),
+            Some((foot, SnapPreview::Snapped))
+        );
+        let settings = DrawingSettings {
+            project_object_snaps: true,
+            ..settings
+        };
+        assert_eq!(
+            drawing.candidate(&plane, &project, pointer, false, settings),
+            Some((Vec3::X, SnapPreview::Projected(foot)))
+        );
     }
 
     #[test]
