@@ -144,6 +144,9 @@ pub fn fillet_corners(curve: &Curve, radius: f64) -> Result<Curve, String> {
             for segment in poly.segments() {
                 points.push(line_endpoints(segment)?[1]);
             }
+            if closed {
+                points.pop();
+            }
             points
         }
         _ => return Err("Select a polyline or joined straight segments for FilletCorners.".into()),

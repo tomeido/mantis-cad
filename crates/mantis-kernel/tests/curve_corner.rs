@@ -133,3 +133,19 @@ fn fillet_corners_uses_each_bends_plane_and_preserves_open_ends() {
     assert!(rounded.point_at(0.).distance(curve.point_at(0.)) < 1e-12);
     assert!(rounded.point_at(1.).distance(curve.point_at(1.)) < 1e-12);
 }
+
+#[test]
+fn fillet_corners_accepts_a_compound_seam_within_polycurve_roundoff() {
+    let base = 10_000_000.0;
+    let segments = vec![
+        line([base, base, 0.], [base + 4., base, 0.]),
+        line([base + 4., base, 0.], [base + 4., base + 3., 0.]),
+        line([base + 4., base + 3., 0.], [base, base + 3., 0.]),
+        line([base, base + 3., 0.], [base, base + 1e-8, 0.]),
+    ];
+    let original =
+        Curve::PolyCurve(mantis_kernel::polycurve::PolyCurve::new(segments, true).unwrap());
+    let result = fillet_corners(&original, 0.5).unwrap();
+    assert!(result.is_closed());
+    assert_eq!(result.exploded().len(), 8);
+}
