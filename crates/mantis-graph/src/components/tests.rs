@@ -137,6 +137,7 @@ const FROZEN_TYPE_NAMES: &[&str] = &[
     "cap_planar_holes",
     "mesh_border",
     "mesh_wireframe",
+    "offset_mesh",
     "mesh_section",
     "mesh_contours",
     "mesh_trim_plane",
@@ -174,7 +175,7 @@ fn registry_contains_all_frozen_type_names() {
         // Port specs must be constructible without panicking.
         let _ = (c.inputs(), c.outputs());
     }
-    assert_eq!(FROZEN_TYPE_NAMES.len(), 118);
+    assert_eq!(FROZEN_TYPE_NAMES.len(), 119);
     assert_eq!(reg.iter().count(), FROZEN_TYPE_NAMES.len());
 }
 
