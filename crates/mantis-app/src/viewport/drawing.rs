@@ -372,6 +372,7 @@ impl Drawing {
         }
         if self.tool != Tool::Select {
             let previous_snap = self.snap;
+            let previous_locked = settings.snap_to_locked;
             let selected = match self.snap {
                 Snap::Off => "Snap off",
                 Snap::Grid => "Snap to grid",
@@ -411,9 +412,14 @@ impl Drawing {
                         .on_hover_text(
                             "Keep the chosen snap mode. Hold Alt to reverse temporarily.",
                         );
+                    ui.checkbox(&mut settings.snap_to_locked, "Snap to locked objects")
+                        .on_hover_text("Use locked geometry as a drawing reference");
                 });
-            if self.snap != previous_snap || previous_tool == Tool::Select {
-                self.refresh_snaps(items, plane);
+            if self.snap != previous_snap
+                || previous_tool == Tool::Select
+                || settings.snap_to_locked != previous_locked
+            {
+                self.refresh_snaps(items, plane, settings.snap_to_locked);
             }
         }
         if self.tool == Tool::SetPoint {
@@ -437,8 +443,19 @@ impl Drawing {
         }
     }
 
-    pub fn refresh_snaps(&mut self, items: &[SceneItem], plane: Plane) {
+    pub fn refresh_snaps(&mut self, items: &[SceneItem], plane: Plane, include_locked: bool) {
         if self.tool != Tool::Select {
+            let unlocked;
+            let items = if include_locked || matches!(self.snap, Snap::Off | Snap::Grid) {
+                items
+            } else {
+                unlocked = items
+                    .iter()
+                    .filter(|item| !item.locked)
+                    .cloned()
+                    .collect::<Vec<_>>();
+                &unlocked
+            };
             self.snap_targets = snapping::targets(self.snap, items, plane);
             if self.snap == Snap::Intersections {
                 self.intersection_snaps.refresh(items);
@@ -1248,17 +1265,41 @@ mod tests {
         let plane = default_plane(camera.view);
         let point = Vec3::new(1.2, -2.0, 2.8);
         let pointer = project.point(point).unwrap();
-        let items = [SceneItem {
-            locked: false,
-            node: NodeId(1),
-            geom: SceneGeom::Point(point),
-        }];
+        let other = Vec3::new(-3.0, -1.0, 2.0);
+        let items = [
+            SceneItem {
+                locked: true,
+                node: NodeId(1),
+                geom: SceneGeom::Point(point),
+            },
+            SceneItem {
+                locked: false,
+                node: NodeId(2),
+                geom: SceneGeom::Point(other),
+            },
+        ];
         let mut drawing = Drawing {
             tool: Tool::Point,
             snap: Snap::Endpoints,
             ..Drawing::default()
         };
-        drawing.refresh_snaps(&items, plane);
+        drawing.refresh_snaps(&items, plane, false);
+        let (_, snap) = drawing
+            .candidate(&plane, &project, pointer, false, DrawingSettings::default())
+            .unwrap();
+        assert_eq!(snap, SnapPreview::Free);
+        let other_pointer = project.point(other).unwrap();
+        assert_eq!(
+            drawing.candidate(
+                &plane,
+                &project,
+                other_pointer,
+                false,
+                DrawingSettings::default()
+            ),
+            Some((other, SnapPreview::Snapped))
+        );
+        drawing.refresh_snaps(&items, plane, true);
         assert_eq!(
             drawing.candidate(&plane, &project, pointer, false, DrawingSettings::default()),
             Some((point, SnapPreview::Snapped))
@@ -1278,7 +1319,7 @@ mod tests {
             Some((point, SnapPreview::Snapped))
         );
         drawing.snap = Snap::Grid;
-        drawing.refresh_snaps(&items, plane);
+        drawing.refresh_snaps(&items, plane, true);
         assert_eq!(
             drawing.candidate(&plane, &project, pointer, false, suspended),
             Some((Vec3::new(1.0, 0.0, 3.0), SnapPreview::Snapped))
@@ -1320,6 +1361,7 @@ mod tests {
                 geom: SceneGeom::Point(source),
             }],
             plane,
+            true,
         );
         let settings = DrawingSettings {
             project_object_snaps: true,
@@ -1372,6 +1414,7 @@ mod tests {
                 geom: SceneGeom::Point(source),
             }],
             plane,
+            true,
         );
         let mut settings = DrawingSettings {
             planar: true,
@@ -1503,6 +1546,7 @@ mod tests {
                 geom: SceneGeom::Point(target),
             }],
             plane,
+            true,
         );
         assert_eq!(
             drawing.candidate(&plane, &project, pointer, true, DrawingSettings::default()),
