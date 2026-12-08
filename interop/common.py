@@ -161,7 +161,8 @@ def atomic_export(request, extensions, writer):
         writer(temporary)
         if not temporary.stat().st_size or temporary.stat().st_size > MAX_FILE_BYTES:
             raise BridgeError("Export is empty or exceeds the 32 MiB file limit")
-        with temporary.open("rb") as stream:
+        # Windows requires write access to flush a file handle to disk.
+        with temporary.open("r+b") as stream:
             os.fsync(stream.fileno())
         if overwrite:
             os.replace(temporary, path)
