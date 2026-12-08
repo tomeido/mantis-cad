@@ -9,11 +9,11 @@ mod drawing;
 mod edge_overlay;
 pub(crate) mod groups;
 pub(crate) mod layers;
-mod move_handles;
 mod named_selections;
 mod named_views;
 pub(crate) mod object_locks;
 mod snapping;
+mod transform_handles;
 
 use crate::state::Document;
 pub use construction_plane::{ConstructionPlanes, NamedConstructionPlanes};
@@ -23,12 +23,12 @@ use edge_overlay::EdgeOverlay;
 use mantis_graph::{EvalOutput, Graph, NodeId, Value};
 use mantis_kernel::solid::MeshEdgeKind;
 use mantis_kernel::{BBox, Curve, Mat4, Mesh, Plane, Vec3};
-use move_handles::MoveHandles;
 pub use named_selections::NamedSelections;
 pub use named_views::NamedViewportViews;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
+use transform_handles::TransformHandles;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -1228,7 +1228,7 @@ pub struct ViewportPanel {
     pub named_selections: NamedSelections,
     edge_overlay: Option<EdgeOverlay>,
     drawing: Drawing,
-    move_handles: MoveHandles,
+    transform_handles: TransformHandles,
     selection_bbox: BBox,
     pub shared: Arc<Mutex<ViewportShared>>,
     pub stats: SceneStats,
@@ -1252,7 +1252,7 @@ impl ViewportPanel {
             named_selections: NamedSelections::default(),
             edge_overlay: None,
             drawing: Drawing::default(),
-            move_handles: MoveHandles::default(),
+            transform_handles: TransformHandles::default(),
             selection_bbox: BBox::EMPTY,
             shared: ViewportShared::new(),
             stats: SceneStats::default(),
@@ -1582,10 +1582,10 @@ impl ViewportPanel {
             }
             if self.drawing.tool == Tool::Select {
                 ui.add_enabled_ui(editable, |ui| {
-                    ui.toggle_value(&mut self.drawing_settings.show_move_handles, "Move handles")
+                    ui.toggle_value(&mut self.drawing_settings.show_move_handles, "Transform handles")
                 })
                 .inner
-                .on_hover_text("Drag an axis handle or the center to move the selection");
+                .on_hover_text("Drag an axis handle or the center to move. Drag the outer ring to rotate around the construction plane normal.");
             }
         });
         if let Some(name) = named_view {
@@ -1615,14 +1615,19 @@ impl ViewportPanel {
         }
         let project = ViewportProjection::new(&self.camera, rect);
         let drawing = self.drawing.tool != Tool::Select;
-        let move_frame = (editable
+        let transform_frame = (editable
             && !drawing
             && self.drawing_settings.show_move_handles
             && !self.selection_bbox.is_empty())
         .then_some((self.selection_bbox, plane));
-        let (moving, movement) =
-            self.move_handles
-                .interact(ui, &response, &project, move_frame, &self.scene, selection);
+        let (transforming, transform) = self.transform_handles.interact(
+            ui,
+            &response,
+            &project,
+            transform_frame,
+            &self.scene,
+            selection,
+        );
         let enter = (self.drawing.tool.accepts_point_sequence()
             || (self.drawing.tool.transforms_objects()
                 && !matches!(self.drawing.tool, Tool::Mirror | Tool::SetPoint)))
@@ -1632,8 +1637,8 @@ impl ViewportPanel {
             Some(ViewportEvent::SetLayerVisibility { layer, visible })
         } else if let Some(selection) = named_selection {
             Some(ViewportEvent::RestoreSelection(selection))
-        } else if let Some(movement) = movement {
-            Some(ViewportEvent::Draw(movement))
+        } else if let Some(transform) = transform {
+            Some(ViewportEvent::Draw(transform))
         } else if enter && self.drawing.tool.accepts_point_sequence() {
             self.drawing.finish_sequence().map(ViewportEvent::Draw)
         } else if enter {
@@ -1644,7 +1649,7 @@ impl ViewportPanel {
         } else {
             None
         };
-        if !moving && event.is_none() && response.clicked_by(egui::PointerButton::Primary) {
+        if !transforming && event.is_none() && response.clicked_by(egui::PointerButton::Primary) {
             if let Some(pointer) = response.interact_pointer_pos() {
                 if drawing {
                     event = match self.drawing.candidate(
@@ -1670,7 +1675,7 @@ impl ViewportPanel {
                 }
             }
         }
-        if !moving {
+        if !transforming {
             if response.dragged_by(egui::PointerButton::Middle)
                 || (response.dragged_by(egui::PointerButton::Primary)
                     && (shift || !self.camera.view.is_perspective()))
@@ -1683,7 +1688,7 @@ impl ViewportPanel {
                 self.camera.orbit(d.x as f64, d.y as f64);
             }
         }
-        if !moving && response.hovered() {
+        if !transforming && response.hovered() {
             let scroll = ui.input(|i| i.raw_scroll_delta.y);
             if scroll.abs() > 0.0 {
                 self.camera.dolly(-scroll as f64);
@@ -1789,9 +1794,9 @@ impl ViewportPanel {
             }) {
                 self.drawing.preview(&painter, &project, candidate, &plane);
             }
-        } else if let Some((bbox, plane)) = move_frame {
+        } else if let Some((bbox, plane)) = transform_frame {
             let project = ViewportProjection::new(&self.camera, rect);
-            self.move_handles
+            self.transform_handles
                 .paint(&painter, &project, bbox, plane, response.hover_pos());
         }
         event
@@ -1799,7 +1804,7 @@ impl ViewportPanel {
 
     pub fn cancel_drawing(&mut self) {
         self.drawing.cancel();
-        self.move_handles.cancel();
+        self.transform_handles.cancel();
     }
 
     pub fn construction_plane(&self) -> Plane {
@@ -1815,7 +1820,7 @@ impl ViewportPanel {
         Ok(())
     }
 
-    pub fn set_move_handles(&mut self, options: &[&str]) -> Result<String, String> {
+    pub fn set_transform_handles(&mut self, options: &[&str]) -> Result<String, String> {
         let enabled = match options {
             [] => !self.drawing_settings.show_move_handles,
             [value] if value.eq_ignore_ascii_case("on") => true,
@@ -1824,12 +1829,12 @@ impl ViewportPanel {
         };
         self.drawing_settings.show_move_handles = enabled;
         if !enabled {
-            self.move_handles.cancel();
+            self.transform_handles.cancel();
         }
         Ok(if enabled {
-            "Move handles on."
+            "Transform handles on."
         } else {
-            "Move handles off."
+            "Transform handles off."
         }
         .into())
     }

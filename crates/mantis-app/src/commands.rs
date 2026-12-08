@@ -585,7 +585,7 @@ const COMMANDS: &[CommandSpec] = &[
 const VIEW_COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "Gumball", component: "", example: "Gumball on",
-        help: "Show or hide the viewport move handles for the selected geometry.",
+        help: "Show or hide the viewport handles for moving and rotating selected geometry.",
     },
     CommandSpec {
         name: "Group", component: "", example: "Group Assembly",
@@ -900,7 +900,7 @@ impl CommandPalette {
                         message: "Construction plane updated.".into(),
                     }),
                 Ok((spec, options)) if spec.name == "Gumball" => viewport
-                    .set_move_handles(&options)
+                    .set_transform_handles(&options)
                     .map(|message| CommandResult {
                         selection: selection.clone(),
                         message,
