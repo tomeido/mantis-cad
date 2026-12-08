@@ -476,6 +476,7 @@ pub fn pick_scene(
                         pointer,
                         mesh.positions[a as usize],
                         mesh.positions[b as usize],
+                        6.0,
                     ) {
                         hit(point, item.node);
                     }
@@ -515,7 +516,9 @@ pub fn pick_scene(
                     }
                 }
                 for pair in points.windows(2) {
-                    if let Some(point) = screen_segment_hit(&project, pointer, pair[0], pair[1]) {
+                    if let Some(point) =
+                        screen_segment_hit(&project, pointer, pair[0], pair[1], 6.0)
+                    {
                         hit(point, item.node);
                     }
                 }
@@ -544,13 +547,14 @@ fn screen_segment_hit(
     pointer: egui::Pos2,
     start: Vec3,
     end: Vec3,
+    tolerance: f32,
 ) -> Option<Vec3> {
     let [start, end] = clip_segment_depth(start, end, project.eye, project.forward)?;
     let a = project.point(start)?;
     let b = project.point(end)?;
     let edge = b - a;
     let t = screen_segment_fraction(pointer, a, edge);
-    if (a + edge * t).distance(pointer) > 6.0 {
+    if (a + edge * t).distance(pointer) > tolerance {
         return None;
     }
     let t = f64::from(t);

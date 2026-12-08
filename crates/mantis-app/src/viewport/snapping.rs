@@ -1,6 +1,6 @@
 use super::{
-    clip_segment_depth, mesh_edges, screen_segment_fraction, SceneGeom, SceneItem,
-    ViewportProjection,
+    clip_segment_depth, mesh_edges, screen_segment_fraction, screen_segment_hit, SceneGeom,
+    SceneItem, ViewportProjection,
 };
 use mantis_kernel::{Curve, Plane, Vec3};
 use std::collections::HashSet;
@@ -18,16 +18,17 @@ pub(super) enum Snap {
     Centers,
     Quadrants,
     Vertices,
+    MeshEdges,
 }
 
-pub(super) struct SnapTarget {
-    point: Vec3,
-    guide: Vec<Vec3>,
+pub(super) enum SnapTarget {
+    Point { point: Vec3, guide: Vec<Vec3> },
+    MeshEdge([Vec3; 2]),
 }
 
 impl SnapTarget {
     fn point(point: Vec3) -> Self {
-        Self {
+        Self::Point {
             point,
             guide: Vec::new(),
         }
@@ -42,13 +43,16 @@ impl SnapTarget {
         if curve.is_closed() && guide.first() != guide.last() {
             guide.push(guide[0]);
         }
-        Self { point, guide }
+        Self::Point { point, guide }
     }
 }
 
 pub(super) fn targets(mode: Snap, items: &[SceneItem], plane: Plane) -> Vec<SnapTarget> {
     if mode == Snap::Vertices {
         return mesh_vertex_targets(items);
+    }
+    if mode == Snap::MeshEdges {
+        return mesh_edge_targets(items);
     }
     let mut targets = Vec::new();
     if matches!(mode, Snap::Off | Snap::Grid) {
@@ -94,11 +98,34 @@ fn mesh_vertex_targets(items: &[SceneItem]) -> Vec<SnapTarget> {
             if !point.is_finite() {
                 continue;
             }
-            let key =
-                [point.x, point.y, point.z]
-                    .map(|value| if value == 0.0 { 0 } else { value.to_bits() });
-            if seen.insert(key) {
+            if seen.insert(point_key(point)) {
                 targets.push(SnapTarget::point(point));
+            }
+        }
+    }
+    targets
+}
+
+fn point_key(point: Vec3) -> [u64; 3] {
+    [point.x, point.y, point.z].map(|value| if value == 0.0 { 0 } else { value.to_bits() })
+}
+
+fn mesh_edge_targets(items: &[SceneItem]) -> Vec<SnapTarget> {
+    let mut seen = HashSet::new();
+    let mut targets = Vec::new();
+    for item in items {
+        let SceneGeom::Mesh(mesh) = &item.geom else {
+            continue;
+        };
+        for (a, b) in mesh_edges(mesh) {
+            let edge = [mesh.positions[a as usize], mesh.positions[b as usize]];
+            if !edge.iter().all(|point| point.is_finite()) {
+                continue;
+            }
+            let mut key = edge.map(point_key);
+            key.sort_unstable();
+            if key[0] != key[1] && seen.insert(key) {
+                targets.push(SnapTarget::MeshEdge(edge));
             }
         }
     }
@@ -251,14 +278,23 @@ pub(super) fn nearest(
 ) -> Option<Vec3> {
     let mut best: Option<(bool, f32, f64, Vec3)> = None;
     for target in targets {
-        let Some(screen) = project.point(target.point) else {
+        let (point, guide) = match target {
+            SnapTarget::Point { point, guide } => (*point, guide.as_slice()),
+            SnapTarget::MeshEdge([start, end]) => {
+                let Some(point) = screen_segment_hit(project, pointer, *start, *end, SNAP_DISTANCE)
+                else {
+                    continue;
+                };
+                (point, &[][..])
+            }
+        };
+        let Some(screen) = project.point(point) else {
             continue;
         };
         let point_distance = screen.distance(pointer);
         let by_guide = point_distance > SNAP_DISTANCE;
         let distance = if by_guide {
-            target
-                .guide
+            guide
                 .windows(2)
                 .filter_map(|pair| {
                     let [a, b] =
@@ -272,7 +308,7 @@ pub(super) fn nearest(
         } else {
             point_distance
         };
-        let depth = project.depth(target.point);
+        let depth = project.depth(point);
         if distance <= SNAP_DISTANCE
             && best.is_none_or(|(guide, previous, previous_depth, _)| {
                 (guide && !by_guide)
@@ -281,7 +317,7 @@ pub(super) fn nearest(
                             || ((distance - previous).abs() <= 0.1 && depth < previous_depth)))
             })
         {
-            best = Some((by_guide, distance, depth, target.point));
+            best = Some((by_guide, distance, depth, point));
         }
     }
     best.map(|(_, _, _, point)| point)
@@ -346,6 +382,7 @@ mod tests {
 
     #[test]
     fn quadrants_follow_rotated_construction_axes_and_respect_arc_limits() {
+        let is_point = |target: &SnapTarget, expected: Vec3| matches!(target, SnapTarget::Point { point, .. } if point.distance(expected) < 1e-10);
         let circle_plane = Plane::world_xy_at(Vec3::new(0.0, 0.0, 2.0));
         let circle = Curve::Circle {
             plane: circle_plane,
@@ -363,9 +400,7 @@ mod tests {
         assert_eq!(points.len(), 4);
         for direction in [x, y, -x, -y] {
             let expected = circle_plane.origin + direction * 3.0;
-            assert!(points
-                .iter()
-                .any(|target| target.point.distance(expected) < 1e-10));
+            assert!(points.iter().any(|target| is_point(target, expected)));
         }
 
         let clockwise = Curve::Arc {
@@ -377,20 +412,16 @@ mod tests {
         points.clear();
         add_quadrants(&mut points, &clockwise, active);
         assert_eq!(points.len(), 1);
-        assert!(points[0].point.distance(circle_plane.origin + x * 3.0) < 1e-10);
+        assert!(is_point(&points[0], circle_plane.origin + x * 3.0));
 
         let ellipse = Curve::ellipse(&circle_plane, 4.0, 2.0);
         points.clear();
         add_quadrants(&mut points, &ellipse, active);
         assert_eq!(points.len(), 8);
         let extreme = circle_plane.origin + Vec3::new(8.0, 2.0, 0.0) / 5.0_f64.sqrt();
-        assert!(points
-            .iter()
-            .any(|target| target.point.distance(extreme) < 1e-10));
+        assert!(points.iter().any(|target| is_point(target, extreme)));
         let axis_end = circle_plane.origin + Vec3::X * 4.0;
-        assert!(points
-            .iter()
-            .any(|target| target.point.distance(axis_end) < 1e-10));
+        assert!(points.iter().any(|target| is_point(target, axis_end)));
     }
 
     #[test]
@@ -422,5 +453,38 @@ mod tests {
         let corner = Vec3::new(0.0, 0.0, 2.0);
         let pointer = project.point(corner).unwrap() + egui::vec2(3.0, 2.0);
         assert_eq!(nearest(&project, &vertices, pointer), Some(corner));
+    }
+
+    #[test]
+    fn mesh_edge_snap_uses_the_exact_edge_interior_and_deduplicates_wires() {
+        let mesh = mantis_kernel::Mesh {
+            positions: vec![
+                Vec3::new(-3.0, -1.0, 2.0),
+                Vec3::new(3.0, -1.0, 2.0),
+                Vec3::new(-3.0, 2.0, 2.0),
+                Vec3::new(-3.0, -1.0, 2.0),
+                Vec3::new(3.0, -1.0, 2.0),
+            ],
+            indices: vec![[0, 1, 2], [2, 4, 3], [0, 3, 1]],
+            normals: Vec::new(),
+        };
+        let items = [SceneItem {
+            locked: true,
+            node: NodeId(1),
+            geom: SceneGeom::Mesh(Arc::new(mesh)),
+        }];
+        let edges = targets(Snap::MeshEdges, &items, Plane::world_xy());
+        assert_eq!(edges.len(), 3);
+        let camera = Camera {
+            view: CameraView::Top,
+            ..Camera::default()
+        };
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let project = ViewportProjection::new(&camera, rect);
+        let expected = Vec3::new(1.2, -1.0, 2.0);
+        let pixel = project.point(expected).unwrap();
+        let point = nearest(&project, &edges, pixel + egui::vec2(0.0, 4.0)).unwrap();
+        assert!(point.distance(expected) < 1e-6, "{point:?}");
+        assert!(nearest(&project, &edges, pixel + egui::vec2(0.0, 12.0)).is_none());
     }
 }

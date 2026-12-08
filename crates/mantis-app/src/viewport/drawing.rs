@@ -369,6 +369,7 @@ impl Drawing {
                 Snap::Centers => "Snap to centers",
                 Snap::Quadrants => "Snap to quadrants",
                 Snap::Vertices => "Snap to mesh vertices",
+                Snap::MeshEdges => "Snap to mesh edges",
             };
             egui::ComboBox::from_id_salt("viewport_snap")
                 .selected_text(selected)
@@ -384,6 +385,7 @@ impl Drawing {
                     ui.selectable_value(&mut self.snap, Snap::Centers, "Curve centers");
                     ui.selectable_value(&mut self.snap, Snap::Quadrants, "Curve quadrants");
                     ui.selectable_value(&mut self.snap, Snap::Vertices, "Mesh vertices");
+                    ui.selectable_value(&mut self.snap, Snap::MeshEdges, "Near mesh edges");
                 });
             if self.snap != previous_snap || previous_tool == Tool::Select {
                 self.refresh_snaps(items, plane);
