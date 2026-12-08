@@ -11,6 +11,9 @@
 use crate::{Mesh, Plane, Vec3};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod sections;
+pub use sections::MeshSections;
+
 pub const MAX_SOLID_TRIANGLES: usize = 4096;
 const MAX_FRAGMENTS: usize = 32768;
 const MAX_WORK: usize = 40_000_000;

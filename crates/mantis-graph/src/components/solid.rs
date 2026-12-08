@@ -6,7 +6,7 @@ use crate::component::{Component, PortSpec};
 use crate::value::{Value, ValueKind};
 use mantis_kernel::{
     solid::{self, BooleanOp},
-    Plane,
+    Curve, Plane,
 };
 use std::sync::Arc;
 
@@ -35,8 +35,65 @@ fn boolean(inputs: &[Value], operation: BooleanOp) -> Result<Vec<Value>, String>
     )?))])
 }
 
+fn curve_output() -> Vec<PortSpec> {
+    vec![PortSpec::list("curves", ValueKind::Curve)]
+}
+
+fn curves(curves: Vec<Curve>) -> Vec<Value> {
+    vec![Value::List(
+        curves
+            .into_iter()
+            .map(|curve| Value::Curve(Arc::new(curve)))
+            .collect(),
+    )]
+}
+
 pub(crate) fn all() -> Vec<Arc<dyn Component>> {
     vec![
+        Arc::new(FnComponent {
+            type_name: "mesh_section",
+            label: "Mesh Section",
+            category: "Surface",
+            inputs: || {
+                vec![
+                    PortSpec::item("mesh", ValueKind::Mesh),
+                    plane(),
+                    tolerance(),
+                ]
+            },
+            outputs: curve_output,
+            eval: |inputs, _| {
+                let mesh = util::mesh(inputs, 0, "mesh")?;
+                let plane = util::plane(inputs, 1, "plane")?;
+                let tolerance = util::finite(inputs, 2, "tolerance")?;
+                Ok(curves(
+                    solid::MeshSections::new(&mesh, tolerance)?.section(&plane)?,
+                ))
+            },
+        }),
+        Arc::new(FnComponent {
+            type_name: "mesh_contours",
+            label: "Mesh Contours",
+            category: "Surface",
+            inputs: || {
+                vec![
+                    PortSpec::item("mesh", ValueKind::Mesh),
+                    plane(),
+                    PortSpec::item_default("spacing", ValueKind::Number, Value::Number(1.0)),
+                    tolerance(),
+                ]
+            },
+            outputs: curve_output,
+            eval: |inputs, _| {
+                let mesh = util::mesh(inputs, 0, "mesh")?;
+                let plane = util::plane(inputs, 1, "base plane")?;
+                let spacing = util::finite(inputs, 2, "spacing")?;
+                let tolerance = util::finite(inputs, 3, "tolerance")?;
+                Ok(curves(
+                    solid::MeshSections::new(&mesh, tolerance)?.contours(&plane, spacing)?,
+                ))
+            },
+        }),
         Arc::new(FnComponent {
             type_name: "cap_planar_holes",
             label: "Cap Planar Holes",

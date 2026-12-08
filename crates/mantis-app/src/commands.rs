@@ -215,6 +215,18 @@ const COMMANDS: &[CommandSpec] = &[
         help: "selected curve(s): tube radius; open rails get flat end caps",
     },
     CommandSpec {
+        name: "Section",
+        component: "mesh_section",
+        example: "Section 1 z",
+        help: "Intersect selected meshes at a coordinate along x, y, or z. Default axis is z.",
+    },
+    CommandSpec {
+        name: "Contour",
+        component: "mesh_contours",
+        example: "Contour 1 z",
+        help: "Slice selected meshes at regular intervals along x, y, or z. Default axis is z.",
+    },
+    CommandSpec {
         name: "Cap",
         component: "cap_planar_holes",
         example: "Cap",
@@ -784,6 +796,16 @@ fn execute_with_target(
         }
         _ => 0,
     };
+    let mut section_normal = [0.0, 0.0, 1.0];
+    if matches!(spec.name, "Section" | "Contour") {
+        arity(&[1, 2])?;
+        section_normal = match args.get(1).unwrap_or(&"z").to_ascii_lowercase().as_str() {
+            "x" => [1.0, 0.0, 0.0],
+            "y" => [0.0, 1.0, 0.0],
+            "z" => [0.0, 0.0, 1.0],
+            _ => return Err("Section and Contour axis must be x, y, or z.".into()),
+        };
+    }
     let nums = if matches!(spec.name, "Mirror" | "ProjectToCPlane") {
         arity(&[0, 1])?;
         if args
@@ -799,7 +821,9 @@ fn execute_with_target(
     } else {
         args.iter()
             .enumerate()
-            .filter(|(index, _)| !matches!(spec.name, "Offset" | "Extend") || *index != 1)
+            .filter(|(index, _)| {
+                !matches!(spec.name, "Offset" | "Extend" | "Section" | "Contour") || *index != 1
+            })
             .map(|(_, v)| {
                 v.parse::<f64>()
                     .ok()
@@ -811,7 +835,7 @@ fn execute_with_target(
     match spec.name {
         "Point" | "Box" | "Arc" | "Move" | "Copy" | "Series" | "Range" => arity(&[3])?,
         "Line" => arity(&[6])?,
-        "Offset" | "Extend" => {}
+        "Offset" | "Extend" | "Section" | "Contour" => {}
         "SubCrv" => arity(&[2])?,
         "MeshTrimPlane" => arity(&[6, 7])?,
         "MeshSplitPlane" => arity(&[6])?,
@@ -1057,6 +1081,18 @@ fn execute_with_target(
                 if let Some(&samples) = input {
                     recipe.number(id, port, samples, "projection samples");
                 }
+            }
+            "Section" | "Contour" => {
+                let normal = section_normal;
+                let plane = recipe.add("plane_normal");
+                recipe.param(plane, "__preview", ParamValue::Bool(false));
+                if spec.name == "Section" {
+                    recipe.vector(plane, 0, &normal.map(|axis| axis * nums[0]), "plane origin");
+                } else {
+                    recipe.number(id, 2, nums[0], "spacing");
+                }
+                recipe.vector(plane, 1, &normal, "plane normal");
+                recipe.wire(plane, id, 1);
             }
             "Cap" => {
                 if let Some(&tolerance) = nums.first() {
@@ -1445,6 +1481,35 @@ mod tests {
         doc.last_eval.outputs[ids.first().unwrap()][0].clone()
     }
     #[test]
+    fn section_and_contour_respect_axis_and_preserve_source() {
+        let mut d = doc();
+        let selected = run(&mut d, &BTreeSet::new(), "Box 2 3 4");
+        let before = d.graph.clone();
+        assert!(execute(&mut d, &selected, "Contour 0").is_err());
+        assert!(execute(&mut d, &selected, "Section 1 w").is_err());
+        assert_eq!(d.graph, before);
+        let cut = run(&mut d, &selected, "Section 1 X");
+        let Value::List(curves) = first(&mut d, &cut) else {
+            panic!("expected section curves");
+        };
+        assert_eq!(curves.len(), 1);
+        let curve = curves[0].as_curve().unwrap();
+        assert!((curve.point_at(0.).x - 1.).abs() < 1e-12);
+        assert!((curve.length() - 14.).abs() < 1e-12);
+        assert!(d.graph.nodes[selected.first().unwrap()].preview());
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, before);
+        let contours = run(&mut d, &selected, "Contour 2");
+        let Value::List(curves) = first(&mut d, &contours) else {
+            panic!("expected contour curves");
+        };
+        assert_eq!(curves.len(), 3);
+        for (value, elevation) in curves.iter().zip([0., 2., 4.]) {
+            assert!((value.as_curve().unwrap().point_at(0.).z - elevation).abs() < 1e-12);
+        }
+    }
+
+    #[test]
     fn mesh_boolean_and_plane_commands_are_editable_and_undoable() {
         let mut d = doc();
         let body = run(&mut d, &BTreeSet::new(), "Box 2 2 2");
@@ -1780,7 +1845,9 @@ mod tests {
                     a.union(&b).copied().collect()
                 }
                 "MeshTrimPlane" | "MeshSplitPlane" => run(&mut d, &BTreeSet::new(), "Box 10 10 10"),
-                "Area" | "Volume" => run(&mut d, &BTreeSet::new(), "Box 1 2 3"),
+                "Area" | "Volume" | "Section" | "Contour" => {
+                    run(&mut d, &BTreeSet::new(), "Box 1 2 3")
+                }
                 "Revolve" => run(&mut d, &BTreeSet::new(), "Line 5 0 0 5 0 10"),
                 "Cap" => {
                     let profile = run(&mut d, &BTreeSet::new(), "Line 3 0 0 3 0 5");
