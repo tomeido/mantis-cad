@@ -1748,7 +1748,7 @@ dependencies = [
 
 [[package]]
 name = "mantis-admin"
-version = "0.2.83"
+version = "0.2.84"
 dependencies = [
  "argon2",
  "base64 0.23.1",
@@ -1765,7 +1765,7 @@ dependencies = [
 
 [[package]]
 name = "mantis-app"
-version = "0.2.83"
+version = "0.2.84"
 dependencies = [
  "argon2",
  "base64 0.23.1",
@@ -1794,7 +1794,7 @@ dependencies = [
 
 [[package]]
 name = "mantis-chain"
-version = "0.2.83"
+version = "0.2.84"
 dependencies = [
  "ed25519-dalek",
  "getrandom 0.2.17",
@@ -1807,7 +1807,7 @@ dependencies = [
 
 [[package]]
 name = "mantis-cli"
-version = "0.2.83"
+version = "0.2.84"
 dependencies = [
  "mantis-chain",
  "mantis-graph",
@@ -1823,7 +1823,7 @@ dependencies = [
 
 [[package]]
 name = "mantis-graph"
-version = "0.2.83"
+version = "0.2.84"
 dependencies = [
  "mantis-kernel",
  "serde",
@@ -1832,7 +1832,7 @@ dependencies = [
 
 [[package]]
 name = "mantis-history"
-version = "0.2.83"
+version = "0.2.84"
 dependencies = [
  "mantis-chain",
  "mantis-graph",
@@ -1844,7 +1844,7 @@ dependencies = [
 
 [[package]]
 name = "mantis-kernel"
-version = "0.2.83"
+version = "0.2.84"
 dependencies = [
  "earcutr",
  "i_overlay",
@@ -1854,7 +1854,7 @@ dependencies = [
 
 [[package]]
 name = "mantis-protocol"
-version = "0.2.83"
+version = "0.2.84"
 dependencies = [
  "ed25519-dalek",
  "getrandom 0.2.17",
@@ -1868,7 +1868,7 @@ dependencies = [
 
 [[package]]
 name = "mantis-server"
-version = "0.2.83"
+version = "0.2.84"
 dependencies = [
  "base64 0.23.1",
  "getrandom 0.2.17",
