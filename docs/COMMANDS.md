@@ -42,6 +42,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 로프트 | `Loft` | 선택한 단면 곡선들을 연결 |
 | 단일 레일 스윕 | `Sweep1 32` | 레일을 따라 하나 이상의 단면을 이동하고 단면 사이를 연결 |
 | 이중 레일 스윕 | `Sweep2 32` | 두 레일을 경계로 삼아 하나 이상의 단면을 연결 |
+| 평면 개구부 막기 | `Cap` | 메시의 분리된 평면 경계에 삼각형 면을 추가해 닫힌 메시 생성 |
 | 파이프 | `Pipe 0.5` | 선택한 경로 곡선, 관반지름 |
 | 평면 | `PlanarSrf` | 선택한 닫힌 평면 곡선 |
 | 이동·복사 | `Move 10 0 0`, `Copy 10 0 0` | 선택 형상, XYZ 이동량 |
@@ -142,6 +143,9 @@ Loft의 단면 순서는 노드 위치의 위→아래, 같은 높이에서는 �
 원형 배열은 회전축에서 떨어진 형상으로 시작합니다. 예를 들어 `Circle 1` →
 `Move 5 0 0` → `ArrayPolar 6 360`이면 원 6개가 축 둘레에 배치됩니다.
 회전면은 `Line 3 0 0 3 0 5` → `Revolve 360`처럼 축 옆의 세로 단면을 사용합니다.
+이 예에서 `Cap`을 이어 실행하면 원통 양 끝이 막힙니다. 각 개구부는 다른 경계와
+겹치지 않는 평면 루프여야 합니다. `Cap 0.001`로 모델 단위 공차를 지정할 수 있으며,
+결과 메시에서 캡과 기존 면은 경계 정점을 공유합니다.
 
 **OBJ…**에서 현재 미리보기가 켜진 메시들을 하나의 OBJ로 저장할 수 있습니다.
 설치형 앱은 새 파일 경로를 입력하고 **Save OBJ**, 웹 앱은 **Download OBJ**를 누릅니다.
@@ -160,7 +164,7 @@ CATIA식 모델 탐색·주요 치수 편집과 Alias식 제브라·곡선 품�
 
 ## Grasshopper식 노드
 
-**57종의 명령과 100종의 컴포넌트**를 제공합니다.
+**58종의 명령과 101종의 컴포넌트**를 제공합니다.
 0.2.0에는 메시 Boolean 3종, 평면 Trim/Split, CAD Geometry, Stored List를 추가했습니다.
 캔버스 추가 메뉴에서 이름 또는 카테고리로 검색하고 출력 포트를 입력 포트에 연결합니다.
 
@@ -233,6 +237,7 @@ Sweep1은 단면의 방향을 레일을 따라 운반해 메시를 만듭니다.
 [Fillet](https://docs.mcneel.com/rhino/8/help/en-us/commands/fillet.htm),
 [Chamfer](https://docs.mcneel.com/rhino/8/help/en-us/commands/chamfer.htm),
 [Extend](https://docs.mcneel.com/rhino/8/help/en-us/commands/extend.htm),
+[Cap](https://docs.mcneel.com/rhino/8/help/en-us/commands/cap.htm),
 [Array](https://docs.mcneel.com/rhino/8/help/en-us/commands/array.htm),
 [Join](https://docs.mcneel.com/rhino/8/help/en-us/commands/joincopy.htm),
 [Explode](https://docs.mcneel.com/rhino/8/help/en-us/commands/explode.htm),

@@ -105,7 +105,7 @@ impl Weld {
 /// Validate geometrically welded closed edges and manifold vertex links.
 /// Return a welded mesh; hard face normals on duplicated input vertices are
 /// intentionally not part of the topology.
-fn checked_mesh(
+fn welded_mesh(
     mesh: &Mesh,
     tolerance: f64,
     allow_empty: bool,
@@ -152,12 +152,122 @@ fn checked_mesh(
         }
         indices.push(ids);
     }
-    check_topology(&weld.points, &indices, tolerance)?;
-    let mut output = Mesh {
+    Ok(Mesh {
         positions: weld.points,
         indices,
         normals: Vec::new(),
-    };
+    })
+}
+
+fn checked_mesh(
+    mesh: &Mesh,
+    tolerance: f64,
+    allow_empty: bool,
+    limit: usize,
+) -> Result<Mesh, String> {
+    let mut output = welded_mesh(mesh, tolerance, allow_empty, limit)?;
+    check_topology(&output.positions, &output.indices, tolerance)?;
+    output.recompute_normals();
+    Ok(output)
+}
+
+fn cap_edges(triangles: &[[u32; 3]]) -> Result<BTreeMap<u32, u32>, String> {
+    let mut uses: BTreeMap<(u32, u32), (usize, i32)> = BTreeMap::new();
+    for &[a, b, c] in triangles {
+        for (from, to) in [(a, b), (b, c), (c, a)] {
+            let edge = uses.entry((from.min(to), from.max(to))).or_default();
+            edge.0 += 1;
+            edge.1 += if from < to { 1 } else { -1 };
+        }
+    }
+    let mut next = BTreeMap::new();
+    let mut incoming = BTreeSet::new();
+    for ((a, b), use_count) in uses {
+        // Cap edges must run opposite to the edges of the existing mesh.
+        let (from, to) = match use_count {
+            (2, 0) => continue,
+            (1, 1) => (b, a),
+            (1, -1) => (a, b),
+            _ => return Err("Cap requires consistently oriented manifold mesh faces.".into()),
+        };
+        if next.insert(from, to).is_some() || !incoming.insert(to) {
+            return Err("Cap requires separate loops along the mesh boundary.".into());
+        }
+    }
+    if next.is_empty() {
+        return Err("The mesh has no open boundary to cap.".into());
+    }
+    Ok(next)
+}
+
+/// Close a mesh with simple planar boundary loops. Caps share vertex indices
+/// with the welded input mesh, and the resulting solid is validated.
+pub fn cap_planar_holes(mesh: &Mesh, tolerance: f64) -> Result<Mesh, String> {
+    tolerance_valid(tolerance)?;
+    let mut output = welded_mesh(mesh, tolerance, false, MAX_SOLID_TRIANGLES)?;
+    let mut next = cap_edges(&output.indices)?;
+    while let Some((&start, _)) = next.first_key_value() {
+        let mut ring = Vec::new();
+        let mut vertex = start;
+        loop {
+            ring.push(vertex);
+            vertex = next
+                .remove(&vertex)
+                .ok_or("The mesh boundary does not form a closed loop.")?;
+            if vertex == start {
+                break;
+            }
+        }
+        let origin = output.positions[start as usize];
+        let points: Vec<_> = ring
+            .iter()
+            .map(|&id| output.positions[id as usize] - origin)
+            .collect();
+        let area = points
+            .iter()
+            .zip(points.iter().cycle().skip(1))
+            .fold(Vec3::ZERO, |area, (&a, &b)| area + a.cross(b));
+        let normal = area.normalized();
+        if ring.len() < 3 || normal == Vec3::ZERO {
+            return Err("Cap encountered a boundary with no enclosed area.".into());
+        }
+        if points
+            .iter()
+            .any(|&point| point.dot(normal).abs() > tolerance)
+        {
+            return Err("The mesh boundary is not planar within the cap tolerance.".into());
+        }
+        let triangles = crate::ops::ear_clip(&points);
+        if triangles.len() + 2 != ring.len() {
+            return Err("Cap could not triangulate the planar boundary.".into());
+        }
+        output.indices.extend(
+            triangles
+                .into_iter()
+                .map(|triangle| triangle.map(|i| ring[i])),
+        );
+    }
+    if output.indices.len() > MAX_SOLID_TRIANGLES {
+        return Err("The capped mesh exceeds the solid triangle limit. Reduce resolution.".into());
+    }
+    let origin = output.positions[0];
+    let volume: f64 = output
+        .indices
+        .iter()
+        .map(|&tri| {
+            let [a, b, c] = tri.map(|i| output.positions[i as usize] - origin);
+            a.dot(b.cross(c)) / 6.0
+        })
+        .sum();
+    if volume < 0.0 {
+        for triangle in &mut output.indices {
+            triangle.swap(1, 2);
+        }
+    }
+    check_topology(&output.positions, &output.indices, tolerance)?;
+    let mut budget = Budget::new();
+    check_self_intersections(&output, tolerance, &mut budget)?;
+    check_shell_winding(&output, tolerance, &mut budget)?;
     output.recompute_normals();
     Ok(output)
 }

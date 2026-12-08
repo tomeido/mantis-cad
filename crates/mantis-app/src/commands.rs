@@ -215,6 +215,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "selected curve(s): tube radius; open rails get flat end caps",
     },
     CommandSpec {
+        name: "Cap",
+        component: "cap_planar_holes",
+        example: "Cap",
+        help: "Close simple planar openings in selected meshes. Optionally supply a tolerance.",
+    },
+    CommandSpec {
         name: "PlanarSrf",
         component: "planar_srf",
         example: "PlanarSrf",
@@ -795,6 +801,7 @@ fn execute_with_target(
         "Revolve" | "BlendCurve" | "Join" | "SplitCurve" | "Split" | "Intersect" => arity(&[0, 1])?,
         "Trim" => arity(&[1, 2])?,
         "Sweep1" | "Sweep2" => arity(&[0, 1, 2])?,
+        "Cap" => arity(&[0, 1])?,
         "Fillet" => arity(&[1, 2])?,
         "FilletCorners" => arity(&[1])?,
         "Chamfer" => arity(&[1, 2, 3])?,
@@ -993,6 +1000,12 @@ fn execute_with_target(
             recipe.wire(selected[1], id, 1);
         }
         match spec.name {
+            "Cap" => {
+                if let Some(&tolerance) = nums.first() {
+                    recipe.number(id, 1, tolerance, "cap tolerance");
+                }
+                recipe.param(source.unwrap(), "__preview", ParamValue::Bool(false));
+            }
             "Extend" => {
                 recipe.number(id, 1, nums[0], "extension length");
                 if curve_option != 0 {
@@ -1670,6 +1683,10 @@ mod tests {
                 "MeshTrimPlane" | "MeshSplitPlane" => run(&mut d, &BTreeSet::new(), "Box 10 10 10"),
                 "Area" | "Volume" => run(&mut d, &BTreeSet::new(), "Box 1 2 3"),
                 "Revolve" => run(&mut d, &BTreeSet::new(), "Line 5 0 0 5 0 10"),
+                "Cap" => {
+                    let profile = run(&mut d, &BTreeSet::new(), "Line 3 0 0 3 0 5");
+                    run(&mut d, &profile, "Revolve 360")
+                }
                 "ArrayPolar" => {
                     let circle = run(&mut d, &BTreeSet::new(), "Circle 2");
                     run(&mut d, &circle, "Move 5 0 0")
