@@ -6,6 +6,7 @@
 
 mod construction_plane;
 mod drawing;
+mod edge_overlay;
 mod named_selections;
 mod named_views;
 mod snapping;
@@ -13,6 +14,7 @@ mod snapping;
 use crate::state::Document;
 pub use construction_plane::ConstructionPlanes;
 use drawing::{Drawing, Tool};
+use edge_overlay::EdgeOverlay;
 use mantis_graph::{EvalOutput, Graph, NodeId, Value};
 use mantis_kernel::{BBox, Curve, Mat4, Mesh, Plane, Vec3};
 pub use named_selections::NamedSelections;
@@ -1169,6 +1171,7 @@ pub struct ViewportPanel {
     pub object_visibility: ObjectVisibility,
     pub named_views: NamedViewportViews,
     pub named_selections: NamedSelections,
+    edge_overlay: Option<EdgeOverlay>,
     drawing: Drawing,
     pub shared: Arc<Mutex<ViewportShared>>,
     pub stats: SceneStats,
@@ -1188,6 +1191,7 @@ impl ViewportPanel {
             object_visibility: ObjectVisibility::default(),
             named_views: NamedViewportViews::default(),
             named_selections: NamedSelections::default(),
+            edge_overlay: None,
             drawing: Drawing::default(),
             shared: ViewportShared::new(),
             stats: SceneStats::default(),
@@ -1202,6 +1206,9 @@ impl ViewportPanel {
     /// the scene actually changed).
     pub fn rebuild_scene(&mut self, doc: &Document, selection: &BTreeSet<NodeId>) {
         let items = collect_scene(doc.display_graph(), &doc.last_eval, &self.object_visibility);
+        if let Some(edges) = &mut self.edge_overlay {
+            edges.refresh(&items);
+        }
         let (batches, stats) = build_batches(&items, selection);
         self.stats = stats;
         self.drawing.refresh_snaps(&items);
@@ -1288,6 +1295,21 @@ impl ViewportPanel {
             })
             .map(|item| item.node)
             .collect())
+    }
+
+    pub fn show_edges(
+        &mut self,
+        selection: &BTreeSet<NodeId>,
+        options: &[&str],
+    ) -> Result<String, String> {
+        let edges = EdgeOverlay::new(selection, options, &self.scene)?;
+        let message = format!("Showing {}.", edges.status());
+        self.edge_overlay = Some(edges);
+        Ok(message)
+    }
+
+    pub fn clear_edge_overlay(&mut self) {
+        self.edge_overlay = None;
     }
 
     pub fn zoom_command(
@@ -1552,10 +1574,16 @@ impl ViewportPanel {
                 "Start a model with Ctrl / Cmd + K\nTry: Box 10 20 30 or Circle 5\nOpen a .mantis file from File, or drop it here",
                 egui::FontId::proportional(14.0), egui::Color32::from_rgb(170, 180, 193));
         }
-        let overlay = format!(
+        let mut overlay = format!(
             "{} tris · {} verts",
             self.stats.triangles, self.stats.vertices
         );
+        if let Some(edges) = &self.edge_overlay {
+            let project = ViewportProjection::new(&self.camera, rect);
+            edges.paint(&painter, &project);
+            overlay.push_str(" · ");
+            overlay.push_str(&edges.status());
+        }
         painter.text(
             rect.left_top() + egui::vec2(8.0, 6.0),
             egui::Align2::LEFT_TOP,

@@ -17,7 +17,7 @@ mod mesh_normals;
 mod mesh_parts;
 mod offset;
 mod sections;
-pub use edges::{mesh_border, mesh_wireframe};
+pub use edges::{mesh_border, mesh_edge_segments, mesh_wireframe, MeshEdgeKind};
 pub use mesh_check::{check_mesh, MeshCheck};
 pub use mesh_normals::{rebuild_mesh_normals, unify_mesh_normals};
 pub use mesh_parts::{join_meshes, split_disjoint_mesh};
