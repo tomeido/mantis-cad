@@ -2,6 +2,7 @@
 
 use crate::curve::{curve_intersections, CurveIntersection};
 use crate::math::EPS;
+use crate::rotation_frame::Frame;
 use crate::{Curve, Mat4, Mesh, Vec3};
 
 mod two;
@@ -57,51 +58,6 @@ impl Contact {
             Self::Interior(p) => 0.5 + 0.5 * (t - p) / (1.0 - p),
             Self::Seam(p) => (t - p).rem_euclid(1.0),
         }
-    }
-}
-
-struct Frame {
-    tangent: Vec3,
-    normal: Vec3,
-    binormal: Vec3,
-}
-
-impl Frame {
-    fn new(tangent: Vec3, normal: Vec3) -> Self {
-        let binormal = tangent.cross(normal).normalized();
-        let normal = binormal.cross(tangent).normalized();
-        Self {
-            tangent,
-            normal,
-            binormal,
-        }
-    }
-
-    fn local(&self, v: Vec3) -> Vec3 {
-        Vec3::new(
-            v.dot(self.normal),
-            v.dot(self.binormal),
-            v.dot(self.tangent),
-        )
-    }
-
-    fn world(&self, v: Vec3) -> Vec3 {
-        self.normal * v.x + self.binormal * v.y + self.tangent * v.z
-    }
-
-    fn transported_to(&self, tangent: Vec3) -> Result<Self, String> {
-        let axis = self.tangent.cross(tangent);
-        let sine = axis.length();
-        let cosine = self.tangent.dot(tangent);
-        if sine <= EPS && cosine < 0.0 {
-            return Err("Sweep rail reverses direction at a cusp.".into());
-        }
-        let normal = if sine > EPS {
-            Mat4::rotation_axis(Vec3::ZERO, axis, sine.atan2(cosine)).transform_vector(self.normal)
-        } else {
-            self.normal
-        };
-        Ok(Self::new(tangent, normal))
     }
 }
 
@@ -237,14 +193,18 @@ pub fn sweep_one(
             return Err("Sweep rail has an undefined tangent.".into());
         }
         let frame = match frames.last() {
-            Some(previous) => previous.transported_to(tangent)?,
+            Some(previous) => previous
+                .transported_to(tangent)
+                .ok_or("Sweep rail reverses direction at a cusp.")?,
             None => Frame::new(tangent, tangent.any_perpendicular()),
         };
         frames.push(frame);
     }
     if closed_rail {
         let first = &frames[0];
-        let returned = frames[rows - 1].transported_to(first.tangent)?;
+        let returned = frames[rows - 1]
+            .transported_to(first.tangent)
+            .ok_or("Sweep rail reverses direction at a cusp.")?;
         let correction = -returned
             .normal
             .dot(first.binormal)
