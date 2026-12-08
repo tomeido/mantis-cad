@@ -83,6 +83,18 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Separate a mesh into edge-connected pieces. Optionally supply an edge tolerance.",
     },
     CommandSpec {
+        name: "RebuildMeshNormals",
+        component: "rebuild_mesh_normals",
+        example: "RebuildMeshNormals",
+        help: "Recalculate vertex normals from the current face directions of selected meshes.",
+    },
+    CommandSpec {
+        name: "UnifyMeshNormals",
+        component: "unify_mesh_normals",
+        example: "UnifyMeshNormals",
+        help: "Orient adjacent mesh faces consistently and rebuild normals. Optionally supply an edge tolerance.",
+    },
+    CommandSpec {
         name: "Explode",
         component: "explode_curves",
         example: "Explode",
@@ -1526,6 +1538,7 @@ fn execute_with_target(
         "Sweep1" | "Sweep2" | "EdgeSrf" => arity(&[0, 1, 2])?,
         "Project" => arity(&[0, 3, 4])?,
         "Pull" => arity(&[0, 1])?,
+        "UnifyMeshNormals" => arity(&[0, 1])?,
         "OffsetMesh" => arity(&[1, 2, 3])?,
         "PlanarSrf" => arity(&[0, 1])?,
         "Cap" => arity(&[0, 1])?,
@@ -2169,6 +2182,11 @@ fn execute_with_target(
                     );
                 }
             }
+            "UnifyMeshNormals" => {
+                if let Some(tolerance) = nums.first() {
+                    recipe.number(id, 1, *tolerance, "edge tolerance");
+                }
+            }
             "SubCrv" => {
                 recipe.number(id, 1, nums[0], "start parameter");
                 recipe.number(id, 2, nums[1], "end parameter");
@@ -2381,6 +2399,8 @@ fn execute_with_target(
         "Reverse",
         "Join",
         "SplitDisjointMesh",
+        "UnifyMeshNormals",
+        "RebuildMeshNormals",
         "Explode",
         "Rebuild",
         "SubCrv",
@@ -3463,7 +3483,9 @@ mod tests {
                     let b = run(&mut d, &BTreeSet::new(), "Box 1 1 1");
                     a.union(&b).copied().collect()
                 }
-                "MeshTrimPlane" | "MeshSplitPlane" => run(&mut d, &BTreeSet::new(), "Box 10 10 10"),
+                "MeshTrimPlane" | "MeshSplitPlane" | "RebuildMeshNormals" | "UnifyMeshNormals" => {
+                    run(&mut d, &BTreeSet::new(), "Box 10 10 10")
+                }
                 "Area" | "Volume" | "Section" | "Contour" | "ExtractWireframe" => {
                     run(&mut d, &BTreeSet::new(), "Box 1 2 3")
                 }

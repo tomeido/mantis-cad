@@ -51,6 +51,33 @@ fn curves(curves: Vec<Curve>) -> Vec<Value> {
 pub(crate) fn all() -> Vec<Arc<dyn Component>> {
     vec![
         Arc::new(FnComponent {
+            type_name: "rebuild_mesh_normals",
+            label: "Rebuild Mesh Normals",
+            category: "Surface",
+            inputs: || vec![PortSpec::item("mesh", ValueKind::Mesh)],
+            outputs: mesh_output,
+            eval: |inputs, _| {
+                let mesh = util::mesh(inputs, 0, "mesh")?;
+                Ok(vec![Value::Mesh(Arc::new(solid::rebuild_mesh_normals(
+                    &mesh,
+                )?))])
+            },
+        }),
+        Arc::new(FnComponent {
+            type_name: "unify_mesh_normals",
+            label: "Unify Mesh Normals",
+            category: "Surface",
+            inputs: || vec![PortSpec::item("mesh", ValueKind::Mesh), tolerance()],
+            outputs: mesh_output,
+            eval: |inputs, _| {
+                let mesh = util::mesh(inputs, 0, "mesh")?;
+                let tolerance = util::finite(inputs, 1, "tolerance")?;
+                Ok(vec![Value::Mesh(Arc::new(solid::unify_mesh_normals(
+                    &mesh, tolerance,
+                )?))])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "join_meshes",
             label: "Join Meshes",
             category: "Surface",
