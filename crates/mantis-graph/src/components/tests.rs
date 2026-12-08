@@ -499,7 +499,6 @@ fn transforms_on_points_and_planes() {
 
     let out = eval(
         "scale",
-        "scale_axes",
         &[p.clone(), Value::Vector(Vec3::ZERO), Value::Number(2.0)],
     )
     .unwrap();
