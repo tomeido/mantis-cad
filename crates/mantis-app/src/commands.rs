@@ -592,6 +592,10 @@ const VIEW_COMMANDS: &[CommandSpec] = &[
         help: "Switch the viewport between Shaded, Wireframe, and Zebra.",
     },
     CommandSpec {
+        name: "MaxViewport", component: "", example: "MaxViewport",
+        help: "Maximize the 3D viewport or restore the workspace panels. Use on or off to set it explicitly.",
+    },
+    CommandSpec {
         name: "Group", component: "", example: "Group Assembly",
         help: "Group the selected objects or groups. The name is optional.",
     },
@@ -911,6 +915,12 @@ impl CommandPalette {
                     }),
                 Ok((spec, options)) if spec.name == "SetDisplayMode" => viewport
                     .display_command(doc.display_graph(), selection, &options)
+                    .map(|message| CommandResult {
+                        selection: selection.clone(),
+                        message,
+                    }),
+                Ok((spec, options)) if spec.name == "MaxViewport" => viewport
+                    .maximize_command(&options)
                     .map(|message| CommandResult {
                         selection: selection.clone(),
                         message,

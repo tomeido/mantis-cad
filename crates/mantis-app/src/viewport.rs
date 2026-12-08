@@ -1317,6 +1317,7 @@ pub struct ViewportPanel {
     pub shared: Arc<Mutex<ViewportShared>>,
     pub stats: SceneStats,
     pub surface_display: SurfaceDisplay,
+    pub maximized: bool,
     stripe_density: f32,
     last_aspect: f64,
     scene: Vec<SceneItem>,
@@ -1341,6 +1342,7 @@ impl ViewportPanel {
             shared: ViewportShared::new(),
             stats: SceneStats::default(),
             surface_display: SurfaceDisplay::default(),
+            maximized: false,
             stripe_density: 14.0,
             last_aspect: 1.0,
             scene: Vec::new(),
@@ -1402,6 +1404,21 @@ impl ViewportPanel {
         };
         self.set_surface_display(graph, selection, display);
         Ok(format!("Display mode set to {}.", display.label()))
+    }
+
+    pub fn maximize_command(&mut self, options: &[&str]) -> Result<String, String> {
+        self.maximized = match options {
+            [] => !self.maximized,
+            [option] if option.eq_ignore_ascii_case("on") => true,
+            [option] if option.eq_ignore_ascii_case("off") => false,
+            _ => return Err("Use MaxViewport, MaxViewport on, or MaxViewport off.".into()),
+        };
+        Ok(if self.maximized {
+            "Viewport maximized."
+        } else {
+            "Workspace layout restored."
+        }
+        .into())
     }
 
     pub fn change_object_visibility(
