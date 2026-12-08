@@ -172,6 +172,7 @@ impl MantisApp {
                 camera: CameraMetadataV1::default(),
                 construction_planes: Default::default(),
                 named_construction_planes: Default::default(),
+                current_layer: None,
                 ortho: false,
                 drawing_settings: Default::default(),
                 object_visibility: Default::default(),
@@ -333,6 +334,7 @@ impl MantisApp {
         restore_camera(&mut self.viewport, &snapshot.view.camera);
         self.viewport.construction_planes = snapshot.view.construction_planes;
         self.viewport.named_construction_planes = snapshot.view.named_construction_planes;
+        self.viewport.current_layer = snapshot.view.current_layer;
         self.viewport.ortho = snapshot.view.ortho;
         self.viewport.drawing_settings = snapshot.view.drawing_settings;
         self.viewport.object_visibility = snapshot.view.object_visibility;
@@ -414,6 +416,7 @@ impl MantisApp {
                 camera: self.viewport.camera.into(),
                 construction_planes: self.viewport.construction_planes.clone(),
                 named_construction_planes: self.viewport.named_construction_planes.clone(),
+                current_layer: self.viewport.current_layer,
                 ortho: self.viewport.ortho,
                 drawing_settings: self.viewport.drawing_settings,
                 object_visibility: self.viewport.object_visibility.clone(),
@@ -468,6 +471,7 @@ impl MantisApp {
                 camera: self.viewport.camera.into(),
                 construction_planes: self.viewport.construction_planes.clone(),
                 named_construction_planes: self.viewport.named_construction_planes.clone(),
+                current_layer: self.viewport.current_layer,
                 ortho: self.viewport.ortho,
                 drawing_settings: self.viewport.drawing_settings,
                 object_visibility: self.viewport.object_visibility.clone(),
@@ -548,6 +552,7 @@ impl MantisApp {
         restore_camera(&mut self.viewport, &snapshot.view.camera);
         self.viewport.construction_planes = snapshot.view.construction_planes;
         self.viewport.named_construction_planes = snapshot.view.named_construction_planes;
+        self.viewport.current_layer = snapshot.view.current_layer;
         self.viewport.ortho = snapshot.view.ortho;
         self.viewport.drawing_settings = snapshot.view.drawing_settings;
         self.viewport.object_visibility = snapshot.view.object_visibility;
@@ -607,6 +612,7 @@ impl MantisApp {
         self.viewport.camera = Default::default();
         self.viewport.construction_planes.clear();
         self.viewport.named_construction_planes = Default::default();
+        self.viewport.current_layer = None;
         self.viewport.ortho = false;
         self.viewport.drawing_settings = Default::default();
         self.viewport.object_visibility = Default::default();
@@ -2173,8 +2179,12 @@ impl eframe::App for MantisApp {
         let picked = egui::CentralPanel::default()
             .frame(egui::Frame::default())
             .show(ctx, |ui| {
-                self.viewport
-                    .ui(ui, &self.editor.selection, self.doc.editable())
+                self.viewport.ui(
+                    ui,
+                    self.doc.display_graph(),
+                    &self.editor.selection,
+                    self.doc.editable(),
+                )
             })
             .inner;
         match picked {
@@ -2195,7 +2205,13 @@ impl eframe::App for MantisApp {
             Some(ViewportEvent::Draw(action)) => {
                 let selection = action.sources().cloned().unwrap_or_default();
                 let keep_selection = action.preserves_selection();
-                match crate::commands::execute(&mut self.doc, &selection, &action.command()) {
+                let layer = self.viewport.active_layer(&self.doc.graph);
+                match crate::commands::execute_in_layer(
+                    &mut self.doc,
+                    &selection,
+                    &action.command(),
+                    layer,
+                ) {
                     Ok(result) => {
                         self.editor.selection = if keep_selection {
                             selection
@@ -2213,6 +2229,22 @@ impl eframe::App for MantisApp {
                 self.editor.selection = selection;
                 self.editor.focus_selection(&self.doc);
                 ctx.request_repaint();
+            }
+            Some(ViewportEvent::SetLayerVisibility { layer, visible }) => {
+                match self.viewport.set_layer_visibility(
+                    &mut self.doc,
+                    &self.editor.selection,
+                    layer,
+                    visible,
+                ) {
+                    Ok((selection, message)) => {
+                        self.editor.selection = selection;
+                        self.editor.focus_selection(&self.doc);
+                        self.toast(message, false);
+                        ctx.request_repaint();
+                    }
+                    Err(error) => self.toast(error, true),
+                }
             }
             Some(ViewportEvent::InvalidDraw(error)) => self.toast(error.to_owned(), true),
             None => {}

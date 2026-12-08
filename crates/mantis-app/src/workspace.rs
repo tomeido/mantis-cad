@@ -152,6 +152,8 @@ pub struct ViewMetadataV1 {
     pub construction_planes: ConstructionPlanes,
     #[serde(default, skip_serializing_if = "NamedConstructionPlanes::is_empty")]
     pub named_construction_planes: NamedConstructionPlanes,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_layer: Option<NodeId>,
     #[serde(default)]
     pub ortho: bool,
     #[serde(default)]

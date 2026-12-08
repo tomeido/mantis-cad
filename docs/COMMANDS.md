@@ -78,6 +78,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 이름 있는 선택 | `NamedSelections save Fixture curves` | 표시된 선택 객체를 저장하고 다시 선택 |
 | 이름 있는 뷰 | `NamedView save Detail` | 카메라의 시점·확대 상태와 작업 평면을 저장 |
 | 이름 있는 작업 평면 | `NamedCPlane save Fixture side` | 작업 평면을 저장하고 원하는 뷰에서 복원 |
+| 레이어 | `Layer add Fixtures`, `ChangeLayer Fixtures` | 형상을 레이어에 배치하고 레이어 단위로 표시하거나 선택 |
 | 뷰 확대·맞추기 | `Zoom Selected`, `Zoom Extents`, `Zoom Factor 2` | 선택 형상이나 전체 표시 형상에 맞추거나 지정 배율로 확대 |
 | 작업 평면 투영 | `ProjectToCPlane`, `ProjectToCPlane xy` | 점·곡선·메시를 현재 작업 평면 또는 지정한 세계 평면에 직교 투영 |
 | 메시 투영 | `Project 0 0 -1` | 점과 곡선을 지정한 방향으로 대상 메시 면에 투영 |
@@ -179,6 +180,18 @@ XZ, YZ, XY에 해당하는 평면을 사용합니다.
 `list`는 저장된 이름을 표시하며, `update`와 `delete` 뒤에 이름을 입력하면 해당 평면을
 갱신하거나 삭제할 수 있습니다.
 [Rhino NamedCPlane 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/namedcplane.htm)
+
+`Layer add Fixtures`로 레이어를 만들고 `Layer current Fixtures` 또는 뷰포트의
+**Layers** 메뉴에서 현재 레이어로 지정합니다. 새로 그린 형상은 현재 레이어에 추가되며
+이동이나 대칭으로 만든 결과는 원본 레이어를 이어받습니다. 기존 형상은 선택한 뒤
+`ChangeLayer Fixtures`로 옮길 수 있습니다.
+
+**Layers** 메뉴의 확인란이나 `Layer hide Fixtures`, `Layer show Fixtures`로 표시
+상태를 바꿉니다. `Layer select Fixtures`는 해당 레이어에 표시된 형상을 선택합니다.
+`Layer rename Fixtures | Assembly`로 이름을 바꾸고 `Layer delete Assembly`로 빈
+레이어를 삭제합니다. 레이어 정의와 표시 상태는 모델에 저장되며 현재 레이어는 이
+기기의 작업 공간에 저장됩니다.
+[Rhino Layer 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/layer.htm)
 
 같은 평면의 닫힌 곡선 2개 이상을 선택하고 `CurveBoolean Union` 또는
 `CurveBoolean Intersection`을 실행합니다. `CurveBoolean Difference`는 명령 창에서 고른
