@@ -1,18 +1,19 @@
 use super::{SceneGeom, SceneItem, ViewportProjection};
 use mantis_graph::NodeId;
 use mantis_kernel::solid::{mesh_edge_segments, MeshEdgeKind};
-use mantis_kernel::{Mesh, Vec3};
+use mantis_kernel::{BBox, Mesh, Vec3};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
 const MAX_SEGMENTS: usize = 20_000;
 
 pub(super) struct EdgeOverlay {
-    nodes: BTreeSet<NodeId>,
-    kind: MeshEdgeKind,
-    tolerance: f64,
+    pub(super) nodes: BTreeSet<NodeId>,
+    pub(super) kind: MeshEdgeKind,
+    pub(super) tolerance: f64,
     meshes: Vec<Arc<Mesh>>,
     segments: Result<Vec<[Vec3; 2]>, String>,
+    focused: Option<usize>,
 }
 
 impl EdgeOverlay {
@@ -44,12 +45,22 @@ impl EdgeOverlay {
             "all" => MeshEdgeKind::All,
             _ => return Err("Use ShowEdges Naked, NonManifold, or All.".into()),
         };
+        Self::with_kind(nodes, kind, tolerance, scene)
+    }
+
+    pub fn with_kind(
+        nodes: &BTreeSet<NodeId>,
+        kind: MeshEdgeKind,
+        tolerance: f64,
+        scene: &[SceneItem],
+    ) -> Result<Self, String> {
         let mut overlay = Self {
             nodes: nodes.clone(),
             kind,
             tolerance,
             meshes: Vec::new(),
             segments: Ok(Vec::new()),
+            focused: None,
         };
         overlay.refresh(scene);
         if overlay.meshes.is_empty() {
@@ -78,6 +89,7 @@ impl EdgeOverlay {
             return;
         }
         self.meshes = meshes;
+        self.focused = None;
         self.segments = self
             .meshes
             .iter()
@@ -107,15 +119,67 @@ impl EdgeOverlay {
         }
     }
 
+    pub fn zoom(&mut self, args: &[&str]) -> Result<(BBox, String), String> {
+        let mode = match args {
+            [] => "current".to_owned(),
+            [mode] => mode.to_ascii_lowercase(),
+            _ => return Err("Use All, Current, Next, or Previous to frame edges.".into()),
+        };
+        let segments = self.segments.as_ref().map_err(Clone::clone)?;
+        let count = segments.len();
+        if count == 0 {
+            return Err(format!("Found {} in the selected meshes.", self.status()));
+        }
+        let focused = match mode.as_str() {
+            "all" => None,
+            "current" => Some(self.focused.unwrap_or(0)),
+            "next" => Some(self.focused.map_or(0, |index| (index + 1) % count)),
+            "previous" => Some(
+                self.focused
+                    .map_or(count - 1, |index| (index + count - 1) % count),
+            ),
+            _ => return Err("Use All, Current, Next, or Previous to frame edges.".into()),
+        };
+        let (bounds, message) = if let Some(index) = focused {
+            let bounds = BBox::from_points(&segments[index]);
+            (bounds, format!("Framed edge {} of {count}.", index + 1))
+        } else {
+            let mut bounds = BBox::EMPTY;
+            for point in segments.iter().flatten() {
+                bounds.include(*point);
+            }
+            (bounds, format!("Framed {}.", self.status()))
+        };
+        self.focused = focused;
+        Ok((bounds, message))
+    }
+
     pub fn paint(&self, painter: &egui::Painter, projection: &ViewportProjection) {
         if let Ok(segments) = &self.segments {
             let stroke = egui::Stroke::new(2.0, egui::Color32::from_rgb(245, 107, 159));
-            painter.extend(segments.iter().filter_map(|&[start, end]| {
-                Some(egui::Shape::line_segment(
-                    [projection.point(start)?, projection.point(end)?],
-                    stroke,
-                ))
-            }));
+            painter.extend(
+                segments
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, &[start, end])| {
+                        if self.focused == Some(index) {
+                            return None;
+                        }
+                        Some(egui::Shape::line_segment(
+                            [projection.point(start)?, projection.point(end)?],
+                            stroke,
+                        ))
+                    }),
+            );
+            if let Some([start, end]) = self.focused.and_then(|index| segments.get(index)).copied()
+            {
+                if let (Some(start), Some(end)) = (projection.point(start), projection.point(end)) {
+                    painter.line_segment(
+                        [start, end],
+                        egui::Stroke::new(3.0, egui::Color32::from_rgb(255, 203, 109)),
+                    );
+                }
+            }
         }
     }
 }

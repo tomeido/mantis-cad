@@ -546,6 +546,14 @@ const COMMANDS: &[CommandSpec] = &[
 
 const VIEW_COMMANDS: &[CommandSpec] = &[
     CommandSpec {
+        name: "ZoomNaked", component: "", example: "ZoomNaked All",
+        help: "Frame naked mesh edges. Use All, Current, Next, or Previous.",
+    },
+    CommandSpec {
+        name: "ZoomNonManifold", component: "", example: "ZoomNonManifold",
+        help: "Frame edges shared by more than two faces. Use All, Current, Next, or Previous.",
+    },
+    CommandSpec {
         name: "ShowEdges", component: "", example: "ShowEdges Naked",
         help: "Highlight Naked, NonManifold, or All edges of selected visible meshes. Optional edge tolerance.",
     },
@@ -853,6 +861,20 @@ impl CommandPalette {
                         selection: selection.clone(),
                         message,
                     }),
+                Ok((spec, options)) if matches!(spec.name, "ZoomNaked" | "ZoomNonManifold") => {
+                    use mantis_kernel::solid::MeshEdgeKind;
+                    let kind = if spec.name == "ZoomNaked" {
+                        MeshEdgeKind::Naked
+                    } else {
+                        MeshEdgeKind::NonManifold
+                    };
+                    viewport
+                        .zoom_mesh_edges(selection, kind, &options)
+                        .map(|message| CommandResult {
+                            selection: selection.clone(),
+                            message,
+                        })
+                }
                 Ok((spec, options)) if spec.name == "ShowEdgesOff" => {
                     if options.is_empty() {
                         viewport.clear_edge_overlay();
@@ -3181,6 +3203,49 @@ mod tests {
         assert!(execute(&mut d, &body, "MeshTrimPlane 0 0 1 0 0 0").is_err());
         assert_eq!(d.graph, before);
     }
+    #[test]
+    fn zoom_mesh_edges_frames_all_and_cycles_the_existing_edge_set() {
+        use mantis_kernel::solid::MeshEdgeKind;
+
+        let mut d = doc();
+        let profile = run(&mut d, &BTreeSet::new(), "Rectangle 3 4");
+        let surface = run(&mut d, &profile, "PlanarSrf");
+        d.evaluate();
+        let mut viewport = crate::viewport::ViewportPanel::new();
+        viewport.rebuild_scene(&d, &surface);
+        let before = d.graph.clone();
+        let kind = MeshEdgeKind::Naked;
+        assert_eq!(
+            viewport.zoom_mesh_edges(&surface, kind, &["all"]).unwrap(),
+            "Framed 4 naked edges."
+        );
+        let all = viewport.camera.target;
+        let empty = BTreeSet::new();
+        assert_eq!(
+            viewport.zoom_mesh_edges(&empty, kind, &[]).unwrap(),
+            "Framed edge 1 of 4."
+        );
+        let first = viewport.camera.target;
+        assert_ne!(first, all);
+        assert_eq!(
+            viewport.zoom_mesh_edges(&empty, kind, &["next"]).unwrap(),
+            "Framed edge 2 of 4."
+        );
+        assert_ne!(viewport.camera.target, first);
+        assert_eq!(
+            viewport
+                .zoom_mesh_edges(&empty, kind, &["previous"])
+                .unwrap(),
+            "Framed edge 1 of 4."
+        );
+        assert_eq!(viewport.camera.target, first);
+        assert!(viewport
+            .zoom_mesh_edges(&empty, MeshEdgeKind::NonManifold, &[])
+            .is_err());
+        assert_eq!(viewport.camera.target, first);
+        assert_eq!(d.graph, before);
+    }
+
     #[test]
     fn show_edges_checks_visible_geometry_without_editing_it() {
         let mut d = doc();
