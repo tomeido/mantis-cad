@@ -77,11 +77,37 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             type_name: "area",
             label: "Area",
             category: "Analysis",
-            inputs: || vec![PortSpec::item("mesh", ValueKind::Mesh)],
+            inputs: || vec![PortSpec::item("geometry", ValueKind::Any)],
             outputs: || vec![PortSpec::item("area", ValueKind::Number)],
             eval: |inputs, _| {
-                let m = util::mesh(inputs, 0, "mesh")?;
-                Ok(vec![Value::Number(m.area())])
+                let area = match util::any(inputs, 0, "geometry")? {
+                    Value::Mesh(mesh) => mesh.area(),
+                    Value::Curve(curve) => curve.area_properties()?.0,
+                    _ => return Err("Area requires a mesh or a closed planar curve.".into()),
+                };
+                Ok(vec![Value::Number(area)])
+            },
+        }),
+        Arc::new(FnComponent {
+            type_name: "area_centroid",
+            label: "Area Centroid",
+            category: "Analysis",
+            inputs: || vec![PortSpec::item("geometry", ValueKind::Any)],
+            outputs: || {
+                vec![
+                    PortSpec::item("centroid", ValueKind::Vector),
+                    PortSpec::item("area", ValueKind::Number),
+                ]
+            },
+            eval: |inputs, _| {
+                let (area, centroid) = match util::any(inputs, 0, "geometry")? {
+                    Value::Mesh(mesh) => mesh.area_properties()?,
+                    Value::Curve(curve) => curve.area_properties()?,
+                    _ => {
+                        return Err("AreaCentroid requires a mesh or a closed planar curve.".into())
+                    }
+                };
+                Ok(vec![Value::Vector(centroid), Value::Number(area)])
             },
         }),
         // Signed volume; meaningful for closed meshes.
