@@ -50,6 +50,23 @@ impl DrawingSettings {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ObjectVisibility {
+    hidden: BTreeSet<NodeId>,
+    isolated_hidden: BTreeSet<NodeId>,
+}
+
+impl ObjectVisibility {
+    pub fn is_empty(&self) -> bool {
+        self.hidden.is_empty() && self.isolated_hidden.is_empty()
+    }
+
+    fn shows(&self, node: NodeId) -> bool {
+        !self.hidden.contains(&node) && !self.isolated_hidden.contains(&node)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // colors
 // ---------------------------------------------------------------------------
@@ -531,10 +548,14 @@ pub enum ViewportEvent {
 
 /// Collect all drawable geometry from the eval outputs of preview-enabled
 /// nodes, recursing into `List` values (bounded depth against pathology).
-pub fn collect_scene(graph: &Graph, eval: &EvalOutput) -> Vec<SceneItem> {
+pub fn collect_scene(
+    graph: &Graph,
+    eval: &EvalOutput,
+    visibility: &ObjectVisibility,
+) -> Vec<SceneItem> {
     let mut items = Vec::new();
     for (id, node) in &graph.nodes {
-        if !node.preview() {
+        if !node.preview() || !visibility.shows(*id) {
             continue;
         }
         if let Some(outs) = eval.outputs.get(id) {
@@ -1128,6 +1149,7 @@ pub struct ViewportPanel {
     pub construction_planes: ConstructionPlanes,
     pub ortho: bool,
     pub drawing_settings: DrawingSettings,
+    pub object_visibility: ObjectVisibility,
     drawing: Drawing,
     pub shared: Arc<Mutex<ViewportShared>>,
     pub stats: SceneStats,
@@ -1143,6 +1165,7 @@ impl ViewportPanel {
             construction_planes: ConstructionPlanes::new(),
             ortho: false,
             drawing_settings: DrawingSettings::default(),
+            object_visibility: ObjectVisibility::default(),
             drawing: Drawing::default(),
             shared: ViewportShared::new(),
             stats: SceneStats::default(),
@@ -1155,7 +1178,7 @@ impl ViewportPanel {
     /// Rebuild GPU batches from the current document state (call only when
     /// the scene actually changed).
     pub fn rebuild_scene(&mut self, doc: &Document, selection: &BTreeSet<NodeId>) {
-        let items = collect_scene(doc.display_graph(), &doc.last_eval);
+        let items = collect_scene(doc.display_graph(), &doc.last_eval, &self.object_visibility);
         let (batches, stats) = build_batches(&items, selection);
         self.stats = stats;
         self.drawing.refresh_snaps(&items);
@@ -1163,6 +1186,60 @@ impl ViewportPanel {
         if let Ok(mut s) = self.shared.lock() {
             s.pending = Some(batches);
         }
+    }
+
+    pub fn change_object_visibility(
+        &mut self,
+        doc: &Document,
+        selection: &BTreeSet<NodeId>,
+        command: &str,
+        options: &[&str],
+    ) -> Result<(BTreeSet<NodeId>, String), String> {
+        if !options.is_empty() {
+            return Err(format!("{command} takes no arguments."));
+        }
+        let mut selection = selection.clone();
+        let message = match command {
+            "Hide" | "Isolate" => {
+                let all: BTreeSet<_> = collect_scene(
+                    doc.display_graph(),
+                    &doc.last_eval,
+                    &ObjectVisibility::default(),
+                )
+                .into_iter()
+                .map(|item| item.node)
+                .collect();
+                let selected: BTreeSet<_> = all
+                    .intersection(&selection)
+                    .copied()
+                    .filter(|id| self.object_visibility.shows(*id))
+                    .collect();
+                if selected.is_empty() {
+                    return Err("Select visible objects in the viewport or graph.".into());
+                }
+                let count = selected.len();
+                if command == "Hide" {
+                    selection.retain(|id| !selected.contains(id));
+                    self.object_visibility.hidden.extend(selected);
+                    format!("Hid {count} object(s).")
+                } else {
+                    self.object_visibility.isolated_hidden =
+                        all.difference(&selected).copied().collect();
+                    format!("Isolated {count} object(s).")
+                }
+            }
+            "Show" => {
+                self.object_visibility.hidden.clear();
+                "Hidden objects shown.".into()
+            }
+            "Unisolate" => {
+                self.object_visibility.isolated_hidden.clear();
+                "Isolation ended.".into()
+            }
+            _ => return Err("Unknown object visibility command.".into()),
+        };
+        self.rebuild_scene(doc, &selection);
+        Ok((selection, message))
     }
 
     /// Draw the viewport into the given ui (fills the available rect).
@@ -1823,7 +1900,11 @@ mod tests {
         })
         .unwrap();
         doc.evaluate();
-        let items = collect_scene(doc.display_graph(), &doc.last_eval);
+        let items = collect_scene(
+            doc.display_graph(),
+            &doc.last_eval,
+            &ObjectVisibility::default(),
+        );
         // point_xyz previews 4 points; nothing else is geometric.
         let points: Vec<_> = items
             .iter()
@@ -1836,7 +1917,11 @@ mod tests {
         doc.set_param(nid(3), "__preview", ParamValue::Bool(false))
             .unwrap();
         doc.evaluate();
-        let items = collect_scene(doc.display_graph(), &doc.last_eval);
+        let items = collect_scene(
+            doc.display_graph(),
+            &doc.last_eval,
+            &ObjectVisibility::default(),
+        );
         assert!(items.iter().all(|i| i.node != nid(3)));
     }
 
@@ -1861,7 +1946,11 @@ mod tests {
             "{:?}",
             doc.last_eval.errors
         );
-        let items = collect_scene(doc.display_graph(), &doc.last_eval);
+        let items = collect_scene(
+            doc.display_graph(),
+            &doc.last_eval,
+            &ObjectVisibility::default(),
+        );
         assert!(items.iter().any(|i| matches!(i.geom, SceneGeom::Curve(_))));
         assert!(items.iter().any(|i| matches!(i.geom, SceneGeom::Mesh(_))));
         let bytes = scene_byte_size(&items);

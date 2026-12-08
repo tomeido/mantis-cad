@@ -518,6 +518,22 @@ const COMMANDS: &[CommandSpec] = &[
 
 const VIEW_COMMANDS: &[CommandSpec] = &[
     CommandSpec {
+        name: "Hide", component: "", example: "Hide",
+        help: "Hide the selected visible objects in this workspace.",
+    },
+    CommandSpec {
+        name: "Show", component: "", example: "Show",
+        help: "Restore objects hidden with Hide.",
+    },
+    CommandSpec {
+        name: "Isolate", component: "", example: "Isolate",
+        help: "Keep the selected visible objects on screen while you work.",
+    },
+    CommandSpec {
+        name: "Unisolate", component: "", example: "Unisolate",
+        help: "End isolation and restore the previous object visibility.",
+    },
+    CommandSpec {
         name: "CPlane",
         component: "viewport_construction_plane",
         example: "CPlane 3Point 0 0 1 1 0 1 0 1 2",
@@ -709,6 +725,13 @@ impl CommandPalette {
                         message,
                     })
                 }
+                Ok((spec, options))
+                    if matches!(spec.name, "Hide" | "Show" | "Isolate" | "Unisolate") =>
+                {
+                    viewport
+                        .change_object_visibility(doc, selection, spec.name, &options)
+                        .map(|(selection, message)| CommandResult { selection, message })
+                }
                 Ok(_) => execute_with_target(
                     doc,
                     selection,
@@ -741,10 +764,13 @@ pub struct CommandResult {
 
 /// Export the same preview-enabled meshes shown by the viewport. Appending
 /// meshes rebases triangle indices, so multiple objects remain valid OBJ.
-pub fn visible_mesh_obj(doc: &mut Document) -> Result<String, String> {
+pub fn visible_mesh_obj(
+    doc: &mut Document,
+    visibility: &crate::viewport::ObjectVisibility,
+) -> Result<String, String> {
     doc.evaluate();
     let mut merged = mantis_kernel::Mesh::new();
-    for item in crate::viewport::collect_scene(doc.display_graph(), &doc.last_eval) {
+    for item in crate::viewport::collect_scene(doc.display_graph(), &doc.last_eval, visibility) {
         if let crate::viewport::SceneGeom::Mesh(mesh) = item.geom {
             merged.append(&mesh);
         }
@@ -2433,6 +2459,59 @@ mod tests {
     }
 
     #[test]
+    fn viewport_visibility_preserves_graph_preview_and_filters_obj_export() {
+        let mut d = doc();
+        let box_node = run(&mut d, &BTreeSet::new(), "Box 1 1 1");
+        let sphere = run(&mut d, &BTreeSet::new(), "Sphere 2");
+        let point = run(&mut d, &BTreeSet::new(), "Point 4 4 0");
+        let before = d.graph.clone();
+        d.evaluate();
+        let mut viewport = crate::viewport::ViewportPanel::new();
+        let (selection, _) = viewport
+            .change_object_visibility(&d, &sphere, "Hide", &[])
+            .unwrap();
+        assert!(selection.is_empty());
+        viewport
+            .change_object_visibility(&d, &box_node, "Isolate", &[])
+            .unwrap();
+        assert_eq!(d.graph, before);
+        let visible_nodes = |doc: &Document, viewport: &crate::viewport::ViewportPanel| {
+            crate::viewport::collect_scene(
+                doc.display_graph(),
+                &doc.last_eval,
+                &viewport.object_visibility,
+            )
+            .into_iter()
+            .map(|item| item.node)
+            .collect::<BTreeSet<_>>()
+        };
+        assert_eq!(visible_nodes(&d, &viewport), box_node);
+        let obj = visible_mesh_obj(&mut d, &viewport.object_visibility).unwrap();
+        assert_eq!(
+            obj.lines().filter(|line| line.starts_with("f ")).count(),
+            12
+        );
+        let serialized = serde_json::to_string(&viewport.object_visibility).unwrap();
+        viewport.object_visibility = serde_json::from_str(&serialized).unwrap();
+        let new = run(&mut d, &BTreeSet::new(), "Point 8 0 0");
+        d.evaluate();
+        assert_eq!(
+            visible_nodes(&d, &viewport),
+            box_node.union(&new).copied().collect()
+        );
+        viewport
+            .change_object_visibility(&d, &box_node, "Unisolate", &[])
+            .unwrap();
+        assert!(visible_nodes(&d, &viewport).contains(point.first().unwrap()));
+        assert!(!visible_nodes(&d, &viewport).contains(sphere.first().unwrap()));
+        viewport
+            .change_object_visibility(&d, &box_node, "Show", &[])
+            .unwrap();
+        assert!(visible_nodes(&d, &viewport).contains(sphere.first().unwrap()));
+        assert!(viewport.object_visibility.is_empty());
+    }
+
+    #[test]
     fn measurements_report_editable_results_and_reject_undefined_geometry() {
         let mut d = doc();
         let left = run(&mut d, &BTreeSet::new(), "Point 0 0 0");
@@ -3119,10 +3198,10 @@ mod tests {
     #[test]
     fn obj_export_rebases_faces_and_honors_preview() {
         let mut d = doc();
-        assert!(visible_mesh_obj(&mut d).is_err());
+        assert!(visible_mesh_obj(&mut d, &crate::viewport::ObjectVisibility::default()).is_err());
         let box_ids = run(&mut d, &BTreeSet::new(), "Box 1 2 3");
         let _copy = run(&mut d, &box_ids, "Copy 10 0 0");
-        let obj = visible_mesh_obj(&mut d).unwrap();
+        let obj = visible_mesh_obj(&mut d, &crate::viewport::ObjectVisibility::default()).unwrap();
         assert_eq!(obj.lines().filter(|l| l.starts_with("v ")).count(), 48);
         assert_eq!(obj.lines().filter(|l| l.starts_with("f ")).count(), 24);
         let last_face = obj.lines().rfind(|l| l.starts_with("f ")).unwrap();
@@ -3140,7 +3219,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            visible_mesh_obj(&mut d)
+            visible_mesh_obj(&mut d, &crate::viewport::ObjectVisibility::default())
                 .unwrap()
                 .lines()
                 .filter(|l| l.starts_with("v "))
