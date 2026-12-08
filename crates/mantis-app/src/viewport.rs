@@ -1227,11 +1227,11 @@ impl ViewportPanel {
         }
         let project = ViewportProjection::new(&self.camera, rect);
         let drawing = self.drawing.tool != Tool::Select;
-        let mut event = if self.drawing.tool == Tool::Polyline
+        let mut event = if self.drawing.tool.accepts_point_sequence()
             && ui.ctx().memory(|memory| memory.focused().is_none())
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
         {
-            self.drawing.finish_polyline().map(ViewportEvent::Draw)
+            self.drawing.finish_sequence().map(ViewportEvent::Draw)
         } else {
             None
         };

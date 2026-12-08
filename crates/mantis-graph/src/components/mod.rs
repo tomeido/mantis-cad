@@ -18,6 +18,7 @@
 //!            xy_plane(origin) · plane_normal(origin,normal)
 //! Curve:     line(a,b) · polyline(points,closed) · circle(plane,radius) ·
 //!            arc(plane,radius,a0,a1) · nurbs_curve(points,degree,closed) ·
+//!            interpolate_curve(points,degree,closed,knots) ·
 //!            divide_curve(curve,n -> points) · eval_curve(curve,t -> point,
 //!            tangent) · curve_length · rectangle(plane,x,y) ·
 //!            end_points(curve -> start,end) · reverse_curve ·

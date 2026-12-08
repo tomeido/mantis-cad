@@ -4,7 +4,7 @@ use super::{util, FnComponent};
 use crate::component::{Component, PortSpec};
 use crate::value::{Value, ValueKind};
 use mantis_kernel::polycurve::{join_curves, DEFAULT_JOIN_TOLERANCE, MAX_JOIN_CURVES};
-use mantis_kernel::{Curve, NurbsCurve, Plane, Vec3};
+use mantis_kernel::{Curve, KnotSpacing, NurbsCurve, Plane, Vec3};
 use std::sync::Arc;
 
 fn world_xy_default() -> PortSpec {
@@ -245,6 +245,44 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         // n segments -> n+1 points for open curves, n points for closed.
+        Arc::new(FnComponent {
+            type_name: "interpolate_curve",
+            label: "Interpolate Curve",
+            category: "Curve",
+            inputs: || {
+                vec![
+                    PortSpec::list("points", ValueKind::Vector),
+                    PortSpec::item_default("degree", ValueKind::Number, Value::Number(3.0)),
+                    PortSpec::item_default("closed", ValueKind::Bool, Value::Bool(false)),
+                    PortSpec::item_default(
+                        "knots (0 uniform, 1 chord, 2 sqrt chord)",
+                        ValueKind::Number,
+                        Value::Number(1.0),
+                    ),
+                ]
+            },
+            outputs: || vec![PortSpec::item("curve", ValueKind::Curve)],
+            eval: |inputs, _| {
+                let points = util::vectors(inputs, 0, "points")?;
+                let degree = util::finite(inputs, 1, "degree")?;
+                if degree.fract() != 0.0 || !(1.0..=11.0).contains(&degree) {
+                    return Err("InterpCrv degree must be a whole number from 1 to 11.".into());
+                }
+                let closed = util::boolean(inputs, 2, "closed")?;
+                let spacing = match util::finite(inputs, 3, "knots")? {
+                    0.0 => KnotSpacing::Uniform,
+                    1.0 => KnotSpacing::Chord,
+                    2.0 => KnotSpacing::Centripetal,
+                    _ => {
+                        return Err(
+                            "Use knot spacing 0 (uniform), 1 (chord), or 2 (sqrt chord).".into(),
+                        )
+                    }
+                };
+                let curve = Curve::interpolate(&points, degree as usize, closed, spacing)?;
+                Ok(vec![Value::Curve(Arc::new(curve))])
+            },
+        }),
         Arc::new(FnComponent {
             type_name: "divide_curve",
             label: "Divide Curve",
