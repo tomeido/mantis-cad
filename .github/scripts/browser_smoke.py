@@ -484,6 +484,8 @@ def exercise_joined_profile(base_url: str, session_id: str, timeout: float) -> d
         ("Line 3 0 0 3 0 5", "line", 1),
         ("Revolve 360", "revolve", 1),
         ("Cap", "cap_planar_holes", 1),
+        ("Line 2 3 1 4 5 2", "line", 1),
+        ("ProjectToCPlane xy", "project_to_cplane", 1),
     ):
         run_command(base_url, session_id, command, timeout)
         state = wait_for_workspace(

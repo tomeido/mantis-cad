@@ -251,6 +251,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "selected geometry: uniform factor about origin",
     },
     CommandSpec {
+        name: "ProjectToCPlane",
+        component: "project_to_cplane",
+        example: "ProjectToCPlane xy",
+        help: "Flatten selected points, curves, or meshes onto a world plane. Choose xy, xz, or yz.",
+    },
+    CommandSpec {
         name: "Mirror",
         component: "mirror",
         example: "Mirror yz",
@@ -765,13 +771,16 @@ fn execute_with_target(
         }
         _ => 0,
     };
-    let nums = if spec.name == "Mirror" {
+    let nums = if matches!(spec.name, "Mirror" | "ProjectToCPlane") {
         arity(&[0, 1])?;
         if args
             .first()
             .is_some_and(|v| !["xy", "xz", "yz"].contains(&v.to_ascii_lowercase().as_str()))
         {
-            return Err("Usage: Mirror xy, Mirror xz or Mirror yz".into());
+            return Err(format!(
+                "Usage: {} xy, {} xz or {} yz",
+                spec.name, spec.name, spec.name
+            ));
         }
         Vec::new()
     } else {
@@ -811,7 +820,7 @@ fn execute_with_target(
         "ArrayPolar" => arity(&[1, 2])?,
         "Polyline" | "Curve" if nums.len() >= 6 && nums.len() % 3 == 0 && nums.len() <= 300 => {}
         "Polyline" | "Curve" => return Err("Supply 2 to 100 points as x y z triples.".into()),
-        "Mirror" => {}
+        "Mirror" | "ProjectToCPlane" => {}
         _ => arity(&[0])?,
     }
     let count = match spec.name {
@@ -1185,12 +1194,13 @@ fn execute_with_target(
             "Move" | "Copy" => recipe.vector(id, 1, &nums, "motion"),
             "Rotate" => recipe.number(id, 2, nums[0].to_radians(), "angle radians"),
             "Scale" => recipe.number(id, 2, nums[0], "factor"),
-            "Mirror" => {
+            "Mirror" | "ProjectToCPlane" => {
+                let mirror = spec.name == "Mirror";
                 let normal = match args
                     .first()
                     .map(|v| v.to_ascii_lowercase())
                     .as_deref()
-                    .unwrap_or("yz")
+                    .unwrap_or(if mirror { "yz" } else { "xy" })
                 {
                     "xy" => [0.0, 0.0, 1.0],
                     "xz" => [0.0, 1.0, 0.0],
@@ -1198,7 +1208,12 @@ fn execute_with_target(
                 };
                 let plane = recipe.add("plane_normal");
                 recipe.param(plane, "__preview", ParamValue::Bool(false));
-                recipe.vector(plane, 1, &normal, "mirror normal");
+                let label = if mirror {
+                    "mirror normal"
+                } else {
+                    "projection normal"
+                };
+                recipe.vector(plane, 1, &normal, label);
                 recipe.wire(plane, id, 1);
             }
             "ArrayLinear" => {
@@ -1241,6 +1256,7 @@ fn execute_with_target(
         "Rotate",
         "Scale",
         "Mirror",
+        "ProjectToCPlane",
         "Reverse",
         "Join",
         "Explode",
@@ -1663,6 +1679,20 @@ mod tests {
             d.undo_pending().unwrap();
             assert_eq!(d.graph, before);
         }
+    }
+
+    #[test]
+    fn projects_a_point_to_the_requested_world_plane_and_undoes_preview() {
+        let mut d = doc();
+        let source = run(&mut d, &BTreeSet::new(), "Point 2 3 4");
+        let before = d.graph.clone();
+        let result = run(&mut d, &source, "ProjectToCPlane xz");
+        assert!(
+            matches!(first(&mut d, &result), Value::Vector(point) if point == Vec3::new(2., 0., 4.))
+        );
+        assert!(!d.graph.nodes[source.first().unwrap()].preview());
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, before);
     }
 
     #[test]

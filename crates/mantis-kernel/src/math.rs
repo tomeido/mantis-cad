@@ -179,6 +179,20 @@ impl Mat4 {
         m.0[2][2] = 1.0 - 2.0 * z * z;
         Mat4::translation(o) * m * Mat4::translation(-o)
     }
+
+    /// Orthogonally project onto a plane. The resulting linear part is singular.
+    pub fn project_to_plane(plane: &Plane) -> Mat4 {
+        let n = plane.normal();
+        let d = n.dot(plane.origin);
+        let Vec3 { x, y, z } = n;
+        Mat4([
+            [1.0 - x * x, -x * y, -x * z, 0.0],
+            [-y * x, 1.0 - y * y, -y * z, 0.0],
+            [-z * x, -z * y, 1.0 - z * z, 0.0],
+            [d * x, d * y, d * z, 1.0],
+        ])
+    }
+
     pub fn transform_point(&self, p: Vec3) -> Vec3 {
         let m = &self.0;
         let w = m[0][3] * p.x + m[1][3] * p.y + m[2][3] * p.z + m[3][3];
