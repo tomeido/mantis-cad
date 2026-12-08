@@ -44,6 +44,7 @@
 //!            mesh_trim_plane(mesh,plane,keep_positive,tolerance)
 //! Transform: move(geo,motion) · rotate(geo,plane,angle) ·
 //!            scale(geo,center,factor) · mirror(geo,plane) ·
+//!            flip_geometry(curve or mesh) ·
 //!            array_linear(geo,motion,count) · array_polar(geo,plane,count,angle) ·
 //!            array_curve(geometry,path,count,distance,orientation,base,plane,reverse)
 //!            (geo: ValueKind::Any -> Vector/Plane/Curve/Mesh)

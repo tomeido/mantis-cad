@@ -40,6 +40,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 모서리 강조 | `ShowEdges Naked`, `ShowEdgesOff` | 선택 메시의 열린 모서리를 뷰포트에 강조하거나 해제 |
 | 모서리 확대 | `ZoomNaked All`, `ZoomNonManifold Next` | 전체 또는 한 모서리에 맞춰 확대하고 앞뒤 모서리로 이동 |
 | 메시 법선 | `RebuildMeshNormals`, `UnifyMeshNormals` | 꼭짓점 법선을 다시 계산하거나 연결된 면의 방향을 정리 |
+| 방향 반전 | `Flip` | 곡선 방향 또는 메시 면과 꼭짓점 법선을 반전 |
 | 곡선 재구성 | `Rebuild 12 3` | 제어점 12개와 차수 3의 NURBS 곡선으로 근사 |
 | 원·호 | `Circle 5`, `Arc 5 0 180` | 원점의 XY 평면, 반지름·각도 |
 | 세 점으로 원·호 만들기 | `Circle3Pt`, `Arc3Pt` | 임의 평면의 세 점을 지나는 원 또는 호 생성 |
@@ -216,6 +217,10 @@ Copy는 원본 미리보기도 유지합니다. 실패한 명령은 일부 노�
 기본 모서리 공차는 `0.0000001`이며 `UnifyMeshNormals 0.001`처럼 조절할 수 있습니다.
 [Rhino RebuildMeshNormals 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/rebuildmeshnormals.htm)
 [Rhino UnifyMeshNormals 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/unifymeshnormals.htm)
+
+`Flip`은 곡선의 시작과 끝 방향을 바꾸고 메시의 면 순서와 꼭짓점 법선을 반전합니다.
+곡선의 모양과 메시 꼭짓점 위치는 유지되며, 곡선과 메시를 함께 선택해 한 번에 실행할 수 있습니다.
+[Rhino Flip 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/flip.htm)
 
 `SubCrv`는 시작·끝 매개변수 사이의 형상을 남깁니다. `SplitCurve`는 내부
 매개변수에서 나눈 두 구간을 각각 선택할 수 있게 만듭니다. 둘 다 원본 노드를
@@ -434,7 +439,7 @@ Y축 쪽의 점으로 사용해 현재 뷰의 작업 평면을 설정합니다. 
 
 ## Grasshopper식 노드
 
-**114종의 명령과 130종의 컴포넌트**를 제공합니다.
+**115종의 명령과 131종의 컴포넌트**를 제공합니다.
 캔버스 추가 메뉴에서 이름 또는 카테고리로 검색하고 출력 포트를 입력 포트에 연결합니다.
 
 | 새 컴포넌트 ID | 기능 |
@@ -461,6 +466,7 @@ Y축 쪽의 점으로 사용해 현재 뷰의 작업 평면을 설정합니다. 
 | `unify_mesh_normals` | 연결된 삼각형의 면 방향을 통일하고 꼭짓점 법선 재계산 |
 | `explode_curves` | 편집 가능한 세그먼트 목록 출력 |
 | `reverse_curve` | 곡선 종류를 유지하면서 방향 반전 |
+| `flip_geometry` | 곡선 방향 또는 메시 면과 꼭짓점 법선 반전 |
 | `array_linear` | 원본부터 일정 벡터 간격으로 형상 복제 |
 | `array_polar` | 평면 원점·법선 기준으로 회전 복제 |
 | `reverse_list` | 리스트 역순 |

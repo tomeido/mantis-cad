@@ -477,6 +477,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "selected curve(s): reverse direction",
     },
     CommandSpec {
+        name: "Flip",
+        component: "flip_geometry",
+        example: "Flip",
+        help: "Reverse selected curve directions or mesh face and vertex normals.",
+    },
+    CommandSpec {
         name: "Distance",
         component: "distance",
         example: "Distance 0 0 0 3 4 0",
@@ -2472,6 +2478,7 @@ fn execute_with_target(
         "Mirror",
         "ProjectToCPlane",
         "Reverse",
+        "Flip",
         "Join",
         "SplitDisjointMesh",
         "UnifyMeshNormals",
@@ -3348,6 +3355,27 @@ mod tests {
         d.redo_pending().unwrap();
         assert!(first(&mut d, &selected).as_mesh().is_some());
     }
+    #[test]
+    fn flip_reverses_mixed_mesh_and_curve_selection_in_one_undo_step() {
+        let mut d = doc();
+        let line = run(&mut d, &BTreeSet::new(), "Line 0 0 0 2 0 0");
+        let mesh = run(&mut d, &BTreeSet::new(), "Box 2 2 2");
+        let selected: BTreeSet<_> = line.union(&mesh).copied().collect();
+        let before = d.graph.clone();
+        let flipped = run(&mut d, &selected, "Flip");
+        d.evaluate();
+        assert_eq!(flipped.len(), 2);
+        assert!(selected.iter().all(|id| !d.graph.nodes[id].preview()));
+        assert!(flipped.iter().any(|id| d.last_eval.outputs[id][0]
+            .as_mesh()
+            .is_some_and(|mesh| (mesh.volume() + 8.0).abs() < 1e-9)));
+        assert!(flipped.iter().any(|id| d.last_eval.outputs[id][0]
+            .as_curve()
+            .is_some_and(|curve| curve.point_at(0.0) == Vec3::new(2.0, 0.0, 0.0))));
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, before);
+    }
+
     #[test]
     fn operations_preserve_dependency_and_undo_source_preview() {
         let mut d = doc();
