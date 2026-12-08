@@ -11,6 +11,7 @@ pub mod curve_projection;
 pub mod curve_quality;
 pub mod math;
 pub mod mesh;
+pub mod mesh_projection;
 pub mod ops;
 pub mod polycurve;
 pub mod solid;
