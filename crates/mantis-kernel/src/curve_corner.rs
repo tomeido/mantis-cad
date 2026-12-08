@@ -4,6 +4,10 @@ use crate::math::EPS;
 use crate::polycurve::{PolyCurve, MAX_POLYCURVE_SEGMENTS};
 use crate::{Curve, Plane, Vec3};
 
+#[path = "curve_fillet.rs"]
+mod fillet;
+pub use fillet::fillet_curves;
+
 #[derive(Clone, Copy, Debug)]
 pub enum LineCorner {
     Fillet { radius: f64 },
