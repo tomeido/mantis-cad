@@ -501,6 +501,8 @@ def exercise_joined_profile(base_url: str, session_id: str, timeout: float) -> d
         ("Contour 1 z", "mesh_contours", 1),
         ("Line 2 3 1 4 5 2", "line", 1),
         ("ProjectToCPlane xy", "project_to_cplane", 1),
+        ("Circle 3", "circle", 1),
+        ("Rebuild 12 3", "rebuild_curve", 1),
         ("Arc3Pt 1 0 0 0 1 0 -1 0 0", "arc_three_points", 1),
         ("Circle3Pt 1 0 0 0 1 0 -1 0 0", "circle_three_points", 1),
         ("Ellipse 5 3", "ellipse", 1),

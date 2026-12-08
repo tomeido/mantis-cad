@@ -289,6 +289,40 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         Arc::new(FnComponent {
+            type_name: "rebuild_curve",
+            label: "Rebuild Curve",
+            category: "Curve",
+            inputs: || {
+                vec![
+                    PortSpec::item("curve", ValueKind::Curve),
+                    PortSpec::item_default("points", ValueKind::Number, Value::Number(12.0)),
+                    PortSpec::item_default("degree", ValueKind::Number, Value::Number(3.0)),
+                    PortSpec::item_default("end tangents", ValueKind::Bool, Value::Bool(false)),
+                ]
+            },
+            outputs: || {
+                vec![
+                    PortSpec::item("curve", ValueKind::Curve),
+                    PortSpec::item("sampled deviation", ValueKind::Number),
+                ]
+            },
+            eval: |inputs, _| {
+                let source = util::curve(inputs, 0, "curve")?;
+                let points = util::finite(inputs, 1, "points")?;
+                let degree = util::finite(inputs, 2, "degree")?;
+                if points.fract() != 0.0 || degree.fract() != 0.0 {
+                    return Err("Rebuild point count and degree must be whole numbers.".into());
+                }
+                let tangents = util::boolean(inputs, 3, "end tangents")?;
+                let (curve, deviation) =
+                    source.rebuild(points as usize, degree as usize, tangents)?;
+                Ok(vec![
+                    Value::Curve(Arc::new(curve)),
+                    Value::Number(deviation),
+                ])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "curve_radius",
             label: "Curve Radius",
             category: "Curve",

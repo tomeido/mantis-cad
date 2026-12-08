@@ -71,6 +71,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "selected polylines or joined curves; make their parts separately selectable",
     },
     CommandSpec {
+        name: "Rebuild",
+        component: "rebuild_curve",
+        example: "Rebuild 12 3",
+        help: "Rebuild selected curves with a point count and degree. Add 1 to preserve end tangents on open curves.",
+    },
+    CommandSpec {
         name: "SubCrv",
         component: "subcurve",
         example: "SubCrv 0.2 0.8",
@@ -1011,6 +1017,7 @@ fn execute_with_target(
         "Offset" | "Extend" | "Section" | "Contour" | "Scale1D" | "Scale2D" => {}
         "ScaleNU" => arity(&[3, 6])?,
         "SubCrv" => arity(&[2])?,
+        "Rebuild" => arity(&[2, 3])?,
         "MeshTrimPlane" => arity(&[6, 7])?,
         "MeshSplitPlane" => arity(&[6])?,
         "Circle" => arity(&[1, 4, 7])?,
@@ -1110,6 +1117,9 @@ fn execute_with_target(
     }
     if spec.name == "OffsetMesh" && nums.get(1).is_some_and(|flag| *flag != 0.0 && *flag != 1.0) {
         return Err("OffsetMesh solid flag must be 0 or 1.".into());
+    }
+    if spec.name == "Rebuild" && nums.get(2).is_some_and(|flag| *flag != 0.0 && *flag != 1.0) {
+        return Err("Rebuild end tangents flag must be 0 or 1.".into());
     }
     if spec.name == "Revolve"
         && nums
@@ -1556,6 +1566,15 @@ fn execute_with_target(
                 recipe.number(id, 1, nums[0], "start parameter");
                 recipe.number(id, 2, nums[1], "end parameter");
             }
+            "Rebuild" => {
+                recipe.number(id, 1, nums[0], "control points");
+                recipe.number(id, 2, nums[1], "degree");
+                if nums.get(2) == Some(&1.0) {
+                    let toggle = recipe.add("bool_toggle");
+                    recipe.param(toggle, "value", ParamValue::Bool(true));
+                    recipe.wire(toggle, id, 3);
+                }
+            }
             "SplitCurve" => {
                 if let Some(parameter) = nums.first() {
                     recipe.number(id, 1, *parameter, "split parameter");
@@ -1692,6 +1711,7 @@ fn execute_with_target(
         "Reverse",
         "Join",
         "Explode",
+        "Rebuild",
         "SubCrv",
         "SplitCurve",
         "ArrayLinear",
