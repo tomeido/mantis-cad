@@ -1,6 +1,8 @@
 use super::snapping::{self, Snap, SnapTarget, SNAP_DISTANCE};
-use super::{DrawingSettings, SceneItem, ViewportProjection};
-use mantis_kernel::{Curve, KnotSpacing, Plane, Vec3};
+use super::{DrawingSettings, SceneGeom, SceneItem, ViewportProjection};
+use mantis_graph::NodeId;
+use mantis_kernel::{BBox, Curve, KnotSpacing, Plane, Vec3};
+use std::collections::BTreeSet;
 
 const MAX_PROFILE_POINTS: usize = 100;
 
@@ -14,11 +16,17 @@ pub(super) enum Tool {
     Rectangle,
     Circle,
     InterpCrv,
+    Move,
+    Copy,
 }
 
 impl Tool {
     pub fn draws_segments(self) -> bool {
-        self == Self::Line || self.accepts_point_sequence()
+        self == Self::Line || self.accepts_point_sequence() || self.translates_objects()
+    }
+
+    pub fn translates_objects(self) -> bool {
+        matches!(self, Self::Move | Self::Copy)
     }
 
     pub fn accepts_point_sequence(self) -> bool {
@@ -32,6 +40,11 @@ pub enum Draw {
     Line(Vec3, Vec3),
     Polyline(Vec<Vec3>, bool),
     InterpolatedCurve(Vec<Vec3>, bool),
+    Translation {
+        sources: BTreeSet<NodeId>,
+        displacement: Vec3,
+        copy: bool,
+    },
     Circle {
         center: Vec3,
         normal: Vec3,
@@ -40,6 +53,17 @@ pub enum Draw {
 }
 
 impl Draw {
+    pub fn preserves_selection(&self) -> bool {
+        matches!(self, Self::Translation { copy: true, .. })
+    }
+
+    pub fn sources(&self) -> Option<&BTreeSet<NodeId>> {
+        match self {
+            Self::Translation { sources, .. } => Some(sources),
+            _ => None,
+        }
+    }
+
     pub fn command(self) -> String {
         use std::fmt::Write as _;
         match self {
@@ -57,6 +81,13 @@ impl Draw {
                     let _ = write!(command, " {} {} {}", p.x, p.y, p.z);
                 }
                 command
+            }
+            Self::Translation {
+                displacement, copy, ..
+            } => {
+                let command = if copy { "Copy" } else { "Move" };
+                let Vec3 { x, y, z } = displacement;
+                format!("{command} {x} {y} {z}")
             }
             Self::Circle {
                 center,
@@ -76,10 +107,21 @@ pub(super) struct Drawing {
     snap: Snap,
     snap_targets: Vec<SnapTarget>,
     points: Vec<Vec3>,
+    translation_sources: BTreeSet<NodeId>,
 }
 
 impl Drawing {
-    pub fn toolbar(&mut self, ui: &mut egui::Ui, items: &[SceneItem]) {
+    pub fn toolbar(
+        &mut self,
+        ui: &mut egui::Ui,
+        items: &[SceneItem],
+        selection: &BTreeSet<NodeId>,
+        editable: bool,
+    ) {
+        if self.tool.translates_objects() && !editable {
+            self.cancel();
+        }
+        let can_translate = editable && items.iter().any(|item| selection.contains(&item.node));
         let previous_tool = self.tool;
         let selected = match self.tool {
             Tool::Select => "Select",
@@ -89,6 +131,8 @@ impl Drawing {
             Tool::Rectangle => "Rectangle",
             Tool::Circle => "Circle",
             Tool::InterpCrv => "InterpCrv",
+            Tool::Move => "Move",
+            Tool::Copy => "Copy",
         };
         egui::ComboBox::from_id_salt("viewport_tool")
             .selected_text(selected)
@@ -100,11 +144,24 @@ impl Drawing {
                 ui.selectable_value(&mut self.tool, Tool::Rectangle, "Rectangle");
                 ui.selectable_value(&mut self.tool, Tool::Circle, "Circle");
                 ui.selectable_value(&mut self.tool, Tool::InterpCrv, "InterpCrv");
+                ui.add_enabled_ui(can_translate, |ui| {
+                    ui.selectable_value(&mut self.tool, Tool::Move, "Move");
+                    ui.selectable_value(&mut self.tool, Tool::Copy, "Copy");
+                });
             })
             .response
             .on_hover_text("Viewport tool");
         if self.tool != previous_tool {
             self.points.clear();
+            self.translation_sources.clear();
+            if self.tool.translates_objects() {
+                self.translation_sources.extend(
+                    items
+                        .iter()
+                        .map(|item| item.node)
+                        .filter(|node| selection.contains(node)),
+                );
+            }
             if self.tool == Tool::Select {
                 self.snap_targets.clear();
             }
@@ -160,6 +217,11 @@ impl Drawing {
             (Tool::InterpCrv, false) => {
                 "Click fit points · Enter finish · click first point to close · Esc cancel"
             }
+            (Tool::Move | Tool::Copy, true) => {
+                "Click the base point · Enter use selection center · Esc cancel"
+            }
+            (Tool::Move, false) => "Click the destination · Esc cancel",
+            (Tool::Copy, false) => "Click destinations · Enter finish · Esc cancel",
             (Tool::Select, _) => "",
         }
     }
@@ -168,6 +230,29 @@ impl Drawing {
         self.tool = Tool::Select;
         self.points.clear();
         self.snap_targets.clear();
+        self.translation_sources.clear();
+    }
+
+    pub fn accept_translation(&mut self, scene: &[SceneItem]) -> Result<(), &'static str> {
+        if !self.points.is_empty() {
+            if self.tool == Tool::Copy {
+                self.cancel();
+            }
+            return Ok(());
+        }
+        let bounds = scene
+            .iter()
+            .filter(|item| self.translation_sources.contains(&item.node))
+            .fold(BBox::EMPTY, |bbox, item| match &item.geom {
+                SceneGeom::Mesh(mesh) => bbox.union(mesh.bbox()),
+                SceneGeom::Curve(curve) => bbox.union(curve.bbox()),
+                SceneGeom::Point(point) => bbox.union(BBox::from_points([point])),
+            });
+        if bounds.is_empty() || !bounds.center().is_finite() {
+            return Err("The selected objects have no usable center. Click a base point.");
+        }
+        self.points.push(bounds.center());
+        Ok(())
     }
 
     pub fn finish_sequence(&mut self) -> Option<Draw> {
@@ -201,6 +286,22 @@ impl Drawing {
                     return Err("Choose a different line endpoint.");
                 }
                 Draw::Line(start, point)
+            }
+            (Tool::Move | Tool::Copy, Some(start)) => {
+                let displacement = point - start;
+                if !displacement.is_finite() || displacement.length() < 1e-9 {
+                    return Err("Choose a different destination.");
+                }
+                let copy = self.tool == Tool::Copy;
+                let action = Draw::Translation {
+                    sources: self.translation_sources.clone(),
+                    displacement,
+                    copy,
+                };
+                if copy {
+                    return Ok(Some(action));
+                }
+                action
             }
             (Tool::Polyline | Tool::InterpCrv, Some(start)) => {
                 if self.points.len() >= 3 && point.distance(start) < 1e-9 {
@@ -440,7 +541,6 @@ fn point_on_grid(plane: &Plane, project: &ViewportProjection, pointer: egui::Pos
 mod tests {
     use super::*;
     use crate::viewport::{construction_plane::default_plane, Camera, CameraView, SceneGeom};
-    use mantis_graph::NodeId;
 
     #[test]
     fn viewport_polyline_finishes_open_or_closes_at_first_point() {
@@ -504,6 +604,64 @@ mod tests {
         assert_eq!(corners[2], Vec3::new(4.0, 2.0, 5.0));
         assert!(corners.iter().all(|point| point.y == origin.y));
         assert!((circle_radius(origin, opposite, Vec3::Y) - 13.0_f64.sqrt()).abs() < 1e-12);
+    }
+
+    #[test]
+    fn viewport_move_uses_the_source_center_and_clears_after_placement() {
+        let sources = BTreeSet::from([NodeId(1), NodeId(2)]);
+        let mut drawing = Drawing {
+            tool: Tool::Move,
+            translation_sources: sources.clone(),
+            ..Drawing::default()
+        };
+        let scene = [
+            SceneItem {
+                node: NodeId(1),
+                geom: SceneGeom::Point(Vec3::ZERO),
+            },
+            SceneItem {
+                node: NodeId(2),
+                geom: SceneGeom::Point(Vec3::new(2.0, 4.0, 0.0)),
+            },
+            SceneItem {
+                node: NodeId(3),
+                geom: SceneGeom::Point(Vec3::new(50.0, 50.0, 0.0)),
+            },
+        ];
+        drawing.accept_translation(&scene).unwrap();
+        assert_eq!(drawing.points, [Vec3::new(1.0, 2.0, 0.0)]);
+        let action = drawing
+            .place(Vec3::new(4.0, 1.0, 0.0), &Plane::world_xy())
+            .unwrap()
+            .unwrap();
+        assert_eq!(action.sources(), Some(&sources));
+        assert!(!action.preserves_selection());
+        assert_eq!(action.command(), "Move 3 -1 0");
+        assert_eq!(drawing.tool, Tool::Select);
+    }
+
+    #[test]
+    fn viewport_copy_reuses_the_original_base_and_sources_until_enter() {
+        let sources = BTreeSet::from([NodeId(4)]);
+        let mut drawing = Drawing {
+            tool: Tool::Copy,
+            translation_sources: sources.clone(),
+            ..Drawing::default()
+        };
+        let plane = Plane::world_xy();
+        assert_eq!(drawing.place(Vec3::X, &plane).unwrap(), None);
+        assert!(drawing.place(Vec3::X, &plane).is_err());
+        for (point, command) in [
+            (Vec3::new(3.0, 0.0, 0.0), "Copy 2 0 0"),
+            (Vec3::new(1.0, 5.0, 0.0), "Copy 0 5 0"),
+        ] {
+            let action = drawing.place(point, &plane).unwrap().unwrap();
+            assert_eq!(action.sources(), Some(&sources));
+            assert!(action.preserves_selection());
+            assert_eq!(action.command(), command);
+        }
+        drawing.accept_translation(&[]).unwrap();
+        assert_eq!(drawing.tool, Tool::Select);
     }
 
     #[test]

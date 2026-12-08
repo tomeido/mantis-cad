@@ -2151,7 +2151,10 @@ impl eframe::App for MantisApp {
         }
         let picked = egui::CentralPanel::default()
             .frame(egui::Frame::default())
-            .show(ctx, |ui| self.viewport.ui(ui))
+            .show(ctx, |ui| {
+                self.viewport
+                    .ui(ui, &self.editor.selection, self.doc.editable())
+            })
             .inner;
         match picked {
             Some(ViewportEvent::Select { node, additive }) => {
@@ -2169,9 +2172,15 @@ impl eframe::App for MantisApp {
                 ctx.request_repaint();
             }
             Some(ViewportEvent::Draw(action)) => {
-                match crate::commands::execute(&mut self.doc, &BTreeSet::new(), &action.command()) {
+                let selection = action.sources().cloned().unwrap_or_default();
+                let keep_selection = action.preserves_selection();
+                match crate::commands::execute(&mut self.doc, &selection, &action.command()) {
                     Ok(result) => {
-                        self.editor.selection = result.selection;
+                        self.editor.selection = if keep_selection {
+                            selection
+                        } else {
+                            result.selection
+                        };
                         self.editor.focus_selection(&self.doc);
                         self.toast(result.message, false);
                         ctx.request_repaint();

@@ -1268,7 +1268,12 @@ impl ViewportPanel {
     }
 
     /// Draw the viewport into the given ui (fills the available rect).
-    pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<ViewportEvent> {
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        selection: &BTreeSet<NodeId>,
+        editable: bool,
+    ) -> Option<ViewportEvent> {
         if ui.ctx().memory(|memory| memory.focused().is_none()) {
             ui.input_mut(|input| {
                 if input.consume_key(egui::Modifiers::NONE, egui::Key::F7) {
@@ -1290,11 +1295,11 @@ impl ViewportPanel {
                 })
                 .response
                 .on_hover_text("Viewport direction");
-            self.drawing.toolbar(ui, &self.scene);
+            self.drawing.toolbar(ui, &self.scene, selection, editable);
             if self.ortho || self.drawing.tool.draws_segments() {
                 ui.toggle_value(&mut self.ortho, "Ortho")
                     .on_hover_text(format!(
-                        "Restrict line segments to {}° increments. F8 toggles. Hold Shift to reverse temporarily.",
+                        "Constrain drawing and movement to {}° increments. F8 toggles. Hold Shift to reverse temporarily.",
                         self.drawing_settings.ortho_angle
                     ));
             }
@@ -1329,11 +1334,17 @@ impl ViewportPanel {
         }
         let project = ViewportProjection::new(&self.camera, rect);
         let drawing = self.drawing.tool != Tool::Select;
-        let mut event = if self.drawing.tool.accepts_point_sequence()
+        let enter = (self.drawing.tool.accepts_point_sequence()
+            || self.drawing.tool.translates_objects())
             && ui.ctx().memory(|memory| memory.focused().is_none())
-            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
-        {
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        let mut event = if enter && self.drawing.tool.accepts_point_sequence() {
             self.drawing.finish_sequence().map(ViewportEvent::Draw)
+        } else if enter {
+            self.drawing
+                .accept_translation(&self.scene)
+                .err()
+                .map(ViewportEvent::InvalidDraw)
         } else {
             None
         };

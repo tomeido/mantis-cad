@@ -88,6 +88,13 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 Move·Rotate·Scale·Mirror·Reverse·배열은 원본 노드를 보존하고 그 미리보기를 숨깁니다.
 Copy는 원본 미리보기도 유지합니다. 실패한 명령은 일부 노드만 남기지 않습니다.
 
+3D 뷰에서는 형상을 선택하고 도구 메뉴에서 **Move** 또는 **Copy**를 고릅니다.
+기준점을 클릭하고 목적점을 클릭하면 현재 작업 평면, 스냅, 직교 설정을 사용해 배치합니다.
+기준점을 고르기 전에 Enter를 누르면 선택 형상의 경계 상자 중심이 기준점이 됩니다.
+**Copy**는 같은 원본과 기준점으로 여러 목적점을 지정할 수 있고 Enter로 끝냅니다.
+[Rhino Move 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/move.htm),
+[Rhino Copy 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/copy.htm)
+
 `InterpCrv`는 입력점 2~100개를 지나는 NURBS 곡선을 만듭니다. 기본 차수는 3이며
 `degree 5`로 바꿀 수 있습니다. 기본 매개변수 간격은 점 사이 거리를 사용하는 `knots chord`입니다.
 `knots uniform`은 일정한 간격을, `knots sqrtchrd`는 거리의 제곱근을 사용합니다.
