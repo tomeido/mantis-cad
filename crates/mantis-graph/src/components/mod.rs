@@ -37,6 +37,7 @@
 //!            box_mesh(plane,x,y,z) · sphere(center,radius) ·
 //!            cylinder(plane,radius,height) · cone · torus
 //!            join_meshes(meshes) · split_disjoint_mesh(mesh,tolerance -> meshes) ·
+//!            rebuild_mesh_normals(mesh) · unify_mesh_normals(mesh,tolerance) ·
 //!            mesh_boolean_union/difference/intersection(a,b,tolerance) ·
 //!            mesh_split_plane(mesh,plane,tolerance -> negative,positive) ·
 //!            mesh_trim_plane(mesh,plane,keep_positive,tolerance)

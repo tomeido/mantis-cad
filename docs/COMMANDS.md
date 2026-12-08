@@ -36,6 +36,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 곡선 연결·분해 | `Join 0.001`, `Explode` | 선택 곡선의 끝점 연결 또는 폴리라인·복합 곡선의 세그먼트 분리 |
 | 메시 결합·분리 | `Join`, `JoinCopy`, `SplitDisjointMesh` | 메시를 합치고 연결되지 않은 각 조각을 다시 분리 |
 | 메시 검사 | `Check` | 열린 모서리와 잘못되거나 중복된 면을 읽기 전용으로 검사 |
+| 메시 법선 | `RebuildMeshNormals`, `UnifyMeshNormals` | 꼭짓점 법선을 다시 계산하거나 연결된 면의 방향을 정리 |
 | 곡선 재구성 | `Rebuild 12 3` | 제어점 12개와 차수 3의 NURBS 곡선으로 근사 |
 | 원·호 | `Circle 5`, `Arc 5 0 180` | 원점의 XY 평면, 반지름·각도 |
 | 세 점으로 원·호 만들기 | `Circle3Pt`, `Arc3Pt` | 임의 평면의 세 점을 지나는 원 또는 호 생성 |
@@ -182,6 +183,13 @@ Copy는 원본 미리보기도 유지합니다. 실패한 명령은 일부 노�
 비다양체 모서리, 면 방향이 일치하지 않는 모서리와 꼭짓점 법선 문제를 보고합니다. `Check 0.001`처럼
 모서리 검사 공차를 지정할 수 있습니다. **Mesh Check** 창에서 보고서를 복사합니다.
 [Rhino Check 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/check.htm)
+
+`RebuildMeshNormals`는 현재 면 방향을 기준으로 꼭짓점 법선을 다시 계산합니다.
+`UnifyMeshNormals`는 같은 모서리를 공유하는 면의 방향을 통일하면서 각 연결 조각에서
+뒤집는 면의 수를 최소화합니다. 꼭짓점 위치와 분리된 꼭짓점으로 만든 음영 경계가 유지됩니다.
+기본 모서리 공차는 `0.0000001`이며 `UnifyMeshNormals 0.001`처럼 조절할 수 있습니다.
+[Rhino RebuildMeshNormals 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/rebuildmeshnormals.htm)
+[Rhino UnifyMeshNormals 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/unifymeshnormals.htm)
 
 `SubCrv`는 시작·끝 매개변수 사이의 형상을 남깁니다. `SplitCurve`는 내부
 매개변수에서 나눈 두 구간을 각각 선택할 수 있게 만듭니다. 둘 다 원본 노드를
@@ -399,7 +407,7 @@ Y축 쪽의 점으로 사용해 현재 뷰의 작업 평면을 설정합니다. 
 
 ## Grasshopper식 노드
 
-**107종의 명령과 127종의 컴포넌트**를 제공합니다.
+**109종의 명령과 129종의 컴포넌트**를 제공합니다.
 캔버스 추가 메뉴에서 이름 또는 카테고리로 검색하고 출력 포트를 입력 포트에 연결합니다.
 
 | 새 컴포넌트 ID | 기능 |
@@ -421,6 +429,8 @@ Y축 쪽의 점으로 사용해 현재 뷰의 작업 평면을 설정합니다. 
 | `join_curves` | 공차 안에서 끝점을 연결하고 나머지 곡선을 함께 출력 |
 | `join_meshes` | 위치와 법선을 유지하면서 메시를 한 객체로 결합 |
 | `split_disjoint_mesh` | 같은 모서리를 공유하는 메시 조각을 목록으로 출력 |
+| `rebuild_mesh_normals` | 현재 면 방향을 기준으로 꼭짓점 법선 재계산 |
+| `unify_mesh_normals` | 연결된 삼각형의 면 방향을 통일하고 꼭짓점 법선 재계산 |
 | `explode_curves` | 편집 가능한 세그먼트 목록 출력 |
 | `reverse_curve` | 곡선 종류를 유지하면서 방향 반전 |
 | `array_linear` | 원본부터 일정 벡터 간격으로 형상 복제 |
