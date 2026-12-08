@@ -620,6 +620,7 @@ impl MantisApp {
         self.viewport.current_layer = None;
         self.viewport.ortho = false;
         self.viewport.drawing_settings = Default::default();
+        self.viewport.surface_display = Default::default();
         self.viewport.object_visibility = Default::default();
         self.viewport.named_views = Default::default();
         self.viewport.named_selections = Default::default();
@@ -2492,13 +2493,22 @@ mod tests {
     fn workspace_transitions_preserve_live_edits_without_durable_storage() {
         let mut app = memory_app();
         let first_id = app.catalog.active_id.clone();
+        app.viewport.surface_display = viewport::SurfaceDisplay::Wireframe;
         app.doc
             .param_drag(NodeId(1), "value", ParamValue::Number(7.0));
         let expected = app.doc.graph.clone();
 
         app.create_workspace("second").unwrap();
+        assert_eq!(
+            app.viewport.surface_display,
+            viewport::SurfaceDisplay::Shaded
+        );
         let second_id = app.catalog.active_id.clone();
         app.switch_workspace(&first_id).unwrap();
+        assert_eq!(
+            app.viewport.surface_display,
+            viewport::SurfaceDisplay::Wireframe
+        );
         assert_eq!(app.doc.graph, expected);
         assert!(!app.doc.gesture_active());
 
