@@ -3,6 +3,7 @@
 use super::{util, FnComponent};
 use crate::component::{Component, PortSpec};
 use crate::value::{Value, ValueKind};
+use mantis_kernel::edge_surface::edge_surface;
 use mantis_kernel::sweep::{sweep_one, sweep_two};
 use mantis_kernel::{ops, Mesh, Plane, Vec3};
 use std::sync::Arc;
@@ -93,6 +94,28 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
                 let segs = util::segments(inputs, 1, "segments", 3)?;
                 let m = ops::loft(&sections, segs)?;
                 Ok(vec![Value::Mesh(Arc::new(m))])
+            },
+        }),
+        Arc::new(FnComponent {
+            type_name: "edge_surface",
+            label: "Edge Surface",
+            category: "Surface",
+            inputs: || {
+                vec![
+                    PortSpec::list("edges", ValueKind::Curve),
+                    segments_default(32.0),
+                    PortSpec::item_default("tolerance", ValueKind::Number, Value::Number(0.001)),
+                ]
+            },
+            outputs: mesh_out,
+            eval: |inputs, _| {
+                let edges = util::curves(inputs, 0, "surface edges")?;
+                let edges: Vec<_> = edges.iter().collect();
+                let segments = util::count(inputs, 1, "segments", 128)?;
+                let tolerance = util::positive(inputs, 2, "tolerance")?;
+                Ok(vec![Value::Mesh(Arc::new(edge_surface(
+                    &edges, segments, tolerance,
+                )?))])
             },
         }),
         Arc::new(FnComponent {
