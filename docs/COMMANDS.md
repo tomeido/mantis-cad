@@ -235,6 +235,13 @@ CATIA식 모델 탐색·주요 치수 편집과 Alias식 제브라·곡선 품�
 방향과 확대 상태는 현재 기기의 작업공간에 저장됩니다.
 [Rhino SetView](https://docs.mcneel.com/rhino/8/help/en-us/commands/plan.htm)
 
+뷰포트의 `Select` 메뉴에서 `Point`나 `Line`을 고르면 화면에서 직접 그릴 수 있습니다.
+점은 한 번, 선은 시작점과 끝점을 차례로 클릭합니다. `Snap to grid`는 그리드의 한 단위
+간격에 맞추고, `Snap to endpoints`는 보이는 점이나 열린 곡선의 끝점에 맞춥니다.
+`Esc`로 취소할 수 있으며, 생성된 점과 선은 일반 명령과 같은 편집 및 실행 취소를 지원합니다.
+[Rhino Line](https://docs.mcneel.com/rhino/8/help/en-us/commands/line.htm) ·
+[Rhino Object snaps](https://docs.mcneel.com/rhino/mac/help/en-us/commands/osnap.htm)
+
 ## Grasshopper식 노드
 
 **74종의 명령과 114종의 컴포넌트**를 제공합니다.
