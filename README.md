@@ -21,7 +21,7 @@ MantisCAD의 문서(document)는 3D 형상이 아니라 **"컴포넌트가 적�
 │  mantis-protocol 프로젝트·ACL·동기화의 버전 고정 공용 계약            │
 │  mantis-chain   GraphOp만 담는 sha256+ed25519 블록체인          │
 │  mantis-history 서명 리비전의 정의·preview 형상 비교             │
-│  mantis-graph   Grasshopper식 데이터플로 엔진, 86개 컴포넌트      │
+│  mantis-graph   Grasshopper식 데이터플로 엔진, 88개 컴포넌트      │
 │  mantis-kernel  기하 커널: NURBS·메시·extrude/revolve/loft/pipe │
 └─────────────────────────────────────────────────────────────┘
 ```
@@ -48,7 +48,7 @@ MantisCAD의 문서(document)는 3D 형상이 아니라 **"컴포넌트가 적�
   extrude(귀자르기 캡)/revolve/loft/pipe(평행이동 프레임)/planar surface,
   닫힌 메시 Boolean·평면 Trim/Split, OBJ 내보내기.
 - **mantis-graph** — `Component` 트레이트 + 레지스트리, 결정론적 위상정렬 평가기
-  (더티 추적 캐시), Grasshopper의 longest-list 매칭, 86개 빌트인 컴포넌트
+  (더티 추적 캐시), Grasshopper의 longest-list 매칭, 88개 빌트인 컴포넌트
   (Params/Maths/Sets/Vector/Curve/Surface/Transform/Analysis).
 - **mantis-chain** — `Block { index, prev_hash, timestamp, author, author_pk, message, ops, hash, sig }`.
   `hash = sha256(정규 JSON)`, `sig = ed25519(해시 원바이트)`. 검증은 해시 링크·서명·
@@ -128,9 +128,10 @@ MantisCAD의 문서(document)는 3D 형상이 아니라 **"컴포넌트가 적�
 **Commands… / Ctrl+K (macOS: ⌘K)** 에서 `Circle 5`, `Box 10 20 30`처럼
 명령을 실행합니다. 생성된 노드가 선택된 상태에서 `ExtrudeCrv 10`, `Move 10 0 0`,
 `ArrayLinear 5 10 0 0`을 이어서 실행하면 편집 가능한 슬라이더와 연결이 자동으로
-만들어집니다. 명령 하나는 실행 취소 한 단계로 처리됩니다.
+만들어집니다. 여러 곡선을 `Join`으로 연결한 뒤 닫힌 결과를 돌출하거나,
+`Explode`로 구성 곡선을 각각 편집할 수 있습니다. 명령 하나는 실행 취소 한 단계로 처리됩니다.
 
-43종의 명령과 86종의 컴포넌트를 제공하며, 입력값·출력값 검사창으로 노드를 수정할 수
+45종의 명령과 88종의 컴포넌트를 제공하며, 입력값·출력값 검사창으로 노드를 수정할 수
 있습니다. [명령 및 기능 가이드](docs/COMMANDS.md)에 예제와 지원 범위를 정리했습니다.
 직선·원형 배열, 리스트 정렬·이동·분기·병합, seed 난수가 추가되었고,
 화면 이동 중 재평가와 실행 취소 기록의 중복 복사를 줄였습니다.
@@ -145,11 +146,8 @@ MantisCAD의 문서(document)는 3D 형상이 아니라 **"컴포넌트가 적�
 
 ### GitHub Release
 
-현재 [v0.2.0 릴리스](https://github.com/tomeido/mantis-cad/releases/tag/v0.2.0)에서
-Windows·Linux용 preview 앱, 호환팩과 `SHA256SUMS`를 받을 수 있습니다.
-macOS 설치 파일은 아직 공개되지 않았으며, 직접 빌드하는 방법은
-[설치 가이드](docs/INSTALL.md)에 안내되어 있습니다. 현재 preview 앱은 코드서명되지
-않았으므로 체크섬을 검증해야 합니다.
+플랫폼별 설치 파일, 호환팩과 `SHA256SUMS`는 [GitHub Releases](https://github.com/tomeido/mantis-cad/releases)에서
+받을 수 있습니다. 설치와 체크섬 검증 방법은 [설치 가이드](docs/INSTALL.md)에 안내되어 있습니다.
 
 ### Docker로 로컬 웹 실행
 
@@ -373,7 +371,7 @@ IS a Grasshopper-style node graph; every edit is a `GraphOp` sealed into
 sha256-linked, ed25519-signed blocks. Native parametric models replay from
 compact operations; imported CAD nodes also retain their geometry/source
 data in parameters. Workspace: `mantis-kernel` (geometry),
-`mantis-graph` (dataflow engine, 86 components), `mantis-chain` (op-log
+`mantis-graph` (dataflow engine, 88 components), `mantis-chain` (op-log
 blockchain), `mantis-history` (definition and derived-preview revision diff),
 `mantis-protocol` (versioned project/access/sync contracts),
 `mantis-app` (egui GUI, native+wasm), `mantis-server` (public-read,

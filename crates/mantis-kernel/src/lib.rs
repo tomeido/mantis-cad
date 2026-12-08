@@ -8,6 +8,7 @@ pub mod curve_quality;
 pub mod math;
 pub mod mesh;
 pub mod ops;
+pub mod polycurve;
 pub mod solid;
 
 pub use curve::{Curve, NurbsCurve};

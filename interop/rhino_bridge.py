@@ -86,6 +86,16 @@ def curve_to_rhino(value):
             result.Transform(rotation)
             if angle < 0:
                 result.Reverse()
+    elif kind == "PolyCurve":
+        result = rhino.PolyCurve()
+        parts = bounded_list(curve["segments"], 4096, "polycurve segments")
+        if len(parts) < 2:
+            raise BridgeError("Polycurve requires at least two segments")
+        for segment in parts:
+            if "PolyCurve" in segment or not result.AppendSegment(curve_to_rhino(segment)):
+                raise BridgeError("A polycurve segment could not be appended")
+        if result.IsClosed != curve["closed"]:
+            raise BridgeError("Polycurve endpoints disagree with the closed flag")
     elif kind == "Nurbs":
         points = [point(p) for p in bounded_list(curve["control_points"], MAX_VERTICES, "control points")]
         degree = curve["degree"]
@@ -110,6 +120,17 @@ def curve_to_rhino(value):
 
 
 def curve_from_rhino(curve):
+    if isinstance(curve, rhino.PolyCurve):
+        curve = curve.Duplicate()
+        if curve.IsNested:
+            curve.RemoveNesting()
+        if curve.IsNested or not 2 <= curve.SegmentCount <= 4096:
+            raise BridgeError("Polycurve requires 2 to 4096 primitive segments")
+        return {"PolyCurve": {
+            "segments": [curve_from_rhino(curve.SegmentCurve(i))
+                         for i in range(curve.SegmentCount)],
+            "closed": bool(curve.IsClosed),
+        }}
     if isinstance(curve, rhino.LineCurve):
         return {"Line": {"a": serial_point(curve.PointAtStart), "b": serial_point(curve.PointAtEnd)}}
     polyline = curve.TryGetPolyline()

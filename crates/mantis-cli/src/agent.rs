@@ -60,6 +60,7 @@ fn curve_kind(curve: &Curve) -> &'static str {
         Curve::Circle { .. } => "Circle",
         Curve::Arc { .. } => "Arc",
         Curve::Nurbs(_) => "Nurbs",
+        Curve::PolyCurve(_) => "PolyCurve",
     }
 }
 

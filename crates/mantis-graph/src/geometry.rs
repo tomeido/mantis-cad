@@ -150,6 +150,7 @@ fn valid_plane(p: &Plane) -> Result<(), String> {
 
 fn valid_curve(curve: &Curve) -> Result<(), String> {
     match curve {
+        Curve::PolyCurve(poly) => poly.segments().iter().try_for_each(valid_curve),
         Curve::Line { a, b } => {
             valid_point(*a)?;
             valid_point(*b)

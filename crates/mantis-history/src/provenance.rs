@@ -196,6 +196,14 @@ impl ContractHash {
                 self.number(*start_angle);
                 self.number(*end_angle);
             }
+            Curve::PolyCurve(poly) => {
+                self.tag(5);
+                self.tag(u8::from(poly.is_closed()));
+                self.len(poly.segments().len());
+                for segment in poly.segments() {
+                    self.curve(segment);
+                }
+            }
             Curve::Nurbs(value) => {
                 self.tag(4);
                 self.len(value.degree);

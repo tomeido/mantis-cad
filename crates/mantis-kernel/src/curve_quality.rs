@@ -111,12 +111,14 @@ struct Prepared<'a> {
     curve: &'a Curve,
     rational: Option<Rational>,
     polyline: Vec<(Vec3, f64)>,
+    pieces: Vec<Prepared<'a>>,
 }
 
 impl<'a> Prepared<'a> {
     fn is_closed(&self) -> bool {
         match self.curve {
             Curve::Line { .. } => false,
+            Curve::PolyCurve(poly) => poly.is_closed(),
             Curve::Circle { .. } => true,
             Curve::Arc {
                 start_angle,
@@ -151,10 +153,19 @@ impl<'a> Prepared<'a> {
             curve,
             rational: None,
             polyline: Vec::new(),
+            pieces: Vec::new(),
         };
         let plane_valid =
             |p: &crate::Plane| p.origin.is_finite() && p.x_axis.is_finite() && p.y_axis.is_finite();
         let valid = match curve {
+            Curve::PolyCurve(poly) => {
+                prepared.pieces = poly
+                    .segments()
+                    .iter()
+                    .map(Self::new)
+                    .collect::<Result<_, _>>()?;
+                true
+            }
             Curve::Line { a, b } => a.is_finite() && b.is_finite(),
             Curve::Circle { plane, radius } => plane_valid(plane) && radius.is_finite(),
             Curve::Arc {
@@ -277,6 +288,24 @@ impl<'a> Prepared<'a> {
     /// invariant under its affine conversion to normalized t.
     fn derivatives(&self, t: f64) -> (Vec3, Vec3, Vec3, bool) {
         match self.curve {
+            Curve::PolyCurve(poly) => {
+                let (index, local) = poly.segment_parameter(t);
+                let (point, velocity, acceleration, mut smooth) =
+                    self.pieces[index].derivatives(local);
+                if index > 0 && local <= f64::EPSILON * poly.segments().len() as f64 {
+                    let (_, left, left_acceleration, left_smooth) =
+                        self.pieces[index - 1].derivatives(1.0);
+                    smooth = left_smooth
+                        && smooth
+                        && geometric_derivatives(left, left_acceleration)
+                            .zip(geometric_derivatives(velocity, acceleration))
+                            .is_some_and(|((ta, ca), (tb, cb))| {
+                                norm(ta - tb) <= 1e-9
+                                    && norm(ca - cb) <= 1e-9 * norm(ca).max(norm(cb)).max(1.0)
+                            });
+                }
+                (point, velocity, acceleration, smooth)
+            }
             Curve::Line { a, b } => (a.lerp(*b, t), *b - *a, Vec3::ZERO, true),
             Curve::Polyline { .. } => {
                 let points = &self.polyline;

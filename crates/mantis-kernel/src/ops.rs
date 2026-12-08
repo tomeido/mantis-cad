@@ -14,6 +14,9 @@ use crate::mesh::Mesh;
 /// Returns (points, closed); closed profiles carry NO duplicated seam point.
 fn profile_points(curve: &Curve, segments: usize) -> (Vec<Vec3>, bool) {
     let closed = curve.is_closed();
+    if let Curve::PolyCurve(poly) = curve {
+        return (poly.tessellate(segments), closed);
+    }
     if let Curve::Line { a, b } = curve {
         return if a.distance(*b) > EPS {
             (vec![*a, *b], false)
@@ -309,7 +312,11 @@ pub fn pipe(rail: &Curve, radius: f64, rail_segments: usize, ring_segments: usiz
         return Mesh::new();
     }
     let closed = rail.is_closed();
-    let pts = rail.tessellate(rail_segments.max(if closed { 3 } else { 1 }));
+    let segments = rail_segments.max(if closed { 3 } else { 1 });
+    let pts = match rail {
+        Curve::PolyCurve(poly) => poly.tessellate(segments),
+        _ => rail.tessellate(segments),
+    };
     let m = pts.len();
     if m < 2 {
         return Mesh::new();

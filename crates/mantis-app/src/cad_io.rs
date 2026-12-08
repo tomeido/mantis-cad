@@ -777,6 +777,23 @@ fn inherited_document(
     Ok(document)
 }
 
+fn curve_export_bytes(curve: &mantis_kernel::Curve) -> usize {
+    match curve {
+        mantis_kernel::Curve::Polyline { points, .. } => points.len().saturating_mul(128),
+        mantis_kernel::Curve::Nurbs(n) => n
+            .control_points
+            .len()
+            .saturating_mul(192)
+            .saturating_add(n.knots.len().saturating_mul(32)),
+        mantis_kernel::Curve::PolyCurve(poly) => poly
+            .segments()
+            .iter()
+            .map(curve_export_bytes)
+            .fold(1024usize, usize::saturating_add),
+        _ => 1024,
+    }
+}
+
 fn spend_geometry(budget: &mut usize, bytes: usize) -> Result<(), String> {
     *budget = budget
         .checked_sub(bytes)
@@ -808,15 +825,7 @@ fn collect_value(
                 .saturating_add(mesh.normals.len())
                 .saturating_mul(128)
                 .saturating_add(mesh.indices.len().saturating_mul(48)),
-            Value::Curve(curve) => match &**curve {
-                mantis_kernel::Curve::Polyline { points, .. } => points.len().saturating_mul(128),
-                mantis_kernel::Curve::Nurbs(n) => n
-                    .control_points
-                    .len()
-                    .saturating_mul(192)
-                    .saturating_add(n.knots.len().saturating_mul(32)),
-                _ => 1024,
-            },
+            Value::Curve(curve) => curve_export_bytes(curve),
             Value::Vector(_) => 128,
             _ => 0,
         };

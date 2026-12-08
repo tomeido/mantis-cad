@@ -95,6 +95,31 @@ class CompatibilityTests(unittest.TestCase):
             for actual, angle in ((curve.PointAtStart, start), (curve.PointAtEnd, end)):
                 self.assertLess(actual.DistanceTo(rhino.Point3d(1 + 5 * math.cos(angle), 2 + 5 * math.sin(angle), 3)), 1e-9)
 
+    def test_3dm_joined_mixed_curve_remains_a_closed_polycurve(self):
+        plane = {"origin": p(), "x_axis": p(1), "y_axis": p(0, 1)}
+        parts = [
+            {"Line": {"a": p(), "b": p(1)}},
+            {"Arc": {"plane": plane, "radius": 1, "start_angle": 0, "end_angle": math.pi / 2}},
+            {"Line": {"a": p(0, 1), "b": p()}},
+        ]
+        path = self.root / "polycurve.3dm"
+        geometry = {"kind": "curve", "curve": {"PolyCurve": {"segments": parts, "closed": True}}}
+        bridge.export_3dm({"path": str(path), "objects": [{"name": "joined profile", "geometry": geometry}]})
+        curve = rhino.File3dm.Read(str(path)).Objects[0].Geometry
+        self.assertIsInstance(curve, rhino.PolyCurve)
+        self.assertTrue(curve.IsClosed)
+        self.assertEqual(curve.SegmentCount, 3)
+        arc = curve.SegmentCurve(1)
+        middle = (arc.Domain.T0 + arc.Domain.T1) / 2
+        self.assertLess(arc.PointAt(middle).DistanceTo(
+            rhino.Point3d(math.sqrt(0.5), math.sqrt(0.5), 0)
+        ), 1e-10)
+        imported = bridge.import_3dm({"path": str(path)})
+        polycurve = imported["objects"][0]["geometry"]["curve"]["PolyCurve"]
+        self.assertTrue(polycurve["closed"])
+        self.assertEqual([next(iter(piece)) for piece in polycurve["segments"]],
+                         ["Line", "Nurbs", "Line"])
+
     def test_exact_booleans_trim_and_curved_primitives(self):
         a, b = self.box(), self.box(p(1))
         for operation, volume in (("union", 36), ("difference", 12), ("intersection", 12)):

@@ -59,6 +59,18 @@ const COMMANDS: &[CommandSpec] = &[
         help: "two or more control points (x y z); NURBS control polygon",
     },
     CommandSpec {
+        name: "Join",
+        component: "join_curves",
+        example: "Join 0.001",
+        help: "selected curves; join matching endpoints within the tolerance in model units",
+    },
+    CommandSpec {
+        name: "Explode",
+        component: "explode_curves",
+        example: "Explode",
+        help: "selected polylines or joined curves; make their parts separately selectable",
+    },
+    CommandSpec {
         name: "Circle",
         component: "circle",
         example: "Circle 5",
@@ -601,7 +613,7 @@ pub fn execute(
         }
         "Rectangle" | "Cylinder" | "Cone" | "Torus" => arity(&[2])?,
         "ExtrudeCrv" => arity(&[1, 3])?,
-        "Revolve" | "BlendCurve" => arity(&[0, 1])?,
+        "Revolve" | "BlendCurve" | "Join" => arity(&[0, 1])?,
         "CurvatureComb" => arity(&[0, 1, 2])?,
         "CurveContinuity" => arity(&[0, 3])?,
         "ArrayLinear" | "Random" => arity(&[4])?,
@@ -739,11 +751,12 @@ pub fn execute(
             return Err("Keep-positive must be 0 or 1.".into());
         }
     }
+    let curve_edit = matches!(spec.name, "Join" | "Explode");
     let sources: Vec<Option<NodeId>> = if creation {
         vec![None]
     } else if binary {
         vec![Some(selected[0])]
-    } else if spec.name == "Loft" {
+    } else if spec.name == "Loft" || curve_edit {
         vec![Some(recipe.merge(&selected))]
     } else {
         selected.iter().copied().map(Some).collect()
@@ -825,6 +838,11 @@ pub fn execute(
                 }
                 recipe.vector(id, 1, &v, "direction");
             }
+            "Join" => {
+                if let Some(tolerance) = nums.first() {
+                    recipe.number(id, 1, *tolerance, "join tolerance");
+                }
+            }
             "Revolve" => {
                 if let Some(n) = nums.first() {
                     recipe.number(id, 3, n.to_radians(), "angle radians");
@@ -890,6 +908,8 @@ pub fn execute(
         "Scale",
         "Mirror",
         "Reverse",
+        "Join",
+        "Explode",
         "ArrayLinear",
         "ArrayPolar",
         "MeshBooleanUnion",
@@ -904,7 +924,6 @@ pub fn execute(
             recipe.param(*source, "__preview", ParamValue::Bool(false));
         }
     }
-    recipe.layout(doc);
     let mut trial = doc.graph.clone();
     trial
         .apply_all(&recipe.ops)
@@ -915,13 +934,70 @@ pub fn execute(
             return Err(format!("{}: {error}", spec.name));
         }
     }
+    let curve_edit_count = if curve_edit {
+        let result = *results.first().unwrap();
+        let input_count = trial
+            .edges
+            .iter()
+            .find(|wire| wire.to == (result, 0))
+            .and_then(|wire| {
+                evaluated
+                    .outputs
+                    .get(&wire.from.0)?
+                    .get(wire.from.1 as usize)
+            })
+            .map_or(0, |value| match value {
+                Value::List(items) => items.len(),
+                _ => 1,
+            });
+        let Some(Value::List(output)) = evaluated
+            .outputs
+            .get(&result)
+            .and_then(|ports| ports.first())
+        else {
+            return Err("The curve operation did not return a list.".into());
+        };
+        let count = output.len();
+        if spec.name == "Join" && count >= input_count {
+            return Err(
+                "No curve endpoints could be joined at this tolerance. Check for gaps or branches."
+                    .into(),
+            );
+        }
+        if spec.name == "Explode" && count <= input_count {
+            return Err("Select a polyline or a joined curve with multiple segments.".into());
+        }
+        if count > 256 {
+            return Err("The command can select at most 256 result curves. Use the graph component for larger lists.".into());
+        }
+        if count > 1 {
+            recipe.param(result, "__preview", ParamValue::Bool(false));
+            results.clear();
+            for index in 0..count {
+                let item = recipe.add("list_item");
+                recipe.wire(result, item, 0);
+                if index > 0 {
+                    recipe.number(item, 1, index as f64, "segment index");
+                }
+                results.insert(item);
+            }
+        }
+        Some(count)
+    } else {
+        None
+    };
     let descriptions: Vec<_> = results
         .iter()
         .take(3)
         .filter_map(|id| evaluated.outputs.get(id))
         .flat_map(|values| values.iter().map(Value::describe))
         .collect();
-    let message = format!("{}: {}", spec.name, descriptions.join(" · "));
+    let message = if let Some(count) = curve_edit_count {
+        format!("{}: {count} result curve(s)", spec.name)
+    } else {
+        format!("{}: {}", spec.name, descriptions.join(" · "))
+    };
+    recipe.layout(doc);
     doc.end_gesture();
     doc.apply_ops(recipe.ops)?;
     Ok(CommandResult {
@@ -1043,6 +1119,39 @@ mod tests {
         assert_eq!(d.pending, pending);
     }
     #[test]
+    fn explode_and_join_round_trip_an_extrudable_profile_with_undo() {
+        let mut d = doc();
+        let rectangle = run(&mut d, &BTreeSet::new(), "Rectangle 4 3");
+        let original = d.graph.clone();
+        assert!(execute(&mut d, &rectangle, "Join").is_err());
+        assert_eq!(d.graph, original);
+
+        let segments = run(&mut d, &rectangle, "Explode");
+        assert_eq!(segments.len(), 4);
+        d.evaluate();
+        assert!(segments
+            .iter()
+            .all(|id| d.last_eval.outputs[id][0].as_curve().is_some()));
+        assert!(!d.graph.nodes[rectangle.first().unwrap()].preview());
+
+        let before_join = d.graph.clone();
+        let joined = run(&mut d, &segments, "Join");
+        assert_eq!(joined.len(), 1);
+        let before_extrude = d.graph.clone();
+        let extruded = run(&mut d, &joined, "ExtrudeCrv 2");
+        let Value::List(outputs) = first(&mut d, &extruded) else {
+            panic!("extrusion should map over the joined curve list");
+        };
+        assert!((outputs[0].as_mesh().unwrap().volume() - 24.0).abs() < 1e-9);
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, before_extrude);
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, before_join);
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, original);
+    }
+
+    #[test]
     fn loft_merges_selected_curves_and_keeps_atomic_history() {
         let mut d = doc();
         let circle = run(&mut d, &BTreeSet::new(), "Circle 2");
@@ -1076,6 +1185,12 @@ mod tests {
                     let circle = run(&mut d, &BTreeSet::new(), "Circle 2");
                     run(&mut d, &circle, "Move 5 0 0")
                 }
+                "Join" => {
+                    let a = run(&mut d, &BTreeSet::new(), "Line 0 0 0 2 0 0");
+                    let b = run(&mut d, &BTreeSet::new(), "Line 2 0 0 2 3 0");
+                    a.union(&b).copied().collect()
+                }
+                "Explode" => run(&mut d, &BTreeSet::new(), "Rectangle 2 3"),
                 "Loft" => {
                     let a = run(&mut d, &BTreeSet::new(), "Circle 2");
                     let b = run(&mut d, &a, "Copy 0 0 5");

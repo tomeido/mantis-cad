@@ -3,77 +3,12 @@
 use super::{util, FnComponent};
 use crate::component::{Component, PortSpec};
 use crate::value::{Value, ValueKind};
+use mantis_kernel::polycurve::{join_curves, DEFAULT_JOIN_TOLERANCE, MAX_JOIN_CURVES};
 use mantis_kernel::{Curve, NurbsCurve, Plane};
 use std::sync::Arc;
 
 fn world_xy_default() -> PortSpec {
     PortSpec::item_default("plane", ValueKind::Plane, Value::Plane(Plane::world_xy()))
-}
-
-/// Reverse the parameter direction exactly, retaining the closed-curve seam.
-fn reversed_curve(curve: &Curve) -> Result<Curve, String> {
-    Ok(match curve {
-        Curve::Line { a, b } => Curve::Line { a: *b, b: *a },
-        Curve::Polyline { points, closed } => {
-            let mut points = points.clone();
-            // With an implicit closing segment, keep the first point as the
-            // seam. Explicitly duplicated endpoints already reverse exactly.
-            if *closed
-                && points.len() > 1
-                && points[0].distance(points[points.len() - 1]) > mantis_kernel::math::EPS
-            {
-                points[1..].reverse();
-            } else {
-                points.reverse();
-            }
-            Curve::Polyline {
-                points,
-                closed: *closed,
-            }
-        }
-        Curve::Circle { plane, radius } => {
-            let mut plane = *plane;
-            plane.y_axis = -plane.y_axis;
-            Curve::Circle {
-                plane,
-                radius: *radius,
-            }
-        }
-        Curve::Arc {
-            plane,
-            radius,
-            start_angle,
-            end_angle,
-        } => Curve::Arc {
-            plane: *plane,
-            radius: *radius,
-            start_angle: *end_angle,
-            end_angle: *start_angle,
-        },
-        Curve::Nurbs(nurbs) => {
-            let mut n = nurbs.clone();
-            let count = n.control_points.len();
-            if count < 2
-                || n.degree == 0
-                || n.degree >= count
-                || n.knots.len() != count + n.degree + 1
-                || n.weights.len() != count
-                || !n.knots.windows(2).all(|w| w[0] <= w[1])
-                || n.knots[count] <= n.knots[n.degree]
-                || n.weights.iter().any(|w| *w <= 0.0)
-            {
-                return Err(
-                    "reverse_curve: malformed NURBS control points, weights or knots".into(),
-                );
-            }
-            let first = n.knots[0];
-            let last = n.knots[n.knots.len() - 1];
-            n.control_points.reverse();
-            n.weights.reverse();
-            n.knots = n.knots.iter().rev().map(|k| first + (last - k)).collect();
-            Curve::Nurbs(n)
-        }
-    })
 }
 
 pub(crate) fn all() -> Vec<Arc<dyn Component>> {
@@ -304,6 +239,78 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         Arc::new(FnComponent {
+            type_name: "join_curves",
+            label: "Join Curves",
+            category: "Curve",
+            inputs: || {
+                vec![
+                    PortSpec::list("curves", ValueKind::Curve),
+                    PortSpec::item_default(
+                        "tolerance",
+                        ValueKind::Number,
+                        Value::Number(DEFAULT_JOIN_TOLERANCE),
+                    ),
+                ]
+            },
+            outputs: || vec![PortSpec::list("curves", ValueKind::Curve)],
+            eval: |inputs, _| {
+                let items = util::list(inputs, 0, "curves")?;
+                if items.len() > MAX_JOIN_CURVES {
+                    return Err(format!("Join accepts at most {MAX_JOIN_CURVES} curves."));
+                }
+                let mut bytes = 0usize;
+                for item in items {
+                    util::finite_geometry(item)?;
+                    if let Value::Curve(curve) = item {
+                        bytes = bytes.saturating_add(curve.approx_byte_size());
+                    }
+                }
+                if bytes > 16 * 1024 * 1024 {
+                    return Err("Join accepts at most 16 MiB of curve data.".into());
+                }
+                let curves = util::curves(inputs, 0, "curves")?;
+                let tolerance = util::finite(inputs, 1, "tolerance")?;
+                Ok(vec![Value::List(
+                    join_curves(&curves, tolerance)?
+                        .into_iter()
+                        .map(|curve| Value::Curve(Arc::new(curve)))
+                        .collect(),
+                )])
+            },
+        }),
+        Arc::new(FnComponent {
+            type_name: "explode_curves",
+            label: "Explode Curves",
+            category: "Curve",
+            inputs: || vec![PortSpec::list("curves", ValueKind::Curve)],
+            outputs: || vec![PortSpec::list("segments", ValueKind::Curve)],
+            eval: |inputs, _| {
+                let mut segments = Vec::new();
+                let items = util::list(inputs, 0, "curves")?;
+                let mut bytes = 0usize;
+                for item in items {
+                    let Value::Curve(curve) = item else {
+                        return Err(format!("Explode expects a curve, got {}.", item.describe()));
+                    };
+                    util::finite_geometry(item)?;
+                    bytes = bytes.saturating_add(curve.approx_byte_size());
+                    if bytes > 16 * 1024 * 1024 {
+                        return Err("Explode accepts at most 16 MiB of curve data.".into());
+                    }
+                    segments.extend(
+                        curve
+                            .exploded()
+                            .into_iter()
+                            .map(|c| Value::Curve(Arc::new(c))),
+                    );
+                    if segments.len() > 100_000 {
+                        return Err("Explode produces at most 100,000 segments.".into());
+                    }
+                }
+                Ok(vec![Value::List(segments)])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "reverse_curve",
             label: "Reverse Curve",
             category: "Curve",
@@ -312,7 +319,7 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             eval: |inputs, _| {
                 let curve = util::curve(inputs, 0, "curve")?;
                 util::finite_geometry(&Value::Curve(curve.clone()))?;
-                let reversed = Value::Curve(Arc::new(reversed_curve(&curve)?));
+                let reversed = Value::Curve(Arc::new(curve.reversed()?));
                 util::finite_geometry(&reversed)?;
                 Ok(vec![reversed])
             },
