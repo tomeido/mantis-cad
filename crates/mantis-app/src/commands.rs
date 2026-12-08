@@ -101,6 +101,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "remove the target part containing this 0–1 parameter; the other selected curves are cutters",
     },
     CommandSpec {
+        name: "Extend",
+        component: "extend_curve",
+        example: "Extend 2 end",
+        help: "Lengthen selected open curves. Supply a distance and optionally choose end, start, or both.",
+    },
+    CommandSpec {
         name: "Offset",
         component: "offset_curve",
         example: "Offset -1 round",
@@ -734,15 +740,24 @@ fn execute_with_target(
             Err(format!("Usage: {} — {}", spec.example, spec.help))
         }
     };
-    let offset_style = if spec.name == "Offset" {
-        arity(&[1, 2, 3])?;
-        let text = args.get(1).copied().unwrap_or("sharp");
-        ["sharp", "round", "chamfer", "smooth", "open"]
-            .iter()
-            .position(|style| style.eq_ignore_ascii_case(text))
-            .ok_or("Offset corner must be sharp, round, chamfer, smooth, or open.")?
-    } else {
-        0
+    let curve_option = match spec.name {
+        "Offset" => {
+            arity(&[1, 2, 3])?;
+            let text = args.get(1).copied().unwrap_or("sharp");
+            ["sharp", "round", "chamfer", "smooth", "open"]
+                .iter()
+                .position(|style| style.eq_ignore_ascii_case(text))
+                .ok_or("Offset corner must be sharp, round, chamfer, smooth, or open.")?
+        }
+        "Extend" => {
+            arity(&[1, 2])?;
+            let text = args.get(1).copied().unwrap_or("end");
+            ["end", "start", "both"]
+                .iter()
+                .position(|side| side.eq_ignore_ascii_case(text))
+                .ok_or("Extend side must be end, start, or both.")?
+        }
+        _ => 0,
     };
     let nums = if spec.name == "Mirror" {
         arity(&[0, 1])?;
@@ -756,7 +771,7 @@ fn execute_with_target(
     } else {
         args.iter()
             .enumerate()
-            .filter(|(index, _)| spec.name != "Offset" || *index != 1)
+            .filter(|(index, _)| !matches!(spec.name, "Offset" | "Extend") || *index != 1)
             .map(|(_, v)| {
                 v.parse::<f64>()
                     .ok()
@@ -768,7 +783,7 @@ fn execute_with_target(
     match spec.name {
         "Point" | "Box" | "Arc" | "Move" | "Copy" | "Series" | "Range" => arity(&[3])?,
         "Line" => arity(&[6])?,
-        "Offset" => {}
+        "Offset" | "Extend" => {}
         "SubCrv" => arity(&[2])?,
         "MeshTrimPlane" => arity(&[6, 7])?,
         "MeshSplitPlane" => arity(&[6])?,
@@ -978,6 +993,13 @@ fn execute_with_target(
             recipe.wire(selected[1], id, 1);
         }
         match spec.name {
+            "Extend" => {
+                recipe.number(id, 1, nums[0], "extension length");
+                if curve_option != 0 {
+                    recipe.number(id, 2, curve_option as f64, "extension side");
+                }
+                recipe.param(source.unwrap(), "__preview", ParamValue::Bool(false));
+            }
             "FilletCorners" => {
                 recipe.number(id, 1, nums[0], "corner radius");
                 recipe.param(source.unwrap(), "__preview", ParamValue::Bool(false));
@@ -1032,8 +1054,8 @@ fn execute_with_target(
             }
             "Offset" => {
                 recipe.number(id, 1, nums[0], "signed offset distance");
-                if offset_style != 0 {
-                    recipe.number(id, 2, offset_style as f64, "corner style");
+                if curve_option != 0 {
+                    recipe.number(id, 2, curve_option as f64, "corner style");
                 }
                 if let Some(tolerance) = nums.get(1) {
                     recipe.number(id, 3, *tolerance, "offset tolerance");
@@ -1668,6 +1690,7 @@ mod tests {
                     a.union(&b).copied().collect()
                 }
                 "FilletCorners" => run(&mut d, &BTreeSet::new(), "Rectangle 4 3"),
+                "Extend" => run(&mut d, &BTreeSet::new(), "Line 0 0 0 4 0 0"),
                 "Explode" => run(&mut d, &BTreeSet::new(), "Rectangle 2 3"),
                 "Loft" => {
                     let a = run(&mut d, &BTreeSet::new(), "Circle 2");

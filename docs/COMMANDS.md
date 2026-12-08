@@ -30,6 +30,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 곡선 오프셋 | `Offset -1 round` | 평면 곡선의 외곽을 벌리거나 안쪽으로 줄이기, 코너 연결 방식 선택 |
 | 직선 코너 라운드·모따기 | `Fillet 1`, `Chamfer 1 2` | 두 직선을 접선 원호 또는 짧은 직선으로 연결 |
 | 폴리라인 전체 코너 라운드 | `FilletCorners 0.5` | 폴리라인 또는 직선 복합 곡선의 코너에 같은 반지름 적용 |
+| 곡선 연장 | `Extend 2 both` | 열린 곡선의 시작점·끝점 또는 양쪽을 모델 단위 길이만큼 연장 |
 | 곡선 구간 추출·분할 | `SubCrv 0.2 0.8`, `SplitCurve 0.5` | 선택 곡선의 0~1 매개변수로 구간을 남기거나 두 토막으로 분할 |
 | 곡선 연결·분해 | `Join 0.001`, `Explode` | 선택 곡선의 끝점 연결 또는 폴리라인·복합 곡선의 세그먼트 분리 |
 | 원·호 | `Circle 5`, `Arc 5 0 180` | 원점의 XY 평면, 반지름·각도 |
@@ -115,6 +116,11 @@ Copy는 원본 미리보기도 유지합니다. 실패한 명령은 일부 노�
 양 끝은 제자리에 남습니다. 3차원 폴리라인은 코너마다 두 인접 직선이 이루는 평면에서
 원호를 만듭니다. 인접 코너의 원호가 겹치면 더 작은 반지름을 사용해야 합니다.
 
+`Extend 2 end`는 열린 곡선의 끝을 2만큼 연장합니다. `start`로 시작점,
+`both`로 두 끝을 각각 지정한 거리만큼 연장할 수 있습니다. 직선과 폴리라인은
+끝 세그먼트의 방향을 유지하고, 원호는 반지름을 유지합니다. 복합 곡선은 끝
+세그먼트를 연장하며 NURBS 끝에는 접선 방향의 직선을 붙입니다.
+
 Loft의 단면 순서는 노드 위치의 위→아래, 같은 높이에서는 왼쪽→오른쪽입니다.
 예를 들어 `Circle 2` → `Copy 0 0 5`로 두 단면을 만들고 두 출력 노드를 함께 선택한 뒤
 `Loft`를 실행합니다. 필요하면 단면 노드 위치 또는 곡선 방향을 조정합니다.
@@ -154,7 +160,7 @@ CATIA식 모델 탐색·주요 치수 편집과 Alias식 제브라·곡선 품�
 
 ## Grasshopper식 노드
 
-**56종의 명령과 99종의 컴포넌트**를 제공합니다.
+**57종의 명령과 100종의 컴포넌트**를 제공합니다.
 0.2.0에는 메시 Boolean 3종, 평면 Trim/Split, CAD Geometry, Stored List를 추가했습니다.
 캔버스 추가 메뉴에서 이름 또는 카테고리로 검색하고 출력 포트를 입력 포트에 연결합니다.
 
@@ -226,6 +232,7 @@ Sweep1은 단면의 방향을 레일을 따라 운반해 메시를 만듭니다.
 [Sweep2](https://docs.mcneel.com/rhino/8/help/en-us/commands/sweep2.htm),
 [Fillet](https://docs.mcneel.com/rhino/8/help/en-us/commands/fillet.htm),
 [Chamfer](https://docs.mcneel.com/rhino/8/help/en-us/commands/chamfer.htm),
+[Extend](https://docs.mcneel.com/rhino/8/help/en-us/commands/extend.htm),
 [Array](https://docs.mcneel.com/rhino/8/help/en-us/commands/array.htm),
 [Join](https://docs.mcneel.com/rhino/8/help/en-us/commands/joincopy.htm),
 [Explode](https://docs.mcneel.com/rhino/8/help/en-us/commands/explode.htm),

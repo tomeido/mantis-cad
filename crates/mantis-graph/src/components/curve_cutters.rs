@@ -3,6 +3,7 @@ use crate::component::{Component, PortSpec};
 use crate::value::{Value, ValueKind};
 use mantis_kernel::curve::{curve_intersections, cut_curve, CurveIntersection};
 use mantis_kernel::curve_corner::{fillet_corners, line_corner, LineCorner};
+use mantis_kernel::curve_extend::{extend_curve, ExtendEnd};
 use mantis_kernel::curve_offset::{offset_curve, OffsetCorner};
 use mantis_kernel::{Curve, Vec3};
 use std::sync::Arc;
@@ -77,6 +78,32 @@ fn cut(inputs: &[Value], discard: Option<f64>) -> Result<Vec<Value>, String> {
 
 pub(crate) fn all() -> Vec<Arc<dyn Component>> {
     vec![
+        Arc::new(FnComponent {
+            type_name: "extend_curve",
+            label: "Extend Curve",
+            category: "Curve",
+            inputs: || {
+                vec![
+                    PortSpec::item("curve", ValueKind::Curve),
+                    PortSpec::item_default("length", ValueKind::Number, Value::Number(1.0)),
+                    PortSpec::item_default("side", ValueKind::Number, Value::Number(0.0)),
+                ]
+            },
+            outputs: || vec![PortSpec::item("curve", ValueKind::Curve)],
+            eval: |inputs, _| {
+                let source = util::curve(inputs, 0, "curve")?;
+                let length = util::positive(inputs, 1, "length")?;
+                let side = match util::finite(inputs, 2, "side")? {
+                    0.0 => ExtendEnd::End,
+                    1.0 => ExtendEnd::Start,
+                    2.0 => ExtendEnd::Both,
+                    _ => return Err("Extend side uses 0 end, 1 start, or 2 both.".into()),
+                };
+                let curve = Value::Curve(Arc::new(extend_curve(&source, length, side)?));
+                util::finite_geometry(&curve)?;
+                Ok(vec![curve])
+            },
+        }),
         Arc::new(FnComponent {
             type_name: "fillet_corners",
             label: "Fillet Corners",
