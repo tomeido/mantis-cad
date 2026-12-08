@@ -111,6 +111,7 @@ const FROZEN_TYPE_NAMES: &[&str] = &[
     "revolve",
     "loft",
     "sweep_one",
+    "sweep_two",
     "pipe",
     "planar_srf",
     "box_mesh",
@@ -151,7 +152,7 @@ fn registry_contains_all_frozen_type_names() {
         // Port specs must be constructible without panicking.
         let _ = (c.inputs(), c.outputs());
     }
-    assert_eq!(FROZEN_TYPE_NAMES.len(), 95);
+    assert_eq!(FROZEN_TYPE_NAMES.len(), 96);
     assert_eq!(reg.iter().count(), FROZEN_TYPE_NAMES.len());
 }
 
