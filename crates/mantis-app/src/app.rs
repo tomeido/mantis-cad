@@ -170,6 +170,7 @@ impl MantisApp {
                 show_chain: true,
                 selected_nodes: Vec::new(),
                 camera: CameraMetadataV1::default(),
+                construction_planes: Default::default(),
             },
         };
         let catalog = WorkspaceCatalogV1 {
@@ -324,6 +325,7 @@ impl MantisApp {
         self.show_chain = snapshot.view.show_chain;
         self.editor.selection = snapshot.view.selected_nodes.into_iter().collect();
         restore_camera(&mut self.viewport, &snapshot.view.camera);
+        self.viewport.construction_planes = snapshot.view.construction_planes;
         self.last_selection.clear();
         self.sync = sync;
         self.sync.public_key = self.doc.identity.public_hex();
@@ -397,6 +399,7 @@ impl MantisApp {
                 show_chain: self.show_chain,
                 selected_nodes: self.editor.selection.iter().copied().collect(),
                 camera: self.viewport.camera.into(),
+                construction_planes: self.viewport.construction_planes.clone(),
             },
         }
     }
@@ -444,6 +447,7 @@ impl MantisApp {
                 show_chain: self.show_chain,
                 selected_nodes: self.editor.selection.iter().copied().collect(),
                 camera: self.viewport.camera.into(),
+                construction_planes: self.viewport.construction_planes.clone(),
             },
         }
     }
@@ -517,6 +521,7 @@ impl MantisApp {
         self.show_chain = snapshot.view.show_chain;
         self.editor.selection = snapshot.view.selected_nodes.into_iter().collect();
         restore_camera(&mut self.viewport, &snapshot.view.camera);
+        self.viewport.construction_planes = snapshot.view.construction_planes;
         self.last_selection.clear();
         if let Some(remote) = snapshot.remote {
             self.remote_attached = true;
@@ -568,6 +573,7 @@ impl MantisApp {
         self.editor.selection.clear();
         self.last_selection.clear();
         self.viewport.camera = Default::default();
+        self.viewport.construction_planes.clear();
         self.viewport.cancel_drawing();
         self.show_chain = true;
         self.remote_attached = false;
@@ -2166,7 +2172,12 @@ impl eframe::App for MantisApp {
         }
 
         self.dialogs(ctx, &mut errors);
-        if let Some(result) = self.commands.ui(ctx, &mut self.doc, &self.editor.selection) {
+        if let Some(result) = self.commands.ui(
+            ctx,
+            &mut self.doc,
+            &self.editor.selection,
+            &mut self.viewport,
+        ) {
             self.editor.selection = result.selection;
             self.editor.focus_selection(&self.doc);
             self.toast(result.message, false);

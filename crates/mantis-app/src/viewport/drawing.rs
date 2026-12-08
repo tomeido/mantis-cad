@@ -1,4 +1,4 @@
-use super::{Camera, CameraView, SceneGeom, SceneItem, ViewportProjection};
+use super::{SceneGeom, SceneItem, ViewportProjection};
 use mantis_kernel::{Plane, Vec3};
 
 const SNAP_DISTANCE: f32 = 9.0;
@@ -152,7 +152,7 @@ impl Drawing {
         Draw::Polyline(points, closed)
     }
 
-    pub fn place(&mut self, point: Vec3, normal: Vec3) -> Result<Option<Draw>, &'static str> {
+    pub fn place(&mut self, point: Vec3, plane: &Plane) -> Result<Option<Draw>, &'static str> {
         let first = self.points.first().copied();
         let action = match (self.tool, first) {
             (Tool::Select, _) => return Ok(None),
@@ -185,11 +185,12 @@ impl Drawing {
                 return Ok(None);
             }
             (Tool::Rectangle, Some(start)) => {
-                let corners = rectangle(start, point, normal)
+                let corners = rectangle(start, point, plane)
                     .ok_or("Choose an opposite corner with nonzero width and height.")?;
                 Draw::Polyline(corners.to_vec(), true)
             }
             (Tool::Circle, Some(center)) => {
+                let normal = plane.normal();
                 let radius = circle_radius(center, point, normal);
                 if radius < 1e-9 {
                     return Err("Choose a radius greater than zero.");
@@ -207,7 +208,7 @@ impl Drawing {
 
     pub fn candidate(
         &self,
-        camera: &Camera,
+        plane: &Plane,
         project: &ViewportProjection,
         items: &[SceneItem],
         pointer: egui::Pos2,
@@ -229,12 +230,12 @@ impl Drawing {
         if let Some(point) = endpoint {
             return Some((point, true));
         }
-        let point = point_on_grid(camera, project, pointer)?;
+        let point = point_on_grid(plane, project, pointer)?;
         if self.snap == Snap::Grid {
-            Some((
-                Vec3::new(point.x.round(), point.y.round(), point.z.round()),
-                true,
-            ))
+            let local = point - plane.origin;
+            let u = local.dot(plane.x_axis).round();
+            let v = local.dot(plane.y_axis).round();
+            Some((plane.point_at(u, v), true))
         } else {
             Some((point, false))
         }
@@ -245,7 +246,7 @@ impl Drawing {
         painter: &egui::Painter,
         project: &ViewportProjection,
         candidate: (Vec3, bool),
-        normal: Vec3,
+        plane: &Plane,
     ) {
         let (point, snapped) = candidate;
         let Some(screen) = project.point(point) else {
@@ -259,12 +260,15 @@ impl Drawing {
         let stroke = egui::Stroke::new(1.4, color);
         let start = self.points.first().copied();
         let points: Vec<Vec3> = match (self.tool, start) {
-            (Tool::Rectangle, Some(first)) => rectangle(first, point, normal)
+            (Tool::Rectangle, Some(first)) => rectangle(first, point, plane)
                 .map(|corners| corners.into_iter().chain([first]).collect())
                 .unwrap_or_default(),
             (Tool::Circle, Some(center)) => {
-                let radius = circle_radius(center, point, normal);
-                let plane = Plane::from_normal(center, normal);
+                let radius = circle_radius(center, point, plane.normal());
+                let plane = Plane {
+                    origin: center,
+                    ..*plane
+                };
                 (0..=48)
                     .map(|i| {
                         let t = std::f64::consts::TAU * i as f64 / 48.0;
@@ -302,8 +306,11 @@ impl Drawing {
     }
 }
 
-fn rectangle(start: Vec3, opposite: Vec3, normal: Vec3) -> Option<[Vec3; 4]> {
-    let plane = Plane::from_normal(start, normal);
+fn rectangle(start: Vec3, opposite: Vec3, plane: &Plane) -> Option<[Vec3; 4]> {
+    let plane = Plane {
+        origin: start,
+        ..*plane
+    };
     let delta = opposite - start;
     let width = delta.dot(plane.x_axis);
     let height = delta.dot(plane.y_axis);
@@ -323,28 +330,16 @@ fn circle_radius(center: Vec3, point: Vec3, normal: Vec3) -> f64 {
     (delta - normal * delta.dot(normal)).length()
 }
 
-pub(super) fn plane_normal(camera: &Camera) -> Vec3 {
-    match camera.view {
-        CameraView::Front | CameraView::Back => Vec3::Y,
-        CameraView::Right | CameraView::Left => Vec3::X,
-        _ => Vec3::Z,
-    }
-}
-
-fn point_on_grid(
-    camera: &Camera,
-    project: &ViewportProjection,
-    pointer: egui::Pos2,
-) -> Option<Vec3> {
+fn point_on_grid(plane: &Plane, project: &ViewportProjection, pointer: egui::Pos2) -> Option<Vec3> {
     let (origin, direction) = project.ray(pointer);
-    let normal = plane_normal(camera);
+    let normal = plane.normal();
     let divisor = direction.dot(normal);
     if divisor.abs() < 1e-9 {
         return None;
     }
-    let distance = -origin.dot(normal) / divisor;
+    let distance = (plane.origin - origin).dot(normal) / divisor;
     let hit = origin + direction * distance;
-    let point = hit - normal * hit.dot(normal);
+    let point = hit - normal * (hit - plane.origin).dot(normal);
     project.point(point)?;
     (distance > 0.0).then_some(point)
 }
@@ -385,6 +380,7 @@ fn nearest_endpoint(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::viewport::{construction_plane::default_plane, Camera, CameraView};
     use mantis_graph::NodeId;
 
     #[test]
@@ -394,18 +390,18 @@ mod tests {
             ..Drawing::default()
         };
         assert_eq!(drawing.finish_polyline(), None);
-        assert_eq!(drawing.place(Vec3::ZERO, Vec3::Z).unwrap(), None);
-        assert_eq!(drawing.place(Vec3::X, Vec3::Z).unwrap(), None);
+        assert_eq!(drawing.place(Vec3::ZERO, &Plane::world_xy()).unwrap(), None);
+        assert_eq!(drawing.place(Vec3::X, &Plane::world_xy()).unwrap(), None);
         assert_eq!(
             drawing.finish_polyline(),
             Some(Draw::Polyline(vec![Vec3::ZERO, Vec3::X], false))
         );
         drawing.tool = Tool::Polyline;
         for p in [Vec3::ZERO, Vec3::X, Vec3::Y] {
-            assert_eq!(drawing.place(p, Vec3::Z).unwrap(), None);
+            assert_eq!(drawing.place(p, &Plane::world_xy()).unwrap(), None);
         }
         assert_eq!(
-            drawing.place(Vec3::ZERO, Vec3::Z).unwrap(),
+            drawing.place(Vec3::ZERO, &Plane::world_xy()).unwrap(),
             Some(Draw::Polyline(vec![Vec3::ZERO, Vec3::X, Vec3::Y], true))
         );
     }
@@ -414,7 +410,7 @@ mod tests {
     fn viewport_profiles_use_the_selected_plane() {
         let origin = Vec3::new(1.0, 2.0, 3.0);
         let opposite = Vec3::new(4.0, 7.0, 5.0);
-        let corners = rectangle(origin, opposite, Vec3::Y).unwrap();
+        let corners = rectangle(origin, opposite, &default_plane(CameraView::Front)).unwrap();
         assert_eq!(corners[0], origin);
         assert_eq!(corners[2], Vec3::new(4.0, 2.0, 5.0));
         assert!(corners.iter().all(|point| point.y == origin.y));
@@ -427,10 +423,10 @@ mod tests {
             tool: Tool::Line,
             ..Drawing::default()
         };
-        assert_eq!(drawing.place(Vec3::X, Vec3::Z).unwrap(), None);
-        assert!(drawing.place(Vec3::X, Vec3::Z).is_err());
+        assert_eq!(drawing.place(Vec3::X, &Plane::world_xy()).unwrap(), None);
+        assert!(drawing.place(Vec3::X, &Plane::world_xy()).is_err());
         assert_eq!(
-            drawing.place(Vec3::Y, Vec3::Z).unwrap(),
+            drawing.place(Vec3::Y, &Plane::world_xy()).unwrap(),
             Some(Draw::Line(Vec3::X, Vec3::Y))
         );
         assert_eq!(drawing.tool, Tool::Select);
@@ -445,6 +441,7 @@ mod tests {
         };
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
         let project = ViewportProjection::new(&camera, rect);
+        let plane = default_plane(camera.view);
         let point = Vec3::new(1.2, -2.0, 2.8);
         let pointer = project.point(point).unwrap();
         let items = [SceneItem {
@@ -457,19 +454,45 @@ mod tests {
             points: Vec::new(),
         };
         assert_eq!(
-            drawing.candidate(&camera, &project, &items, pointer),
+            drawing.candidate(&plane, &project, &items, pointer),
             Some((point, true))
         );
         drawing.snap = Snap::Grid;
         assert_eq!(
-            drawing.candidate(&camera, &project, &items, pointer),
+            drawing.candidate(&plane, &project, &items, pointer),
             Some((Vec3::new(1.0, 0.0, 3.0), true))
         );
         drawing.snap = Snap::Off;
         let (free, snapped) = drawing
-            .candidate(&camera, &project, &items, pointer)
+            .candidate(&plane, &project, &items, pointer)
             .unwrap();
         assert!(!snapped);
         assert!(free.distance(Vec3::new(point.x, 0.0, point.z)) < 1e-6);
+    }
+
+    #[test]
+    fn grid_snap_uses_the_local_axes_and_origin_of_a_tilted_plane() {
+        let camera = Camera {
+            view: CameraView::Top,
+            ..Camera::default()
+        };
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let project = ViewportProjection::new(&camera, rect);
+        let plane = Plane {
+            origin: Vec3::new(0.25, 0.5, 2.0),
+            x_axis: Vec3::X,
+            y_axis: Vec3::new(0.0, 1.0, 1.0).normalized(),
+        };
+        let point = plane.point_at(1.2, 2.8);
+        let pointer = project.point(point).unwrap();
+        let drawing = Drawing {
+            tool: Tool::Point,
+            snap: Snap::Grid,
+            ..Drawing::default()
+        };
+        assert_eq!(
+            drawing.candidate(&plane, &project, &[], pointer),
+            Some((plane.point_at(1.0, 3.0), true))
+        );
     }
 }

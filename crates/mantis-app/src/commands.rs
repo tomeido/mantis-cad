@@ -362,7 +362,7 @@ const COMMANDS: &[CommandSpec] = &[
         name: "ProjectToCPlane",
         component: "project_to_cplane",
         example: "ProjectToCPlane xy",
-        help: "Flatten selected points, curves, or meshes onto a world plane. Choose xy, xz, or yz.",
+        help: "Project selected geometry onto the active construction plane or specify world xy, xz, or yz.",
     },
     CommandSpec {
         name: "Mirror",
@@ -486,6 +486,13 @@ const COMMANDS: &[CommandSpec] = &[
     },
 ];
 
+const VIEW_COMMANDS: &[CommandSpec] = &[CommandSpec {
+    name: "CPlane",
+    component: "viewport_construction_plane",
+    example: "CPlane 3Point 0 0 1 1 0 1 0 1 2",
+    help: "Set the current view's grid with three XYZ points. Use CPlane origin x y z to move it or CPlane reset to restore it.",
+}];
+
 #[derive(Default)]
 pub struct CommandPalette {
     pub open: bool,
@@ -522,6 +529,7 @@ impl CommandPalette {
         ctx: &egui::Context,
         doc: &mut Document,
         selection: &BTreeSet<NodeId>,
+        viewport: &mut crate::viewport::ViewportPanel,
     ) -> Option<CommandResult> {
         if !self.open {
             return None;
@@ -540,9 +548,10 @@ impl CommandPalette {
                     if std::mem::take(&mut self.focus) { response.request_focus(); }
                     run |= (response.has_focus() || response.lost_focus())
                         && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    run |= ui.add_enabled(doc.editable(), egui::Button::new("Run")).clicked();
+                    let view_command = parse(&self.input).is_ok_and(|(spec, _)| spec.name == "CPlane");
+                    run |= ui.add_enabled(doc.editable() || view_command, egui::Button::new("Run")).clicked();
                 });
-                if !doc.editable() { ui.colored_label(egui::Color32::LIGHT_RED, "History is read-only. Return to the latest block to run commands."); }
+                if !doc.editable() { ui.colored_label(egui::Color32::LIGHT_RED, "History is read-only. Return to the latest block to edit the model."); }
                 ui.weak(format!("{} selected node(s). Operations connect to their first output; Shift-click nodes for multiple selection.", selection.len()));
                 let primary_label = parse(&self.input).ok().and_then(|(spec, _)| match spec.name {
                     "Split" | "Trim" => Some((false, "Target curve. The other selected curves are cutters.")),
@@ -597,7 +606,7 @@ impl CommandPalette {
                 let q = normalize(self.input.split_whitespace().next().unwrap_or(""));
                 egui::ScrollArea::vertical().max_height(340.0).show(ui, |ui| {
                     let mut matches = 0;
-                    for spec in COMMANDS.iter().filter(|s| q.is_empty() || normalize(s.name).contains(&q) || normalize(s.component).contains(&q)) {
+                    for spec in COMMANDS.iter().chain(VIEW_COMMANDS).filter(|s| q.is_empty() || normalize(s.name).contains(&q) || normalize(s.component).contains(&q)) {
                         matches += 1;
                         ui.horizontal(|ui| {
                             if ui.selectable_label(false, egui::RichText::new(spec.example).monospace()).clicked() {
@@ -612,17 +621,29 @@ impl CommandPalette {
                     if matches == 0 { ui.weak("No command found. Clear the field to browse commands."); }
                 });
                 ui.separator();
-                ui.weak("Each command builds an editable Grasshopper-style graph and takes one Undo step. Select a node to inspect inputs and outputs. Right-click the graph for all components.");
+                ui.weak("Modeling commands build an editable graph and take one Undo step. Select a node to inspect inputs and outputs. Right-click the graph for all components.");
             });
         self.open = open;
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.open = false;
         }
         if run && self.open {
-            let result = if let Some(target) = self.primary_curve {
-                execute_with_target(doc, selection, &self.input, Some(target), self.second_rail)
-            } else {
-                execute(doc, selection, &self.input)
+            let result = match parse(&self.input) {
+                Ok((spec, options)) if spec.name == "CPlane" => viewport
+                    .set_construction_plane(&options)
+                    .map(|()| CommandResult {
+                        selection: selection.clone(),
+                        message: "Construction plane updated.".into(),
+                    }),
+                Ok(_) => execute_with_target(
+                    doc,
+                    selection,
+                    &self.input,
+                    self.primary_curve,
+                    self.second_rail,
+                    Some(viewport.construction_plane()),
+                ),
+                Err(error) => Err(error),
             };
             match result {
                 Ok(result) => {
@@ -729,6 +750,7 @@ fn parse(input: &str) -> Result<(&'static CommandSpec, Vec<&str>), String> {
     );
     let spec = COMMANDS
         .iter()
+        .chain(VIEW_COMMANDS)
         .find(|s| normalize(s.name) == name || normalize(s.component) == name)
         .ok_or_else(|| {
             "Unknown command. Clear the field to browse; try Circle 5 or Box 10 20 30.".to_string()
@@ -858,7 +880,7 @@ pub fn execute(
     selection: &BTreeSet<NodeId>,
     input: &str,
 ) -> Result<CommandResult, String> {
-    execute_with_target(doc, selection, input, None, None)
+    execute_with_target(doc, selection, input, None, None, None)
 }
 
 fn execute_with_target(
@@ -867,6 +889,7 @@ fn execute_with_target(
     input: &str,
     target: Option<NodeId>,
     second_rail: Option<NodeId>,
+    construction_plane: Option<mantis_kernel::Plane>,
 ) -> Result<CommandResult, String> {
     if !doc.editable() {
         return Err("History is read-only; return to the latest block first.".into());
@@ -980,10 +1003,14 @@ fn execute_with_target(
     };
     let nums = if matches!(spec.name, "Mirror" | "ProjectToCPlane") {
         arity(&[0, 1])?;
-        if args
-            .first()
-            .is_some_and(|v| !["xy", "xz", "yz"].contains(&v.to_ascii_lowercase().as_str()))
-        {
+        if args.first().is_some_and(|v| {
+            let v = v.to_ascii_lowercase();
+            !(["xy", "xz", "yz"].contains(&v.as_str())
+                || spec.name == "ProjectToCPlane" && v == "active")
+        }) {
+            if spec.name == "ProjectToCPlane" {
+                return Err("Use ProjectToCPlane with active, xy, xz, or yz.".into());
+            }
             return Err(format!(
                 "Usage: {} xy, {} xz or {} yz",
                 spec.name, spec.name, spec.name
@@ -1644,18 +1671,29 @@ fn execute_with_target(
             }
             "Mirror" | "ProjectToCPlane" => {
                 let mirror = spec.name == "Mirror";
-                let normal = match args
+                let target = args
                     .first()
                     .map(|v| v.to_ascii_lowercase())
-                    .as_deref()
-                    .unwrap_or(if mirror { "yz" } else { "xy" })
-                {
-                    "xy" => [0.0, 0.0, 1.0],
-                    "xz" => [0.0, 1.0, 0.0],
-                    _ => [1.0, 0.0, 0.0],
+                    .unwrap_or_else(|| if mirror { "yz" } else { "active" }.into());
+                let (origin, normal) = match target.as_str() {
+                    "active" => {
+                        let plane =
+                            construction_plane.unwrap_or_else(mantis_kernel::Plane::world_xy);
+                        let normal = plane.normal();
+                        (
+                            [plane.origin.x, plane.origin.y, plane.origin.z],
+                            [normal.x, normal.y, normal.z],
+                        )
+                    }
+                    "xy" => ([0.0; 3], [0.0, 0.0, 1.0]),
+                    "xz" => ([0.0; 3], [0.0, 1.0, 0.0]),
+                    _ => ([0.0; 3], [1.0, 0.0, 0.0]),
                 };
                 let plane = recipe.add("plane_normal");
                 recipe.param(plane, "__preview", ParamValue::Bool(false));
+                if origin != [0.0; 3] {
+                    recipe.vector(plane, 0, &origin, "projection origin");
+                }
                 let label = if mirror {
                     "mirror normal"
                 } else {
@@ -2180,11 +2218,13 @@ mod tests {
         assert_eq!(d.graph, before);
 
         assert!(
-            execute_with_target(&mut d, &selection, "Trim 0.4", Some(target_id), None).is_err()
+            execute_with_target(&mut d, &selection, "Trim 0.4", Some(target_id), None, None)
+                .is_err()
         );
         assert_eq!(d.graph, before);
         let trimmed =
-            execute_with_target(&mut d, &selection, "Trim 0.2", Some(target_id), None).unwrap();
+            execute_with_target(&mut d, &selection, "Trim 0.2", Some(target_id), None, None)
+                .unwrap();
         let Value::List(parts) = first(&mut d, &trimmed.selection) else {
             panic!()
         };
@@ -2196,7 +2236,7 @@ mod tests {
         assert_eq!(d.graph, before);
 
         let split =
-            execute_with_target(&mut d, &selection, "Split", Some(target_id), None).unwrap();
+            execute_with_target(&mut d, &selection, "Split", Some(target_id), None, None).unwrap();
         assert_eq!(split.selection.len(), 2);
         d.evaluate();
         assert!(split
@@ -2232,9 +2272,15 @@ mod tests {
         let rail = run(&mut d, &BTreeSet::new(), "Line 0 0 0 0 0 5");
         let selection = section.union(&rail).copied().collect();
         let before = d.graph.clone();
-        let result =
-            execute_with_target(&mut d, &selection, "Sweep1 8", rail.first().copied(), None)
-                .unwrap();
+        let result = execute_with_target(
+            &mut d,
+            &selection,
+            "Sweep1 8",
+            rail.first().copied(),
+            None,
+            None,
+        )
+        .unwrap();
         let value = first(&mut d, &result.selection);
         let mesh = value.as_mesh().unwrap();
         assert_eq!(mesh.triangle_count(), 8 * 8 * 2);
@@ -2262,6 +2308,7 @@ mod tests {
             "Sweep2 8",
             first_rail.first().copied(),
             second_rail.first().copied(),
+            None,
         )
         .unwrap();
         let mesh = first(&mut d, &result.selection);
@@ -2312,9 +2359,15 @@ mod tests {
         let profile = run(&mut d, &BTreeSet::new(), "Rectangle 4 4");
         let target = run(&mut d, &profile, "PlanarSrf");
         let selection = source.union(&target).copied().collect();
-        let result =
-            execute_with_target(&mut d, &selection, "Project", target.first().copied(), None)
-                .unwrap();
+        let result = execute_with_target(
+            &mut d,
+            &selection,
+            "Project",
+            target.first().copied(),
+            None,
+            None,
+        )
+        .unwrap();
         let Value::List(projected) = first(&mut d, &result.selection) else {
             panic!("expected projected curve output");
         };
@@ -2323,6 +2376,20 @@ mod tests {
         assert!((curve.length() - 4.0).abs() < 1e-9);
         assert!(curve.point_at(0.).z.abs() < 1e-12);
         assert!(curve.point_at(1.).z.abs() < 1e-12);
+    }
+
+    #[test]
+    fn projects_to_a_construction_plane_with_a_translated_origin() {
+        let mut d = doc();
+        let source = run(&mut d, &BTreeSet::new(), "Point 1 2 4");
+        let plane = mantis_kernel::Plane::world_xy_at(mantis_kernel::Vec3::new(0.0, 0.0, 2.0));
+        let result =
+            execute_with_target(&mut d, &source, "ProjectToCPlane", None, None, Some(plane))
+                .unwrap();
+        assert_eq!(
+            first(&mut d, &result.selection).as_vector(),
+            Some(mantis_kernel::Vec3::new(1.0, 2.0, 2.0))
+        );
     }
 
     #[test]
