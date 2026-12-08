@@ -35,6 +35,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 곡선 구간 추출·분할 | `SubCrv 0.2 0.8`, `SplitCurve 0.5` | 선택 곡선의 0~1 매개변수로 구간을 남기거나 두 토막으로 분할 |
 | 곡선 연결·분해 | `Join 0.001`, `Explode` | 선택 곡선의 끝점 연결 또는 폴리라인·복합 곡선의 세그먼트 분리 |
 | 메시 결합·분리 | `Join`, `JoinCopy`, `SplitDisjointMesh` | 메시를 합치고 연결되지 않은 각 조각을 다시 분리 |
+| 메시 검사 | `Check` | 열린 모서리와 잘못되거나 중복된 면을 읽기 전용으로 검사 |
 | 곡선 재구성 | `Rebuild 12 3` | 제어점 12개와 차수 3의 NURBS 곡선으로 근사 |
 | 원·호 | `Circle 5`, `Arc 5 0 180` | 원점의 XY 평면, 반지름·각도 |
 | 세 점으로 원·호 만들기 | `Circle3Pt`, `Arc3Pt` | 임의 평면의 세 점을 지나는 원 또는 호 생성 |
@@ -176,6 +177,11 @@ Copy는 원본 미리보기도 유지합니다. 실패한 명령은 일부 노�
 `0.0000001`이며 숫자를 입력해 바꿀 수 있습니다. 한 번에 최대 32,768개 삼각형을 처리합니다.
 [Rhino Join 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/join.htm)
 [Rhino SplitDisjointMesh 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/splitdisjointmesh.htm)
+
+선택한 메시에서 `Check`를 실행하면 잘못된 꼭짓점·면, 중복된 면, 열린 모서리,
+비다양체 모서리, 면 방향이 일치하지 않는 모서리와 꼭짓점 법선 문제를 보고합니다. `Check 0.001`처럼
+모서리 검사 공차를 지정할 수 있습니다. **Mesh Check** 창에서 보고서를 복사합니다.
+[Rhino Check 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/check.htm)
 
 `SubCrv`는 시작·끝 매개변수 사이의 형상을 남깁니다. `SplitCurve`는 내부
 매개변수에서 나눈 두 구간을 각각 선택할 수 있게 만듭니다. 둘 다 원본 노드를
@@ -393,7 +399,7 @@ Y축 쪽의 점으로 사용해 현재 뷰의 작업 평면을 설정합니다. 
 
 ## Grasshopper식 노드
 
-**106종의 명령과 127종의 컴포넌트**를 제공합니다.
+**107종의 명령과 127종의 컴포넌트**를 제공합니다.
 캔버스 추가 메뉴에서 이름 또는 카테고리로 검색하고 출력 포트를 입력 포트에 연결합니다.
 
 | 새 컴포넌트 ID | 기능 |

@@ -12,10 +12,12 @@ use crate::{Mesh, Plane, Vec3};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod edges;
+mod mesh_check;
 mod mesh_parts;
 mod offset;
 mod sections;
 pub use edges::{mesh_border, mesh_wireframe};
+pub use mesh_check::{check_mesh, MeshCheck};
 pub use mesh_parts::{join_meshes, split_disjoint_mesh};
 pub use offset::offset_mesh;
 pub use sections::MeshSections;
