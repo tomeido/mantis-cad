@@ -77,6 +77,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Join selected meshes or connect selected curve endpoints. An optional tolerance applies to curves.",
     },
     CommandSpec {
+        name: "CloseCrv",
+        component: "close_curve",
+        example: "CloseCrv",
+        help: "Close selected open curves with an endpoint adjustment or a straight segment. Optionally set the gap tolerance.",
+    },
+    CommandSpec {
         name: "CurveBoolean",
         component: "curve_boolean",
         example: "CurveBoolean Union",
@@ -1819,8 +1825,8 @@ fn execute_with_context(
         "Scale" => arity(&[1, 4])?,
         "Rectangle" | "Cylinder" | "Cone" | "Torus" => arity(&[2])?,
         "ExtrudeCrv" => arity(&[1, 3])?,
-        "Revolve" | "BlendCurve" | "Join" | "JoinCopy" | "SplitDisjointMesh" | "SplitCurve"
-        | "Split" | "Intersect" => arity(&[0, 1])?,
+        "Revolve" | "BlendCurve" | "Join" | "JoinCopy" | "CloseCrv" | "SplitDisjointMesh"
+        | "SplitCurve" | "Split" | "Intersect" => arity(&[0, 1])?,
         "Trim" => arity(&[1, 2])?,
         "Sweep1" | "Sweep2" | "EdgeSrf" => arity(&[0, 1, 2])?,
         "Project" => arity(&[0, 3, 4])?,
@@ -1986,6 +1992,18 @@ fn execute_with_context(
         }
         if selected.len() > 256 {
             return Err("Select at most 256 nodes for one command.".into());
+        }
+    }
+    if spec.name == "CloseCrv" {
+        doc.evaluate();
+        selected.retain(|id| {
+            !matches!(
+                doc.last_eval.outputs.get(id).and_then(|ports| ports.first()),
+                Some(Value::Curve(curve)) if curve.is_closed()
+            )
+        });
+        if selected.is_empty() {
+            return Err("Select at least one open curve for CloseCrv.".into());
         }
     }
     let layout_plane = |local| {
@@ -2232,6 +2250,7 @@ fn execute_with_context(
             | "SetPt"
             | "Align"
             | "Distribute"
+            | "CloseCrv"
             | "Mirror"
             | "Flip"
     );
@@ -2599,6 +2618,11 @@ fn execute_with_context(
                     );
                 }
             }
+            "CloseCrv" => {
+                if let Some(&tolerance) = nums.first() {
+                    recipe.number(id, 1, tolerance, "closing tolerance");
+                }
+            }
             "UnifyMeshNormals" => {
                 if let Some(tolerance) = nums.first() {
                     recipe.number(id, 1, *tolerance, "edge tolerance");
@@ -2862,6 +2886,7 @@ fn execute_with_context(
         "SetPt",
         "Align",
         "Distribute",
+        "CloseCrv",
         "Mirror",
         "ProjectToCPlane",
         "Reverse",
@@ -4149,6 +4174,59 @@ mod tests {
     }
 
     #[test]
+    fn close_curve_bridges_an_arc_and_adjusts_a_nearly_closed_polyline() {
+        let mut d = doc();
+        let empty = BTreeSet::new();
+        let arc = run(&mut d, &empty, "Arc 2 0 180");
+        let original = d.graph.clone();
+        let closed = run(&mut d, &arc, "CloseCrv");
+        let curve = first(&mut d, &closed).as_curve().unwrap();
+        let mantis_kernel::Curve::PolyCurve(profile) = curve.as_ref() else {
+            panic!("expected the original arc and a closing segment");
+        };
+        assert!(profile.is_closed());
+        assert!(matches!(
+            profile.segments(),
+            [
+                mantis_kernel::Curve::Arc { .. },
+                mantis_kernel::Curve::Line { .. }
+            ]
+        ));
+        assert!(!d.graph.nodes[arc.first().unwrap()].preview());
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, original);
+
+        let near_arc = run(&mut d, &empty, "Arc 2 0 359.99");
+        let closed = run(&mut d, &near_arc, "CloseCrv");
+        let adjusted = first(&mut d, &closed).as_curve().unwrap();
+        assert!(adjusted.is_closed());
+        assert!(adjusted.point_at(0.0).distance(adjusted.point_at(1.0)) < 1e-10);
+
+        let line = run(
+            &mut d,
+            &empty,
+            "Polyline 0 0 0 4 0 0 4 3 0 0 3 0 0.0001 0 0",
+        );
+        let closed = run(&mut d, &line, "CloseCrv 0.001");
+        let curve = first(&mut d, &closed).as_curve().unwrap();
+        assert_eq!(
+            *curve,
+            mantis_kernel::Curve::Polyline {
+                points: vec![
+                    Vec3::ZERO,
+                    Vec3::new(4.0, 0.0, 0.0),
+                    Vec3::new(4.0, 3.0, 0.0),
+                    Vec3::new(0.0, 3.0, 0.0)
+                ],
+                closed: true,
+            }
+        );
+        let mesh = run(&mut d, &closed, "PlanarSrf");
+        assert!((first(&mut d, &mesh).as_mesh().unwrap().area() - 12.0).abs() < 1e-10);
+        assert!(execute(&mut d, &closed, "CloseCrv").is_err());
+    }
+
+    #[test]
     fn set_point_aligns_requested_coordinates_and_preserves_the_free_axes() {
         let mut d = doc();
         let line = run(&mut d, &BTreeSet::new(), "Line -1 5 2 7 8 6");
@@ -4460,6 +4538,7 @@ mod tests {
             let mut d = doc();
             let selection = match spec.name {
                 "SetPt" | "Align" => run(&mut d, &BTreeSet::new(), "Point 2 3 4"),
+                "CloseCrv" => run(&mut d, &BTreeSet::new(), "Polyline 0 0 0 4 0 0 4 3 0"),
                 "Distribute" => ["Point 0 0 0", "Point 1 1 0", "Point 5 2 0"]
                     .into_iter()
                     .flat_map(|command| run(&mut d, &BTreeSet::new(), command))

@@ -69,6 +69,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 3차원 회전 | `Rotate3D 1 2 3 1 3 3 90` | 두 점을 잇는 임의 축을 중심으로 90도 회전 |
 | 방향별 배율 | `Scale1D 2 x`, `Scale2D 2 xy`, `ScaleNU 2 3 1` | 한 축, 한 평면, 또는 세 축에 서로 다른 배율 적용 |
 | 좌표 맞추기 | `SetPt z 5`, `SetPt xy 2 4 CPlane Copy` | 선택한 축의 좌표를 지정값으로 통일 |
+| 곡선 닫기 | `CloseCrv`, `CloseCrv 0.001` | 끝점 조정 또는 직선 연결로 열린 윤곽을 닫음 |
 | 객체 정렬 | `Align Left`, `Align Concentric 0 0 0 World` | 객체를 이동해 경계 상자의 가장자리나 중심을 맞춤 |
 | 등간격 배치 | `Distribute XAxis Gap`, `Distribute YAxis Center 4 World` | 경계 상자 사이 간격이나 중심 간 거리를 균등하게 배치 |
 | 그룹 | `Group Assembly`, `SelGroup Assembly`, `Ungroup` | 객체를 묶고 한 번에 선택하며 그룹을 해제 |
@@ -219,6 +220,12 @@ XZ, YZ, XY에 해당하는 평면을 사용합니다.
 뷰포트에서는 **SetPt** 도구를 열고 맞출 축을 고른 뒤 클릭하거나 스냅으로 기준점을
 지정할 수 있습니다. 포인터 옆에 현재 작업 평면의 좌표가 표시됩니다.
 [Rhino SetPt 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/setpt.htm)
+
+`CloseCrv`는 열린 윤곽의 시작점과 끝점을 연결합니다. 기본 허용 오차는
+0.001 모델 단위이며, 더 큰 틈에는 원래 곡선에 직선 구간을 추가합니다.
+허용 오차 안에서는 가능한 경우 끝점을 맞춥니다. 결과는 `PlanarSrf`나 `CurveBoolean`의
+닫힌 입력으로 쓸 수 있습니다.
+[Rhino CloseCrv 공식 도움말](https://docs.mcneel.com/rhino/8mac/help/en-us/commands/closecrv.htm)
 
 `Align Left`는 현재 작업 평면에서 선택 객체의 경계 상자 왼쪽을 전체 선택 범위의
 왼쪽에 맞춥니다. `Right`, `Bottom`, `Top`, `HorizCenter`, `VertCenter`,

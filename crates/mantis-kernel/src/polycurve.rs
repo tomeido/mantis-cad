@@ -1,6 +1,6 @@
 //! Piecewise curves and deterministic endpoint joining.
 
-use crate::{Curve, Vec3};
+use crate::{Curve, MatchContinuity, MatchEnd, Vec3};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_JOIN_CURVES: usize = 1024;
@@ -135,6 +135,57 @@ fn connect(segments: &mut Vec<Curve>, next: Vec3) {
             segments.push(Curve::Line { a: end, b: next });
         }
     }
+}
+
+/// Close a profile with a straight bridge, or adjust a nearby endpoint.
+/// A zero tolerance requests endpoint adjustment for every gap.
+pub fn close_curve(curve: &Curve, tolerance: f64) -> Result<Curve, String> {
+    if !tolerance.is_finite() || tolerance < 0.0 {
+        return Err("CloseCrv tolerance must be finite and nonnegative.".into());
+    }
+    if curve.is_closed() {
+        return Ok(curve.clone());
+    }
+    if matches!(curve, Curve::Line { .. })
+        || matches!(curve, Curve::Nurbs(curve) if curve.control_points.len() < 3)
+    {
+        return Err("CloseCrv needs a profile with more than two vertices.".into());
+    }
+    let [start, end] = endpoints(curve)?;
+    let adjust_endpoint = tolerance == 0.0 || gap(start, end) <= tolerance;
+    if let Curve::Polyline { points, .. } = curve {
+        if points.len() < 3 {
+            return Err("CloseCrv needs at least three polyline vertices.".into());
+        }
+        let mut points = points.clone();
+        if adjust_endpoint && points.len() > 3 {
+            points.pop();
+        }
+        return Ok(Curve::Polyline {
+            points,
+            closed: true,
+        });
+    }
+    let adjusted;
+    let curve = if adjust_endpoint {
+        adjusted = curve
+            .match_end_to(
+                curve,
+                MatchEnd::End,
+                MatchEnd::Start,
+                MatchContinuity::Position,
+            )
+            .map_err(|error| format!("CloseCrv could not adjust the endpoint. {error}"))?;
+        &adjusted
+    } else {
+        curve
+    };
+    let mut segments = match curve {
+        Curve::PolyCurve(polycurve) => polycurve.segments().to_vec(),
+        curve => vec![curve.clone()],
+    };
+    connect(&mut segments, start);
+    Ok(Curve::PolyCurve(PolyCurve::new(segments, true)?))
 }
 
 /// Combine open curves at mutually unambiguous endpoint matches. Return all
