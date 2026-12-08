@@ -19,6 +19,7 @@ pub(super) enum Tool {
     Move,
     Copy,
     Rotate,
+    Scale,
 }
 
 impl Tool {
@@ -27,7 +28,11 @@ impl Tool {
     }
 
     pub fn transforms_objects(self) -> bool {
-        matches!(self, Self::Move | Self::Copy | Self::Rotate)
+        matches!(self, Self::Move | Self::Copy | Self::Rotate | Self::Scale)
+    }
+
+    fn picks_reference_points(self) -> bool {
+        matches!(self, Self::Rotate | Self::Scale)
     }
 
     pub fn accepts_point_sequence(self) -> bool {
@@ -53,6 +58,12 @@ pub enum Draw {
         radians: f64,
         copy: bool,
     },
+    Scale {
+        sources: BTreeSet<NodeId>,
+        center: Vec3,
+        factor: f64,
+        copy: bool,
+    },
     Circle {
         center: Vec3,
         normal: Vec3,
@@ -67,7 +78,9 @@ impl Draw {
 
     pub fn sources(&self) -> Option<&BTreeSet<NodeId>> {
         match self {
-            Self::Translation { sources, .. } | Self::Rotation { sources, .. } => Some(sources),
+            Self::Translation { sources, .. }
+            | Self::Rotation { sources, .. }
+            | Self::Scale { sources, .. } => Some(sources),
             _ => None,
         }
     }
@@ -117,6 +130,18 @@ impl Draw {
                     radians.to_degrees()
                 )
             }
+            Self::Scale {
+                center,
+                factor,
+                copy,
+                ..
+            } => {
+                let copy_option = if copy { " copy" } else { "" };
+                format!(
+                    "Scale {factor} {} {} {}{copy_option}",
+                    center.x, center.y, center.z
+                )
+            }
             Self::Circle {
                 center,
                 normal,
@@ -136,7 +161,7 @@ pub(super) struct Drawing {
     snap_targets: Vec<SnapTarget>,
     points: Vec<Vec3>,
     transform_sources: BTreeSet<NodeId>,
-    rotate_copy: bool,
+    transform_copy: bool,
 }
 
 impl Drawing {
@@ -163,6 +188,7 @@ impl Drawing {
             Tool::Move => "Move",
             Tool::Copy => "Copy",
             Tool::Rotate => "Rotate",
+            Tool::Scale => "Scale",
         };
         egui::ComboBox::from_id_salt("viewport_tool")
             .selected_text(selected)
@@ -178,6 +204,7 @@ impl Drawing {
                     ui.selectable_value(&mut self.tool, Tool::Move, "Move");
                     ui.selectable_value(&mut self.tool, Tool::Copy, "Copy");
                     ui.selectable_value(&mut self.tool, Tool::Rotate, "Rotate");
+                    ui.selectable_value(&mut self.tool, Tool::Scale, "Scale");
                 });
             })
             .response
@@ -223,9 +250,9 @@ impl Drawing {
                 self.refresh_snaps(items);
             }
         }
-        if self.tool == Tool::Rotate {
-            ui.checkbox(&mut self.rotate_copy, "Copy")
-                .on_hover_text("Keep the original objects after rotation");
+        if self.tool.picks_reference_points() {
+            ui.checkbox(&mut self.transform_copy, "Copy")
+                .on_hover_text("Keep the original objects");
         }
     }
 
@@ -264,6 +291,13 @@ impl Drawing {
                 "Click the starting direction · Esc cancel"
             }
             (Tool::Rotate, false) => "Click the ending direction · Esc cancel",
+            (Tool::Scale, true) => {
+                "Click the scale center · Enter use selection center · Esc cancel"
+            }
+            (Tool::Scale, false) if self.points.len() == 1 => {
+                "Click a point to set the original size · Esc cancel"
+            }
+            (Tool::Scale, false) => "Click a point to set the new size · Esc cancel",
             (Tool::Select, _) => "",
         }
     }
@@ -358,7 +392,27 @@ impl Drawing {
                     center,
                     normal,
                     radians,
-                    copy: self.rotate_copy,
+                    copy: self.transform_copy,
+                }
+            }
+            (Tool::Scale, Some(center)) => {
+                let distance = center.distance(point);
+                if !distance.is_finite() || distance < 1e-9 {
+                    return Err("Choose a point away from the scale center.");
+                }
+                let Some(&reference) = self.points.get(1) else {
+                    self.points.push(point);
+                    return Ok(None);
+                };
+                let factor = distance / center.distance(reference);
+                if !factor.is_finite() || factor > 1e9 {
+                    return Err("Choose a new size within 1,000,000,000 times the original.");
+                }
+                Draw::Scale {
+                    sources: self.transform_sources.clone(),
+                    center,
+                    factor,
+                    copy: self.transform_copy,
                 }
             }
             (Tool::Polyline | Tool::InterpCrv, Some(start)) => {
@@ -437,7 +491,7 @@ impl Drawing {
             let v = (local.dot(plane.y_axis) / spacing).round() * spacing;
             point = plane.point_at(u, v);
         }
-        let anchor = if self.tool == Tool::Rotate {
+        let anchor = if self.tool.picks_reference_points() {
             self.points.first()
         } else {
             self.points.last()
@@ -473,6 +527,21 @@ impl Drawing {
         let stroke = egui::Stroke::new(1.4, color);
         let start = self.points.first().copied();
         let points: Vec<Vec3> = match (self.tool, start) {
+            (Tool::Scale, Some(center)) => {
+                if let Some(&reference) = self.points.get(1) {
+                    let factor = center.distance(point) / center.distance(reference);
+                    painter.text(
+                        screen + egui::vec2(10.0, -10.0),
+                        egui::Align2::LEFT_BOTTOM,
+                        format!("{factor:.3}×"),
+                        egui::FontId::proportional(13.0),
+                        color,
+                    );
+                    vec![reference, center, point]
+                } else {
+                    vec![center, point]
+                }
+            }
             (Tool::Rotate, Some(center)) => {
                 let normal = plane.normal();
                 let endpoint = planar_offset(center, point, normal);
@@ -776,7 +845,7 @@ mod tests {
         let mut drawing = Drawing {
             tool: Tool::Rotate,
             transform_sources: sources.clone(),
-            rotate_copy: true,
+            transform_copy: true,
             ..Default::default()
         };
         assert_eq!(drawing.place(center, &plane).unwrap(), None);
@@ -789,6 +858,29 @@ mod tests {
         let action = drawing.place(center + Vec3::Z, &plane).unwrap().unwrap();
         assert_eq!(action.sources(), Some(&sources));
         assert_eq!(action.command(), "Rotate3D 3 4 5 4 4 5 90 copy");
+        assert_eq!(drawing.tool, Tool::Select);
+    }
+
+    #[test]
+    fn viewport_scale_uses_the_ratio_of_reference_distances() {
+        let sources = BTreeSet::from([NodeId(4)]);
+        let center = Vec3::new(3.0, 4.0, 5.0);
+        let mut drawing = Drawing {
+            tool: Tool::Scale,
+            transform_sources: sources.clone(),
+            transform_copy: true,
+            ..Default::default()
+        };
+        let plane = Plane::world_xy();
+        assert_eq!(drawing.place(center, &plane).unwrap(), None);
+        assert!(drawing.place(center, &plane).is_err());
+        assert_eq!(drawing.place(center + Vec3::X * 2.0, &plane).unwrap(), None);
+        let action = drawing
+            .place(center + Vec3::Z * 4.0, &plane)
+            .unwrap()
+            .unwrap();
+        assert_eq!(action.sources(), Some(&sources));
+        assert_eq!(action.command(), "Scale 2 3 4 5 copy");
         assert_eq!(drawing.tool, Tool::Select);
     }
 
