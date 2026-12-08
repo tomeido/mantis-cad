@@ -4,7 +4,7 @@
 //! ledger. Signing material deliberately lives in device settings instead of
 //! the portable workspace value.
 
-use crate::viewport::{Camera, CameraView, ConstructionPlanes};
+use crate::viewport::{Camera, CameraView, ConstructionPlanes, DrawingSettings};
 use mantis_chain::Chain;
 use mantis_graph::{GraphOp, NodeId};
 use mantis_kernel::Vec3;
@@ -129,6 +129,8 @@ pub struct ViewMetadataV1 {
     pub construction_planes: ConstructionPlanes,
     #[serde(default)]
     pub ortho: bool,
+    #[serde(default)]
+    pub drawing_settings: DrawingSettings,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -165,6 +167,7 @@ impl WorkspaceSnapshotV1 {
             return Err("workspace name is empty".into());
         }
         self.view.camera.validate()?;
+        self.view.drawing_settings.validate()?;
         for plane in self.view.construction_planes.values() {
             if !plane.origin.is_finite()
                 || plane

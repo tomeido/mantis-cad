@@ -509,7 +509,19 @@ const VIEW_COMMANDS: &[CommandSpec] = &[
         name: "Ortho",
         component: "set_ortho",
         example: "Ortho on",
-        help: "Align new line and polyline segments to the construction plane axes. Enter on, off, or toggle.",
+        help: "Restrict new line and polyline segments to the Ortho angle. Enter on, off, or toggle.",
+    },
+    CommandSpec {
+        name: "Grid",
+        component: "viewport_grid",
+        example: "Grid 0.5",
+        help: "Set both drawing and snap spacing. Use Grid lines, Grid snap, Grid hide, Grid show, or Grid reset for separate settings.",
+    },
+    CommandSpec {
+        name: "OrthoAngle",
+        component: "viewport_ortho_angle",
+        example: "OrthoAngle 30",
+        help: "Set the angle increment in degrees used by Ortho.",
     },
 ];
 
@@ -664,6 +676,17 @@ impl CommandPalette {
                             "Ortho off"
                         }
                         .into(),
+                    })
+                }
+                Ok((spec, options)) if spec.name == "Grid" || spec.name == "OrthoAngle" => {
+                    let message = if spec.name == "Grid" {
+                        viewport.set_grid(&options)
+                    } else {
+                        viewport.set_ortho_angle(&options)
+                    };
+                    message.map(|message| CommandResult {
+                        selection: selection.clone(),
+                        message,
                     })
                 }
                 Ok(_) => execute_with_target(

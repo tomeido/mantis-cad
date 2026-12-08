@@ -1,5 +1,5 @@
 use super::snapping::{self, Snap, SnapTarget, SNAP_DISTANCE};
-use super::{SceneItem, ViewportProjection};
+use super::{DrawingSettings, SceneItem, ViewportProjection};
 use mantis_kernel::{Plane, Vec3};
 
 const MAX_PROFILE_POINTS: usize = 100;
@@ -229,6 +229,7 @@ impl Drawing {
         project: &ViewportProjection,
         pointer: egui::Pos2,
         ortho: bool,
+        settings: DrawingSettings,
     ) -> Option<(Vec3, bool)> {
         if self.tool == Tool::Polyline && self.points.len() >= 3 {
             let first = self.points[0];
@@ -246,8 +247,9 @@ impl Drawing {
         let grid = self.snap == Snap::Grid;
         if grid {
             let local = point - plane.origin;
-            let u = local.dot(plane.x_axis).round();
-            let v = local.dot(plane.y_axis).round();
+            let spacing = settings.snap_spacing;
+            let u = (local.dot(plane.x_axis) / spacing).round() * spacing;
+            let v = (local.dot(plane.y_axis) / spacing).round() * spacing;
             point = plane.point_at(u, v);
         }
         if let Some(&anchor) = self
@@ -258,11 +260,10 @@ impl Drawing {
             let local = point - anchor;
             let u = local.dot(plane.x_axis);
             let v = local.dot(plane.y_axis);
-            point = if u.abs() >= v.abs() {
-                anchor + plane.x_axis * u
-            } else {
-                anchor + plane.y_axis * v
-            };
+            let direction = ortho_direction(u, v, settings.ortho_angle);
+            point = anchor
+                + (plane.x_axis * direction[0] + plane.y_axis * direction[1])
+                    * (u * direction[0] + v * direction[1]);
         }
         Some((point, grid))
     }
@@ -330,6 +331,28 @@ impl Drawing {
             );
         }
     }
+}
+
+fn ortho_direction(u: f64, v: f64, degrees: f64) -> [f64; 2] {
+    if degrees == 90.0 {
+        return if u.abs() >= v.abs() {
+            [1.0, 0.0]
+        } else {
+            [0.0, 1.0]
+        };
+    }
+    let step = degrees.to_radians();
+    let turn = std::f64::consts::TAU;
+    let angle = v.atan2(u).rem_euclid(turn);
+    let floor = (angle / step).floor() * step;
+    let ceiling = (floor + step).min(turn);
+    let nearest = if angle - floor <= ceiling - angle {
+        floor
+    } else {
+        ceiling
+    };
+    let (sin, cos) = nearest.rem_euclid(turn).sin_cos();
+    [cos, sin]
 }
 
 fn rectangle(start: Vec3, opposite: Vec3, plane: &Plane) -> Option<[Vec3; 4]> {
@@ -448,17 +471,19 @@ mod tests {
         };
         drawing.refresh_snaps(&items);
         assert_eq!(
-            drawing.candidate(&plane, &project, pointer, false),
+            drawing.candidate(&plane, &project, pointer, false, DrawingSettings::default()),
             Some((point, true))
         );
         drawing.snap = Snap::Grid;
         drawing.refresh_snaps(&items);
         assert_eq!(
-            drawing.candidate(&plane, &project, pointer, false),
+            drawing.candidate(&plane, &project, pointer, false, DrawingSettings::default()),
             Some((Vec3::new(1.0, 0.0, 3.0), true))
         );
         drawing.snap = Snap::Off;
-        let (free, snapped) = drawing.candidate(&plane, &project, pointer, false).unwrap();
+        let (free, snapped) = drawing
+            .candidate(&plane, &project, pointer, false, DrawingSettings::default())
+            .unwrap();
         assert!(!snapped);
         assert!(free.distance(Vec3::new(point.x, 0.0, point.z)) < 1e-6);
     }
@@ -484,9 +509,45 @@ mod tests {
             ..Drawing::default()
         };
         assert_eq!(
-            drawing.candidate(&plane, &project, pointer, false),
+            drawing.candidate(&plane, &project, pointer, false, DrawingSettings::default()),
             Some((plane.point_at(1.0, 3.0), true))
         );
+    }
+
+    #[test]
+    fn drawing_settings_control_snap_spacing_and_angle_independently() {
+        let camera = Camera {
+            view: CameraView::Top,
+            ..Camera::default()
+        };
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let project = ViewportProjection::new(&camera, rect);
+        let plane = Plane::world_xy();
+        let mut drawing = Drawing {
+            tool: Tool::Line,
+            snap: Snap::Grid,
+            ..Drawing::default()
+        };
+        let settings = DrawingSettings {
+            grid_spacing: 2.0,
+            snap_spacing: 0.25,
+            ortho_angle: 30.0,
+            show_grid: false,
+        };
+        let cursor = project.point(Vec3::new(0.64, 1.12, 0.0)).unwrap();
+        assert_eq!(
+            drawing.candidate(&plane, &project, cursor, false, settings),
+            Some((Vec3::new(0.75, 1.0, 0.0), true))
+        );
+        drawing.points.push(Vec3::ZERO);
+        drawing.snap = Snap::Off;
+        let cursor = project.point(Vec3::new(4.0, 2.0, 0.0)).unwrap();
+        let (point, snapped) = drawing
+            .candidate(&plane, &project, cursor, true, settings)
+            .unwrap();
+        assert!(!snapped);
+        assert!((point.y.atan2(point.x).to_degrees() - 30.0).abs() < 1e-10);
+        assert_eq!(ortho_direction(2.0, -0.1, 100.0), [1.0, 0.0]);
     }
 
     #[test]
@@ -510,11 +571,13 @@ mod tests {
         };
         let target = plane.point_at(4.0, 2.0);
         let pointer = project.point(target).unwrap();
-        let (aligned, snapped) = drawing.candidate(&plane, &project, pointer, true).unwrap();
+        let (aligned, snapped) = drawing
+            .candidate(&plane, &project, pointer, true, DrawingSettings::default())
+            .unwrap();
         assert!(snapped);
         assert!(aligned.distance(plane.point_at(4.0, 1.0)) < 1e-12);
         assert_eq!(
-            drawing.candidate(&plane, &project, pointer, false),
+            drawing.candidate(&plane, &project, pointer, false, DrawingSettings::default()),
             Some((target, true))
         );
 
@@ -524,7 +587,7 @@ mod tests {
             geom: SceneGeom::Point(target),
         }]);
         assert_eq!(
-            drawing.candidate(&plane, &project, pointer, true),
+            drawing.candidate(&plane, &project, pointer, true, DrawingSettings::default()),
             Some((target, true))
         );
     }

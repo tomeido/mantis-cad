@@ -17,6 +17,39 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DrawingSettings {
+    pub grid_spacing: f64,
+    pub snap_spacing: f64,
+    pub ortho_angle: f64,
+    pub show_grid: bool,
+}
+
+impl Default for DrawingSettings {
+    fn default() -> Self {
+        Self {
+            grid_spacing: 1.0,
+            snap_spacing: 1.0,
+            ortho_angle: 90.0,
+            show_grid: true,
+        }
+    }
+}
+
+impl DrawingSettings {
+    pub fn validate(self) -> Result<(), String> {
+        if !(1e-9..=1e9).contains(&self.grid_spacing) || !(1e-9..=1e9).contains(&self.snap_spacing)
+        {
+            return Err("Grid and snap spacing must be between 1e-9 and 1e9 model units.".into());
+        }
+        if !(1e-6..=180.0).contains(&self.ortho_angle) {
+            return Err("OrthoAngle must be between 0.000001 and 180 degrees.".into());
+        }
+        Ok(())
+    }
+}
+
 // ---------------------------------------------------------------------------
 // colors
 // ---------------------------------------------------------------------------
@@ -924,7 +957,7 @@ impl Renderer {
         &self,
         gl: &glow::Context,
         mvp: &[f32; 16],
-        grid_mvp: &[f32; 16],
+        grid_mvp: Option<&[f32; 16]>,
         camera_eye: Vec3,
         surface_display: SurfaceDisplay,
         stripe_density: f32,
@@ -962,9 +995,11 @@ impl Renderer {
                 if i == self.static_batches.len() {
                     gl.depth_mask(true);
                 }
-                if i < 2 {
-                    let projection = if i == 0 { grid_mvp } else { mvp };
+                if i == 0 {
+                    let Some(projection) = grid_mvp else { continue };
                     gl.uniform_matrix_4_f32_slice(self.u_mvp.as_ref(), false, projection);
+                } else if i == 1 {
+                    gl.uniform_matrix_4_f32_slice(self.u_mvp.as_ref(), false, mvp);
                 }
                 gl.uniform_4_f32(
                     self.u_color.as_ref(),
@@ -1092,6 +1127,7 @@ pub struct ViewportPanel {
     pub camera: Camera,
     pub construction_planes: ConstructionPlanes,
     pub ortho: bool,
+    pub drawing_settings: DrawingSettings,
     drawing: Drawing,
     pub shared: Arc<Mutex<ViewportShared>>,
     pub stats: SceneStats,
@@ -1106,6 +1142,7 @@ impl ViewportPanel {
             camera: Camera::default(),
             construction_planes: ConstructionPlanes::new(),
             ortho: false,
+            drawing_settings: DrawingSettings::default(),
             drawing: Drawing::default(),
             shared: ViewportShared::new(),
             stats: SceneStats::default(),
@@ -1130,10 +1167,15 @@ impl ViewportPanel {
 
     /// Draw the viewport into the given ui (fills the available rect).
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<ViewportEvent> {
-        if ui.ctx().memory(|memory| memory.focused().is_none())
-            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::F8))
-        {
-            self.ortho = !self.ortho;
+        if ui.ctx().memory(|memory| memory.focused().is_none()) {
+            ui.input_mut(|input| {
+                if input.consume_key(egui::Modifiers::NONE, egui::Key::F7) {
+                    self.drawing_settings.show_grid = !self.drawing_settings.show_grid;
+                }
+                if input.consume_key(egui::Modifiers::NONE, egui::Key::F8) {
+                    self.ortho = !self.ortho;
+                }
+            });
         }
         let previous_view = self.camera.view;
         ui.horizontal_wrapped(|ui| {
@@ -1149,7 +1191,10 @@ impl ViewportPanel {
             self.drawing.toolbar(ui, &self.scene);
             if self.ortho || self.drawing.tool.draws_segments() {
                 ui.toggle_value(&mut self.ortho, "Ortho")
-                    .on_hover_text("Align line segments to the drawing plane axes. F8 toggles. Hold Shift to reverse temporarily.");
+                    .on_hover_text(format!(
+                        "Restrict line segments to {}° increments. F8 toggles. Hold Shift to reverse temporarily.",
+                        self.drawing_settings.ortho_angle
+                    ));
             }
             ui.separator();
             ui.selectable_value(&mut self.surface_display, SurfaceDisplay::Shaded, "Shaded");
@@ -1193,7 +1238,13 @@ impl ViewportPanel {
         if event.is_none() && response.clicked_by(egui::PointerButton::Primary) {
             if let Some(pointer) = response.interact_pointer_pos() {
                 if drawing {
-                    event = match self.drawing.candidate(&plane, &project, pointer, ortho) {
+                    event = match self.drawing.candidate(
+                        &plane,
+                        &project,
+                        pointer,
+                        ortho,
+                        self.drawing_settings,
+                    ) {
                         Some((point, _)) => match self.drawing.place(point, &plane) {
                             Ok(action) => action.map(ViewportEvent::Draw),
                             Err(error) => Some(ViewportEvent::InvalidDraw(error)),
@@ -1238,7 +1289,11 @@ impl ViewportPanel {
         let aspect = (rect.width() / rect.height().max(1.0)) as f64;
         let view_projection = self.camera.view_proj(aspect);
         let mvp = mat4_to_f32(&view_projection);
-        let grid_mvp = mat4_to_f32(&(view_projection * construction_plane::transform(&plane)));
+        let grid_mvp = self.drawing_settings.show_grid.then(|| {
+            let spacing = self.drawing_settings.grid_spacing;
+            let scale = Mat4::scaling(Vec3::new(spacing, spacing, 1.0));
+            mat4_to_f32(&(view_projection * construction_plane::transform(&plane) * scale))
+        });
         let camera_eye = self.camera.eye();
         let surface_display = self.surface_display;
         let stripe_density = self.stripe_density;
@@ -1266,7 +1321,7 @@ impl ViewportPanel {
                 r.paint(
                     gl,
                     &mvp,
-                    &grid_mvp,
+                    grid_mvp.as_ref(),
                     camera_eye,
                     surface_display,
                     stripe_density,
@@ -1308,10 +1363,10 @@ impl ViewportPanel {
         );
         if self.drawing.tool != Tool::Select {
             let project = ViewportProjection::new(&self.camera, rect);
-            if let Some(candidate) = response
-                .hover_pos()
-                .and_then(|pointer| self.drawing.candidate(&plane, &project, pointer, ortho))
-            {
+            if let Some(candidate) = response.hover_pos().and_then(|pointer| {
+                self.drawing
+                    .candidate(&plane, &project, pointer, ortho, self.drawing_settings)
+            }) {
                 self.drawing.preview(&painter, &project, candidate, &plane);
             }
         }
@@ -1354,6 +1409,77 @@ impl ViewportPanel {
         };
         Ok(())
     }
+
+    pub fn set_grid(&mut self, options: &[&str]) -> Result<String, String> {
+        let mut settings = self.drawing_settings;
+        let spacing = |value: &str| {
+            value
+                .parse::<f64>()
+                .map_err(|_| "Grid spacing must be a number.")
+        };
+        match options {
+            [] => {}
+            [mode] if mode.eq_ignore_ascii_case("show") => settings.show_grid = true,
+            [mode] if mode.eq_ignore_ascii_case("hide") => settings.show_grid = false,
+            [mode] if mode.eq_ignore_ascii_case("reset") => {
+                settings.grid_spacing = 1.0;
+                settings.snap_spacing = 1.0;
+                settings.show_grid = true;
+            }
+            [value] => {
+                let value = spacing(value)?;
+                settings.grid_spacing = value;
+                settings.snap_spacing = value;
+            }
+            [option, value]
+                if option.eq_ignore_ascii_case("lines")
+                    || option.eq_ignore_ascii_case("minorlinespacing") =>
+            {
+                settings.grid_spacing = spacing(value)?;
+            }
+            [option, value]
+                if option.eq_ignore_ascii_case("snap")
+                    || option.eq_ignore_ascii_case("snapspacing") =>
+            {
+                settings.snap_spacing = spacing(value)?;
+            }
+            _ => {
+                return Err(
+                    "Use Grid with spacing, lines spacing, snap spacing, show, hide, or reset."
+                        .into(),
+                )
+            }
+        }
+        settings.validate()?;
+        self.drawing_settings = settings;
+        Ok(format!(
+            "Grid {}. Line spacing {}. Snap spacing {}.",
+            if settings.show_grid {
+                "shown"
+            } else {
+                "hidden"
+            },
+            settings.grid_spacing,
+            settings.snap_spacing
+        ))
+    }
+
+    pub fn set_ortho_angle(&mut self, options: &[&str]) -> Result<String, String> {
+        let mut settings = self.drawing_settings;
+        match options {
+            [] => {}
+            [value] if value.eq_ignore_ascii_case("reset") => settings.ortho_angle = 90.0,
+            [value] => {
+                settings.ortho_angle = value
+                    .parse()
+                    .map_err(|_| "Enter an OrthoAngle in degrees.")?
+            }
+            _ => return Err("Enter one OrthoAngle in degrees or use reset.".into()),
+        }
+        settings.validate()?;
+        self.drawing_settings = settings;
+        Ok(format!("Ortho angle {}°", settings.ortho_angle))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1367,6 +1493,30 @@ mod tests {
     use mantis_graph::{GraphOp, ParamValue};
 
     const EPS: f64 = 1e-9;
+
+    #[test]
+    fn grid_controls_change_individual_settings_and_round_trip() {
+        let mut viewport = ViewportPanel::new();
+        viewport.set_grid(&["0.5"]).unwrap();
+        viewport.set_grid(&["lines", "2"]).unwrap();
+        viewport.set_grid(&["hide"]).unwrap();
+        viewport.set_ortho_angle(&["30"]).unwrap();
+        assert!(viewport.set_grid(&["snap", "0"]).is_err());
+        assert!(viewport.set_ortho_angle(&["NaN"]).is_err());
+        let settings = viewport.drawing_settings;
+        assert_eq!(settings.grid_spacing, 2.0);
+        assert_eq!(settings.snap_spacing, 0.5);
+        assert!(!settings.show_grid);
+        assert_eq!(settings.ortho_angle, 30.0);
+        let json = serde_json::to_string(&settings).unwrap();
+        assert_eq!(
+            serde_json::from_str::<DrawingSettings>(&json).unwrap(),
+            settings
+        );
+        viewport.set_grid(&["reset"]).unwrap();
+        assert_eq!(viewport.drawing_settings.grid_spacing, 1.0);
+        assert_eq!(viewport.drawing_settings.ortho_angle, 30.0);
+    }
 
     #[test]
     fn camera_eye_positions() {
