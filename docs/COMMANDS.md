@@ -198,6 +198,8 @@ XZ, YZ, XY에 해당하는 평면을 사용합니다.
 `SetPt z 5`는 선택된 점·곡선·메시의 Z 좌표를 5로 맞추고 X와 Y는 유지합니다.
 축을 여러 개 지정하면 축 순서대로 값을 입력합니다. `CPlane`을 붙이면 현재 작업 평면
 좌표를 쓰고, 끝에 `Copy`를 붙이면 원본을 남깁니다.
+뷰포트에서는 **SetPt** 도구를 열고 맞출 축을 고른 뒤 클릭하거나 스냅으로 기준점을
+지정할 수 있습니다. 포인터 옆에 현재 작업 평면의 좌표가 표시됩니다.
 [Rhino SetPt 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/setpt.htm)
 
 같은 평면의 닫힌 곡선 2개 이상을 선택하고 `CurveBoolean Union` 또는

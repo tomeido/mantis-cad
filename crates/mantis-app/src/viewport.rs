@@ -14,6 +14,7 @@ mod snapping;
 
 use crate::state::Document;
 pub use construction_plane::{ConstructionPlanes, NamedConstructionPlanes};
+pub(crate) use drawing::CoordinateAxes;
 use drawing::{Drawing, Tool};
 use edge_overlay::EdgeOverlay;
 use mantis_graph::{EvalOutput, Graph, NodeId, Value};
@@ -1585,7 +1586,8 @@ impl ViewportPanel {
         let project = ViewportProjection::new(&self.camera, rect);
         let drawing = self.drawing.tool != Tool::Select;
         let enter = (self.drawing.tool.accepts_point_sequence()
-            || (self.drawing.tool.transforms_objects() && self.drawing.tool != Tool::Mirror))
+            || (self.drawing.tool.transforms_objects()
+                && !matches!(self.drawing.tool, Tool::Mirror | Tool::SetPoint)))
             && ui.ctx().memory(|memory| memory.focused().is_none())
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         let mut event = if let Some((layer, visible)) = layer_visibility {

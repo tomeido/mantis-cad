@@ -1288,13 +1288,24 @@ pub(crate) fn execute(
     execute_in_layer(doc, selection, input, None)
 }
 
-pub(crate) fn execute_in_layer(
+#[cfg(test)]
+fn execute_in_layer(
     doc: &mut Document,
     selection: &BTreeSet<NodeId>,
     input: &str,
     layer: Option<NodeId>,
 ) -> Result<CommandResult, String> {
     execute_with_context(doc, selection, input, None, None, None, layer)
+}
+
+pub(crate) fn execute_viewport_command(
+    doc: &mut Document,
+    selection: &BTreeSet<NodeId>,
+    input: &str,
+    plane: mantis_kernel::Plane,
+    layer: Option<NodeId>,
+) -> Result<CommandResult, String> {
+    execute_with_context(doc, selection, input, None, None, Some(plane), layer)
 }
 
 #[derive(Default)]
@@ -1616,16 +1627,9 @@ fn execute_with_context(
             let Some((axis, coordinates)) = args.split_first() else {
                 return Err("Use SetPt with axes followed by their coordinates.".into());
             };
-            let mask = match axis.to_ascii_lowercase().as_str() {
-                "x" => [true, false, false],
-                "y" => [false, true, false],
-                "z" => [false, false, true],
-                "xy" => [true, true, false],
-                "xz" => [true, false, true],
-                "yz" => [false, true, true],
-                "xyz" => [true, true, true],
-                _ => return Err("SetPt axes must be x, y, z, xy, xz, yz, or xyz.".into()),
-            };
+            let mask = crate::viewport::CoordinateAxes::parse(axis)
+                .ok_or("SetPt axes must be x, y, z, xy, xz, yz, or xyz.")?
+                .mask();
             let (coordinates, local) = match coordinates.split_last() {
                 Some((mode, rest)) if mode.eq_ignore_ascii_case("cplane") => (rest, true),
                 Some((mode, rest)) if mode.eq_ignore_ascii_case("world") => (rest, false),

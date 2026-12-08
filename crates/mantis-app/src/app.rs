@@ -2206,10 +2206,11 @@ impl eframe::App for MantisApp {
                 let selection = action.sources().cloned().unwrap_or_default();
                 let keep_selection = action.preserves_selection();
                 let layer = self.viewport.active_layer(&self.doc.graph);
-                match crate::commands::execute_in_layer(
+                match crate::commands::execute_viewport_command(
                     &mut self.doc,
                     &selection,
                     &action.command(),
+                    self.viewport.construction_plane(),
                     layer,
                 ) {
                     Ok(result) => {
