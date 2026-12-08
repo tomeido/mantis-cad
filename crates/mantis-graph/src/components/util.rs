@@ -83,6 +83,38 @@ pub(crate) fn curve(inputs: &[Value], i: usize, name: &str) -> Result<Arc<Curve>
 }
 
 /// Check geometry before/after operations that can amplify user input.
+fn finite_curve(curve: &Curve) -> bool {
+    match curve {
+        Curve::Line { a, b } => a.is_finite() && b.is_finite(),
+        Curve::Polyline { points, .. } => points.iter().all(|p| p.is_finite()),
+        Curve::Circle { plane, radius } => {
+            plane.origin.is_finite()
+                && plane.x_axis.is_finite()
+                && plane.y_axis.is_finite()
+                && radius.is_finite()
+        }
+        Curve::Arc {
+            plane,
+            radius,
+            start_angle,
+            end_angle,
+        } => {
+            plane.origin.is_finite()
+                && plane.x_axis.is_finite()
+                && plane.y_axis.is_finite()
+                && radius.is_finite()
+                && start_angle.is_finite()
+                && end_angle.is_finite()
+        }
+        Curve::Nurbs(n) => {
+            n.control_points.iter().all(|p| p.is_finite())
+                && n.weights.iter().all(|v| v.is_finite())
+                && n.knots.iter().all(|v| v.is_finite())
+        }
+        Curve::PolyCurve(poly) => poly.segments().iter().all(finite_curve),
+    }
+}
+
 /// Curve parameters are inspected directly; sampling can miss invalid data.
 pub(crate) fn finite_geometry(value: &Value) -> Result<(), String> {
     let valid_plane =
@@ -90,27 +122,7 @@ pub(crate) fn finite_geometry(value: &Value) -> Result<(), String> {
     let valid = match value {
         Value::Vector(v) => v.is_finite(),
         Value::Plane(p) => valid_plane(p),
-        Value::Curve(c) => match &**c {
-            Curve::Line { a, b } => a.is_finite() && b.is_finite(),
-            Curve::Polyline { points, .. } => points.iter().all(|p| p.is_finite()),
-            Curve::Circle { plane, radius } => valid_plane(plane) && radius.is_finite(),
-            Curve::Arc {
-                plane,
-                radius,
-                start_angle,
-                end_angle,
-            } => {
-                valid_plane(plane)
-                    && radius.is_finite()
-                    && start_angle.is_finite()
-                    && end_angle.is_finite()
-            }
-            Curve::Nurbs(n) => {
-                n.control_points.iter().all(|p| p.is_finite())
-                    && n.weights.iter().all(|v| v.is_finite())
-                    && n.knots.iter().all(|v| v.is_finite())
-            }
-        },
+        Value::Curve(c) => finite_curve(c),
         Value::Mesh(m) => {
             m.positions.iter().all(|p| p.is_finite()) && m.normals.iter().all(|p| p.is_finite())
         }

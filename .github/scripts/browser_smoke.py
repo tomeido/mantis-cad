@@ -444,6 +444,30 @@ def exercise_pending_reload(
     }
 
 
+def exercise_joined_profile(base_url: str, session_id: str, timeout: float) -> dict[str, int]:
+    baseline = saved_workspace(base_url, session_id)
+    assert baseline is not None
+    consumed = len(baseline["pending"])
+    results = {}
+    for command, component, expected in (
+        ("Rectangle 4 3", "rectangle", 1),
+        ("Explode", "list_item", 4),
+        ("Join", "join_curves", 1),
+        ("ExtrudeCrv 2", "extrude", 1),
+    ):
+        run_command(base_url, session_id, command, timeout)
+        state = wait_for_workspace(
+            base_url, session_id, timeout, f"{command} pending autosave",
+            lambda state: sum(
+                op.get("op") == "AddNode" and op.get("type_name") == component
+                for op in state["pending"][consumed:]
+            ) == expected,
+        )
+        consumed = len(state["pending"])
+        results[component] = expected
+    return results
+
+
 def install_save_failure(
     base_url: str, session_id: str, *, failure: str = "abort"
 ) -> None:
@@ -751,6 +775,9 @@ def main() -> int:
         state = wait_for_app(args.webdriver, session_id, args.timeout)
         logs = browser_logs(args.webdriver, session_id)
         state["reloadRecovery"] = exercise_pending_reload(
+            args.webdriver, session_id, args.timeout
+        )
+        state["joinedProfile"] = exercise_joined_profile(
             args.webdriver, session_id, args.timeout
         )
         state["saveFailure"] = exercise_save_failure(

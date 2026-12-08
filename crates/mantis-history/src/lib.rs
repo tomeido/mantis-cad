@@ -863,6 +863,7 @@ fn curve_kind(curve: &Curve) -> &'static str {
         Curve::Circle { .. } => "circle",
         Curve::Arc { .. } => "arc",
         Curve::Nurbs(_) => "nurbs",
+        Curve::PolyCurve(_) => "polycurve",
     }
 }
 
@@ -905,6 +906,13 @@ fn curve_fingerprint(curve: &Curve) -> String {
             hash_f64(&mut hasher, *radius);
             hash_f64(&mut hasher, *start_angle);
             hash_f64(&mut hasher, *end_angle);
+        }
+        Curve::PolyCurve(poly) => {
+            hasher.update([5, u8::from(poly.is_closed())]);
+            hash_len(&mut hasher, poly.segments().len());
+            for segment in poly.segments() {
+                hasher.update(curve_fingerprint(segment).as_bytes());
+            }
         }
         Curve::Nurbs(curve) => {
             hasher.update([4]);

@@ -26,6 +26,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 선 | `Line 0 0 0 10 0 0` | 시작점과 끝점 |
 | 폴리라인 | `Polyline 0 0 0 10 0 0 10 10 0` | 2~100개의 XYZ 점, 열린 곡선 |
 | NURBS 곡선 | `Curve 0 0 0 5 5 0 10 0 0` | 제어점, 보간점이 아님 |
+| 곡선 연결·분해 | `Join 0.001`, `Explode` | 선택 곡선의 끝점 연결 또는 폴리라인·복합 곡선의 세그먼트 분리 |
 | 원·호 | `Circle 5`, `Arc 5 0 180` | 원점의 XY 평면, 반지름·각도 |
 | 사각형 | `Rectangle 10 20` | 원점에서 양의 X/Y 방향, 너비·높이 |
 | 기본 입체 | `Box 10 20 30`, `Sphere 5` | 크기 또는 반지름 |
@@ -54,6 +55,18 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 Move·Rotate·Scale·Mirror·Reverse·배열은 원본 노드를 보존하고 그 미리보기를 숨깁니다.
 Copy는 원본 미리보기도 유지합니다. 실패한 명령은 일부 노드만 남기지 않습니다.
 
+연결할 선·호·NURBS를 선택하고 `Join`을 실행합니다. 기본 공차는 모델 단위로
+0.001이며 `Join 0.01`처럼 바꿀 수 있습니다. 연결된 곡선은 필요할 때 방향을
+뒤집고 복합 곡선으로 묶습니다. 공차 안에 남은 간격은 짧은 선으로 메워 원래 곡선
+형상을 보존합니다. 어느 끝점에 연결할지 모호한 분기점은 연결하지 않습니다.
+닫힌 결과는 `PlanarSrf`와 `ExtrudeCrv`의 프로파일로 사용할 수 있습니다.
+
+`Explode`로 폴리라인과 복합 곡선의 세그먼트를 각각 선택할 수 있습니다.
+두 명령 모두 원본 노드를 숨기고 이전 입력과 연결은 유지합니다. 여러 결과가 나오면
+명령 실행 시점의 각 위치에 **List Item** 노드를 만듭니다. 원본 수정으로 결과 수가
+바뀌면 **Join Curves** 또는 **Explode Curves**의 전체 출력에서 필요한 항목을 다시 연결합니다.
+명령 하나에서 최대 256개 결과를 만들 수 있습니다.
+
 Loft의 단면 순서는 노드 위치의 위→아래, 같은 높이에서는 왼쪽→오른쪽입니다.
 예를 들어 `Circle 2` → `Copy 0 0 5`로 두 단면을 만들고 두 출력 노드를 함께 선택한 뒤
 `Loft`를 실행합니다. 필요하면 단면 노드 위치 또는 곡선 방향을 조정합니다.
@@ -79,7 +92,7 @@ CATIA식 모델 탐색·주요 치수 편집과 Alias식 제브라·곡선 품�
 
 ## Grasshopper식 노드
 
-**43종의 명령과 86종의 컴포넌트**를 제공합니다.
+**45종의 명령과 88종의 컴포넌트**를 제공합니다.
 0.2.0에는 메시 Boolean 3종, 평면 Trim/Split, CAD Geometry, Stored List를 추가했습니다.
 캔버스 추가 메뉴에서 이름 또는 카테고리로 검색하고 출력 포트를 입력 포트에 연결합니다.
 
@@ -90,6 +103,8 @@ CATIA식 모델 탐색·주요 치수 편집과 Alias식 제브라·곡선 품�
 | `blend_curve` | 두 곡선의 끝→시작을 잇는 3차 접선 블렌드 |
 | `rectangle` | 평면·너비·높이로 닫힌 사각형 곡선 생성 |
 | `end_points` | 곡선의 시작점·끝점 출력 |
+| `join_curves` | 공차 안에서 끝점을 연결하고 나머지 곡선을 함께 출력 |
+| `explode_curves` | 편집 가능한 세그먼트 목록 출력 |
 | `reverse_curve` | 곡선 종류를 유지하면서 방향 반전 |
 | `array_linear` | 원본부터 일정 벡터 간격으로 형상 복제 |
 | `array_polar` | 평면 원점·법선 기준으로 회전 복제 |
@@ -137,7 +152,9 @@ Loft는 단면 사이를 연결한 메시이며 Rhino의 모든 로프트 옵션
 [Circle](https://docs.mcneel.com/rhino/8/help/en-us/commands/circle.htm),
 [ExtrudeCrv](https://docs.mcneel.com/rhino/8/help/en-us/commands/extrudecrv.htm),
 [Loft](https://docs.mcneel.com/rhino/8/help/en-us/commands/loft.htm),
-[Array](https://docs.mcneel.com/rhino/8/help/en-us/commands/array.htm)를 참고했습니다.
+[Array](https://docs.mcneel.com/rhino/8/help/en-us/commands/array.htm),
+[Join](https://docs.mcneel.com/rhino/8/help/en-us/commands/joincopy.htm),
+[Explode](https://docs.mcneel.com/rhino/8/help/en-us/commands/explode.htm)를 참고했습니다.
 리스트 처리 방식은
 [Grasshopper 데이터 구조 가이드](https://developer.rhino3d.com/guides/grasshopper/gh-algorithms-and-data-structures/data-structures/)
 및 [Data Trees 설명](https://developer.rhino3d.com/en/guides/grasshopper/the-why-and-how-of-data-trees/)을

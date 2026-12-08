@@ -20,7 +20,8 @@
 //!            arc(plane,radius,a0,a1) · nurbs_curve(points,degree,closed) ·
 //!            divide_curve(curve,n -> points) · eval_curve(curve,t -> point,
 //!            tangent) · curve_length · rectangle(plane,x,y) ·
-//!            end_points(curve -> start,end) · reverse_curve
+//!            end_points(curve -> start,end) · reverse_curve ·
+//!            join_curves(curves,tolerance) · explode_curves(curves -> segments)
 //!            curve_comb(curve,samples,scale -> comb,curvature,valid) ·
 //!            curve_continuity(a,b,gap_tol,angle_tol,
 //!            curvature_tol -> gap,angle,curvature_delta,g0,g1,g2) ·

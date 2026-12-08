@@ -7,8 +7,10 @@
 //! * `Circle`/`Arc`: angular (t linear in angle) — evaluation is exact.
 //! * `Nurbs`: t mapped linearly onto the active knot domain
 //!   `[knots[degree], knots[n]]`, evaluated with rational de Boor.
+//! * `PolyCurve`: equal parameter intervals for each exact constituent curve.
 
 use crate::math::{BBox, Mat4, Plane, Vec3, EPS};
+use crate::polycurve::PolyCurve;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -34,6 +36,7 @@ pub enum Curve {
         end_angle: f64,
     },
     Nurbs(NurbsCurve),
+    PolyCurve(PolyCurve),
 }
 
 /// Non-rational-capable NURBS curve (weights supported).
@@ -175,10 +178,9 @@ impl NurbsCurve {
     }
 
     /// (normalized parameter, point, cumulative chord length), ordered by t.
-    fn arc_length_table(&self) -> Vec<(f64, Vec3, f64)> {
+    fn arc_length_table(&self, max_samples: usize) -> Vec<(f64, Vec3, f64)> {
         use std::collections::VecDeque;
-        const MAX_SAMPLES: usize = 16_385;
-        const MAX_SEEDS: usize = 4097;
+        let max_seeds = 4097.min(max_samples);
         let n = self.control_points.len();
         let p = self.degree.min(n.saturating_sub(1));
         let valid_knots = n >= 2
@@ -202,11 +204,11 @@ impl NurbsCurve {
                 for knot in self.knots[p + 1..n].iter().copied() {
                     if knot > lo && knot < self.knots[n] {
                         seeds.push((knot - lo) / extent);
-                        if seeds.len() > MAX_SEEDS {
+                        if seeds.len() > max_seeds {
                             // Keep the allocation and subdivision work bounded
                             // even for externally supplied, extremely dense knots.
-                            seeds = (0..MAX_SEEDS)
-                                .map(|i| i as f64 / (MAX_SEEDS - 1) as f64)
+                            seeds = (0..max_seeds)
+                                .map(|i| i as f64 / (max_seeds - 1) as f64)
                                 .collect();
                             break;
                         }
@@ -222,7 +224,7 @@ impl NurbsCurve {
             .map(|s| (s[0].0, s[0].1, s[1].0, s[1].1, 0u8))
             .collect();
         let tolerance = (BBox::from_points(&self.control_points).diagonal() * 1e-7).max(1e-10);
-        while samples.len() < MAX_SAMPLES {
+        while samples.len() < max_samples {
             let Some((t0, a, t1, b, depth)) = pending.pop_front() else {
                 break;
             };
@@ -395,6 +397,100 @@ fn conformal_in_plane(m: &Mat4, plane: &Plane) -> Option<(Vec3, Vec3, f64)> {
 }
 
 impl Curve {
+    /// Reverse the parameter direction exactly, retaining the closed-curve seam.
+    pub fn reversed(&self) -> Result<Curve, String> {
+        Ok(match self {
+            Curve::Line { a, b } => Curve::Line { a: *b, b: *a },
+            Curve::Polyline { points, closed } => {
+                let mut points = points.clone();
+                // With an implicit closing segment, keep the first point as the
+                // seam. Explicitly duplicated endpoints already reverse exactly.
+                if *closed && points.len() > 1 && points[0].distance(points[points.len() - 1]) > EPS
+                {
+                    points[1..].reverse();
+                } else {
+                    points.reverse();
+                }
+                Curve::Polyline {
+                    points,
+                    closed: *closed,
+                }
+            }
+            Curve::Circle { plane, radius } => {
+                let mut plane = *plane;
+                plane.y_axis = -plane.y_axis;
+                Curve::Circle {
+                    plane,
+                    radius: *radius,
+                }
+            }
+            Curve::Arc {
+                plane,
+                radius,
+                start_angle,
+                end_angle,
+            } => Curve::Arc {
+                plane: *plane,
+                radius: *radius,
+                start_angle: *end_angle,
+                end_angle: *start_angle,
+            },
+            Curve::Nurbs(nurbs) => {
+                let mut n = nurbs.clone();
+                let count = n.control_points.len();
+                if count < 2
+                    || n.degree == 0
+                    || n.degree >= count
+                    || n.knots.len() != count + n.degree + 1
+                    || n.weights.len() != count
+                    || !n.knots.windows(2).all(|w| w[0] <= w[1])
+                    || n.knots[count] <= n.knots[n.degree]
+                    || n.weights.iter().any(|w| *w <= 0.0)
+                {
+                    return Err(
+                        "reverse_curve: malformed NURBS control points, weights or knots".into(),
+                    );
+                }
+                let first = n.knots[0];
+                let last = n.knots[n.knots.len() - 1];
+                n.control_points.reverse();
+                n.weights.reverse();
+                n.knots = n.knots.iter().rev().map(|k| first + (last - k)).collect();
+                Curve::Nurbs(n)
+            }
+            Curve::PolyCurve(poly) => Curve::PolyCurve(PolyCurve::new(
+                poly.segments()
+                    .iter()
+                    .rev()
+                    .map(Curve::reversed)
+                    .collect::<Result<_, _>>()?,
+                poly.is_closed(),
+            )?),
+        })
+    }
+
+    /// Return each independently editable part, preserving traversal order.
+    /// A closed polyline contributes its closing edge.
+    pub fn exploded(&self) -> Vec<Curve> {
+        match self {
+            Curve::PolyCurve(poly) => poly.segments().to_vec(),
+            Curve::Polyline { points, closed } => {
+                let mut points = polyline_effective(points, *closed);
+                points.dedup();
+                let segments: Vec<_> = points
+                    .windows(2)
+                    .map(|p| Curve::Line { a: p[0], b: p[1] })
+                    .collect();
+                if segments.is_empty() {
+                    vec![self.clone()]
+                } else {
+                    segments
+                }
+            }
+            _ => vec![self.clone()],
+        }
+    }
+
     /// Point at normalized parameter t in [0,1] (clamped).
     pub fn point_at(&self, t: f64) -> Vec3 {
         let t = if t.is_finite() {
@@ -421,6 +517,10 @@ impl Curve {
                 plane.point_at(radius * th.cos(), radius * th.sin())
             }
             Curve::Nurbs(nc) => nc.point_at(t),
+            Curve::PolyCurve(poly) => {
+                let (index, local) = poly.segment_parameter(t);
+                poly.segments()[index].point_at(local)
+            }
         }
     }
 
@@ -453,6 +553,10 @@ impl Curve {
                 ((plane.x_axis * (-th.sin()) + plane.y_axis * th.cos()) * (*radius * sweep))
                     .normalized()
             }
+            Curve::PolyCurve(poly) => {
+                let (index, local) = poly.segment_parameter(t);
+                poly.segments()[index].tangent_at(local)
+            }
             Curve::Nurbs(_) => {
                 let h = 1e-5;
                 let a = self.point_at((t - h).max(0.0));
@@ -478,6 +582,7 @@ impl Curve {
                 end_angle,
                 ..
             } => (end_angle - start_angle).abs() * radius.abs(),
+            Curve::PolyCurve(poly) => poly.segments().iter().map(Curve::length).sum(),
             Curve::Nurbs(_) => {
                 let n = 256;
                 let mut acc = 0.0;
@@ -511,6 +616,7 @@ impl Curve {
                 end_angle,
                 ..
             } => (end_angle - start_angle).abs() >= std::f64::consts::TAU - 1e-9,
+            Curve::PolyCurve(poly) => poly.is_closed(),
             Curve::Nurbs(nc) => {
                 let a = nc.point_at(0.0);
                 let b = nc.point_at(1.0);
@@ -548,6 +654,7 @@ impl Curve {
     /// midpoint deviation of 1e-7 of the control-point bounding-box diagonal
     /// (at least 1e-10 model units), with at most 16,385 table samples and
     /// subdivision depth 24.
+    /// Polycurves combine their constituent arc lengths with a shared sample budget.
     /// This is a numerical approximation, not a certified error bound; the
     /// subdivision cap can reduce accuracy on extreme weights or dense knots.
     /// Returned points are evaluated on the NURBS, rather than on its chords.
@@ -556,16 +663,62 @@ impl Curve {
         if n == 0 {
             return Vec::new();
         }
+        if let Curve::PolyCurve(poly) = self {
+            const COMPOSITE_SAMPLE_BUDGET: usize = 131_072;
+            let nurbs_count = poly
+                .segments()
+                .iter()
+                .filter(|c| matches!(c, Curve::Nurbs(_)))
+                .count();
+            let per_nurbs = (COMPOSITE_SAMPLE_BUDGET / nurbs_count.max(1)).clamp(33, 16_385);
+            let mut ends = vec![0.0];
+            let tables: Vec<_> = poly
+                .segments()
+                .iter()
+                .map(|segment| {
+                    let table = match segment {
+                        Curve::Nurbs(nurbs) => Some(nurbs.arc_length_table(per_nurbs)),
+                        _ => None,
+                    };
+                    let length = table
+                        .as_ref()
+                        .and_then(|t| t.last())
+                        .map_or_else(|| segment.length(), |s| s.2);
+                    ends.push(ends.last().unwrap() + length);
+                    table
+                })
+                .collect();
+            let total = *ends.last().unwrap();
+            if !total.is_finite() || total <= 0.0 {
+                return self.tessellate(n);
+            }
+            let count = if poly.is_closed() { n } else { n + 1 };
+            return (0..count)
+                .map(|i| {
+                    if i == 0 || i == n {
+                        return self.point_at(i as f64 / n as f64);
+                    }
+                    let target = total * (i as f64 / n as f64);
+                    let index =
+                        (ends.partition_point(|end| *end <= target) - 1).min(tables.len() - 1);
+                    let curve = &poly.segments()[index];
+                    let distance = target - ends[index];
+                    curve.point_at(tables[index].as_ref().map_or_else(
+                        || distance / (ends[index + 1] - ends[index]),
+                        |table| length_parameter(table, distance),
+                    ))
+                })
+                .collect();
+        }
         let Curve::Nurbs(curve) = self else {
             return self.tessellate(n);
         };
         let count = if self.is_closed() { n } else { n + 1 };
-        let table = curve.arc_length_table();
+        let table = curve.arc_length_table(16_385);
         let total = table.last().map(|s| s.2).unwrap_or(0.0);
         if !total.is_finite() || total <= 0.0 {
             return vec![curve.point_at(0.0); count];
         }
-        let mut segment = 1;
         (0..count)
             .map(|i| {
                 if i == 0 {
@@ -574,20 +727,23 @@ impl Curve {
                 if i == n {
                     return table.last().unwrap().1;
                 }
-                let target = total * (i as f64 / n as f64);
-                while segment + 1 < table.len() && table[segment].2 < target {
-                    segment += 1;
-                }
-                let (t0, _, l0) = table[segment - 1];
-                let (t1, _, l1) = table[segment];
-                let fraction = if l1 > l0 {
-                    ((target - l0) / (l1 - l0)).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                curve.point_at(t0 + (t1 - t0) * fraction)
+                curve.point_at(length_parameter(&table, total * (i as f64 / n as f64)))
             })
             .collect()
+    }
+
+    /// Estimated bytes for numeric curve data.
+    pub fn approx_byte_size(&self) -> usize {
+        match self {
+            Curve::Line { .. } => 48,
+            Curve::Polyline { points, .. } => points.len() * 24 + 1,
+            Curve::Circle { .. } => 80,
+            Curve::Arc { .. } => 96,
+            Curve::Nurbs(n) => {
+                n.control_points.len() * 24 + n.weights.len() * 8 + n.knots.len() * 8 + 8
+            }
+            Curve::PolyCurve(poly) => poly.segments().iter().map(Curve::approx_byte_size).sum(),
+        }
     }
 
     /// Transform the curve. Defining points are transformed directly.
@@ -642,6 +798,7 @@ impl Curve {
                 }
             },
             Curve::Nurbs(nc) => Curve::Nurbs(transform_nurbs(nc, m)),
+            Curve::PolyCurve(poly) => Curve::PolyCurve(poly.transformed(m)),
         }
     }
 
@@ -664,6 +821,17 @@ impl Curve {
                 b.include(plane.origin + e);
                 b
             }
+            Curve::PolyCurve(poly) => {
+                let mut bounds = BBox::EMPTY;
+                for segment in poly.segments() {
+                    let b = segment.bbox();
+                    if !b.is_empty() {
+                        bounds.include(b.min);
+                        bounds.include(b.max);
+                    }
+                }
+                bounds
+            }
             Curve::Arc { .. } | Curve::Nurbs(_) => {
                 let mut b = BBox::EMPTY;
                 for i in 0..=128 {
@@ -673,6 +841,20 @@ impl Curve {
             }
         }
     }
+}
+
+fn length_parameter(table: &[(f64, Vec3, f64)], distance: f64) -> f64 {
+    let index = table
+        .partition_point(|point| point.2 < distance)
+        .clamp(1, table.len() - 1);
+    let (t0, _, l0) = table[index - 1];
+    let (t1, _, l1) = table[index];
+    let fraction = if l1 > l0 {
+        ((distance - l0) / (l1 - l0)).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    t0 + (t1 - t0) * fraction
 }
 
 /// Transform a NURBS curve's control points (weights/knots unchanged) —
@@ -1029,7 +1211,7 @@ mod tests {
             weights: vec![1e-12, 1e12, 1e-12],
             knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
         };
-        assert!(curve.arc_length_table().len() <= 16_385);
+        assert!(curve.arc_length_table(16_385).len() <= 16_385);
         let degenerate = Curve::Nurbs(NurbsCurve::from_points(&[Vec3::X; 4], 3, false).unwrap());
         assert!(degenerate
             .divide(4)

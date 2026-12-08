@@ -266,6 +266,7 @@ pub fn pick_scene(
             SceneGeom::Curve(curve) => {
                 let mut points = match curve.as_ref() {
                     Curve::Line { a, b } => vec![*a, *b],
+                    Curve::PolyCurve(poly) => poly.tessellate(CURVE_SEGS),
                     _ => curve.tessellate(CURVE_SEGS),
                 };
                 if curve.is_closed() {
@@ -395,6 +396,7 @@ pub fn scene_byte_size(items: &[SceneItem]) -> usize {
             SceneGeom::Curve(c) => match c.as_ref() {
                 Curve::Polyline { points, .. } => points.len() * 24,
                 Curve::Nurbs(n) => n.control_points.len() * 32 + n.knots.len() * 8,
+                c @ Curve::PolyCurve(_) => c.approx_byte_size(),
                 _ => 64,
             },
             SceneGeom::Point(_) => 24,
@@ -548,6 +550,7 @@ pub fn build_batches(
                 // curvature comb teeth from producing redundant subdivisions.
                 let pts = match c.as_ref() {
                     Curve::Line { a, b } => vec![*a, *b],
+                    Curve::PolyCurve(poly) => poly.tessellate(CURVE_SEGS),
                     _ => c.tessellate(CURVE_SEGS),
                 };
                 stats.vertices += pts.len();

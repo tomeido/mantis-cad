@@ -3,7 +3,7 @@
 use super::{util, FnComponent};
 use crate::component::{Component, PortSpec};
 use crate::value::{Value, ValueKind};
-use mantis_kernel::{BBox, Curve};
+use mantis_kernel::BBox;
 use std::sync::Arc;
 
 /// Grow `b` by the extent of one value (recurses into lists).
@@ -44,21 +44,9 @@ pub(super) fn approx_size(v: &Value) -> usize {
         Value::Text(s) => s.len(),
         Value::Vector(_) => 24,
         Value::Plane(_) => 72,
-        Value::Curve(c) => curve_size(c),
+        Value::Curve(c) => c.approx_byte_size(),
         Value::Mesh(m) => m.approx_byte_size(),
         Value::List(l) => l.iter().map(approx_size).sum(),
-    }
-}
-
-fn curve_size(c: &Curve) -> usize {
-    match c {
-        Curve::Line { .. } => 48,
-        Curve::Polyline { points, .. } => points.len() * 24 + 1,
-        Curve::Circle { .. } => 80,
-        Curve::Arc { .. } => 96,
-        Curve::Nurbs(n) => {
-            n.control_points.len() * 24 + n.weights.len() * 8 + n.knots.len() * 8 + 8
-        }
     }
 }
 
