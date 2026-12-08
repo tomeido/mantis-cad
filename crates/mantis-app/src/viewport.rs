@@ -294,7 +294,7 @@ impl Camera {
     }
 
     /// Frame the given bounding box (no-op target reset if empty).
-    pub fn zoom_to_fit(&mut self, bbox: &BBox) {
+    pub fn zoom_to_fit(&mut self, bbox: &BBox, aspect: f64) {
         if bbox.is_empty() {
             self.target = Vec3::ZERO;
             self.distance = 14.0;
@@ -302,7 +302,8 @@ impl Camera {
         }
         self.target = bbox.center();
         let radius = (bbox.diagonal() * 0.5).max(0.001);
-        self.distance = (radius / (FOVY * 0.5).sin() * 1.15).clamp(0.1, 380.0);
+        let half_fov = ((FOVY * 0.5).tan() * aspect.clamp(0.05, 1.0)).atan();
+        self.distance = (radius / half_fov.sin() * 1.15).clamp(0.1, 380.0);
     }
 
     /// Combined projection * view matrix for the given aspect ratio.
@@ -339,6 +340,17 @@ pub enum SceneGeom {
 pub struct SceneItem {
     pub node: NodeId,
     pub geom: SceneGeom,
+}
+
+fn selection_bounds(items: &[SceneItem], selection: &BTreeSet<NodeId>) -> BBox {
+    items
+        .iter()
+        .filter(|item| selection.contains(&item.node))
+        .fold(BBox::EMPTY, |bbox, item| match &item.geom {
+            SceneGeom::Mesh(mesh) => bbox.union(mesh.bbox()),
+            SceneGeom::Curve(curve) => bbox.union(curve.bbox()),
+            SceneGeom::Point(point) => bbox.union(BBox::from_points([point])),
+        })
 }
 
 struct ViewportProjection {
@@ -1158,6 +1170,7 @@ pub struct ViewportPanel {
     pub stats: SceneStats,
     surface_display: SurfaceDisplay,
     stripe_density: f32,
+    last_aspect: f64,
     scene: Vec<SceneItem>,
 }
 
@@ -1175,6 +1188,7 @@ impl ViewportPanel {
             stats: SceneStats::default(),
             surface_display: SurfaceDisplay::default(),
             stripe_density: 14.0,
+            last_aspect: 1.0,
             scene: Vec::new(),
         }
     }
@@ -1271,6 +1285,64 @@ impl ViewportPanel {
             .collect())
     }
 
+    pub fn zoom_command(
+        &mut self,
+        selection: &BTreeSet<NodeId>,
+        options: &[&str],
+    ) -> Result<String, String> {
+        let factor = |value: &str| {
+            value
+                .parse::<f64>()
+                .ok()
+                .filter(|value| value.is_finite() && *value > 0.0)
+                .ok_or("Zoom factor must be a finite, positive number.")
+        };
+        let apply_factor = |camera: &mut Camera, value: f64| {
+            camera.distance = (camera.distance / value).clamp(0.05, 400.0);
+        };
+        let mode = options
+            .first()
+            .map_or_else(|| "extents".to_owned(), |mode| mode.to_ascii_lowercase());
+        let arguments = options.get(1..).unwrap_or_default();
+        let message = match (mode.as_str(), arguments) {
+            ("extents", []) => {
+                self.camera.zoom_to_fit(&self.stats.bbox, self.last_aspect);
+                "Framed the visible model."
+            }
+            ("selected", []) => {
+                let bbox = selection_bounds(&self.scene, selection);
+                if bbox.is_empty() {
+                    return Err("Select visible objects to frame.".into());
+                }
+                self.camera.zoom_to_fit(&bbox, self.last_aspect);
+                "Framed the selected objects."
+            }
+            ("factor", [value]) => {
+                apply_factor(&mut self.camera, factor(value)?);
+                "Adjusted viewport magnification."
+            }
+            ("in" | "out", []) => {
+                apply_factor(&mut self.camera, if mode == "in" { 2.0 } else { 0.5 });
+                "Adjusted viewport magnification."
+            }
+            ("target", [x, y, z, scale @ ..]) if scale.len() <= 1 => {
+                let coordinate = |value: &str| {
+                    value.parse::<f64>().ok().filter(|value| value.is_finite() && value.abs() <= 1e9)
+                        .ok_or("Zoom target coordinates must be finite and within ±1,000,000,000.")
+                };
+                let target = Vec3::new(coordinate(x)?, coordinate(y)?, coordinate(z)?);
+                let scale = scale.first().map(|value| factor(value)).transpose()?;
+                self.camera.target = target;
+                if let Some(value) = scale {
+                    apply_factor(&mut self.camera, value);
+                }
+                "Centered the viewport on the target."
+            }
+            _ => return Err("Use Zoom Extents, Selected, In, Out, Factor n, or Target x y z with an optional factor.".into()),
+        };
+        Ok(message.into())
+    }
+
     /// Draw the viewport into the given ui (fills the available rect).
     pub fn ui(
         &mut self,
@@ -1336,6 +1408,10 @@ impl ViewportPanel {
         }
         let plane = self.construction_plane();
         let rect = ui.available_rect_before_wrap();
+        let aspect = f64::from(rect.width()) / f64::from(rect.height());
+        if aspect.is_finite() && aspect > 0.0 {
+            self.last_aspect = aspect;
+        }
         let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
 
         // --- interaction -------------------------------------------------
@@ -1409,7 +1485,7 @@ impl ViewportPanel {
                 && ui.ctx().memory(|m| m.focused().is_none());
             if (!drawing && response.double_clicked()) || fit_key {
                 let bbox = self.stats.bbox;
-                self.camera.zoom_to_fit(&bbox);
+                self.camera.zoom_to_fit(&bbox, self.last_aspect);
             }
         }
 
@@ -1721,12 +1797,29 @@ mod tests {
     }
 
     #[test]
+    fn zoom_to_fit_accounts_for_a_narrow_viewport() {
+        let points = [Vec3::new(-5.0, -1.0, 0.0), Vec3::new(5.0, 1.0, 0.0)];
+        let bbox = BBox::from_points(&points);
+        for view in [CameraView::Top, CameraView::Perspective] {
+            let mut camera = Camera {
+                view,
+                ..Default::default()
+            };
+            camera.zoom_to_fit(&bbox, 0.35);
+            let transform = camera.view_proj(0.35);
+            assert!(points
+                .iter()
+                .all(|&p| transform.transform_point(p).x.abs() < 1.0));
+        }
+    }
+
+    #[test]
     fn zoom_to_fit_contains_bbox() {
         let mut bb = BBox::EMPTY;
         bb.include(Vec3::new(-3.0, -1.0, 0.0));
         bb.include(Vec3::new(5.0, 7.0, 4.0));
         let mut cam = Camera::default();
-        cam.zoom_to_fit(&bb);
+        cam.zoom_to_fit(&bb, 1.0);
         assert!((cam.target - bb.center()).length() < EPS);
         // Every corner projects inside the clip volume (x/y in [-1,1]).
         let m = cam.view_proj(1.0);
@@ -1739,7 +1832,7 @@ mod tests {
             }
         }
         // Empty bbox resets to default framing without NaNs.
-        cam.zoom_to_fit(&BBox::EMPTY);
+        cam.zoom_to_fit(&BBox::EMPTY, 1.0);
         assert!(cam.eye().is_finite());
     }
 
