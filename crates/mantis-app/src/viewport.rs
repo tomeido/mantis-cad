@@ -1435,7 +1435,7 @@ impl ViewportPanel {
         let project = ViewportProjection::new(&self.camera, rect);
         let drawing = self.drawing.tool != Tool::Select;
         let enter = (self.drawing.tool.accepts_point_sequence()
-            || self.drawing.tool.translates_objects())
+            || self.drawing.tool.transforms_objects())
             && ui.ctx().memory(|memory| memory.focused().is_none())
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         let mut event = if let Some(selection) = named_selection {
@@ -1444,7 +1444,7 @@ impl ViewportPanel {
             self.drawing.finish_sequence().map(ViewportEvent::Draw)
         } else if enter {
             self.drawing
-                .accept_translation(&self.scene)
+                .accept_transform(&self.scene)
                 .err()
                 .map(ViewportEvent::InvalidDraw)
         } else {
