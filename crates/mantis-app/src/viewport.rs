@@ -1641,6 +1641,29 @@ impl ViewportPanel {
         Ok(message.into())
     }
 
+    pub fn set_view_command(&mut self, options: &[&str]) -> Result<String, String> {
+        const USAGE: &str =
+            "Use SetView World with Top, Bottom, Front, Back, Right, Left, or Perspective.";
+        let name = match options {
+            [name] => *name,
+            [system, name] if system.eq_ignore_ascii_case("world") => *name,
+            _ => return Err(USAGE.into()),
+        };
+        let view = CameraView::ALL
+            .into_iter()
+            .find(|view| view.label().eq_ignore_ascii_case(name))
+            .ok_or(USAGE)?;
+        self.set_camera_view(view);
+        Ok(format!("Viewport set to {}.", view.label()))
+    }
+
+    fn set_camera_view(&mut self, view: CameraView) {
+        if self.camera.view != view {
+            self.camera.view = view;
+            self.cancel_drawing();
+        }
+    }
+
     fn drag_zoom_window(
         &mut self,
         ui: &egui::Ui,
@@ -1688,7 +1711,7 @@ impl ViewportPanel {
                 }
             });
         }
-        let previous_view = self.camera.view;
+        let mut view = self.camera.view;
         let mut named_view = None;
         let mut named_construction_plane = None;
         let mut named_selection = None;
@@ -1696,10 +1719,10 @@ impl ViewportPanel {
         let mut surface_display = self.surface_display;
         ui.horizontal_wrapped(|ui| {
             egui::ComboBox::from_id_salt("viewport_orientation")
-                .selected_text(self.camera.view.label())
+                .selected_text(view.label())
                 .show_ui(ui, |ui| {
-                    for view in CameraView::ALL {
-                        ui.selectable_value(&mut self.camera.view, view, view.label());
+                    for option in CameraView::ALL {
+                        ui.selectable_value(&mut view, option, option.label());
                     }
                     if !self.named_views.is_empty() {
                         ui.separator();
@@ -1810,8 +1833,8 @@ impl ViewportPanel {
         }
         if let Some(name) = named_view {
             let _ = self.named_view_command(&["restore", &name]);
-        } else if previous_view != self.camera.view {
-            self.cancel_drawing();
+        } else {
+            self.set_camera_view(view);
         }
         if let Some(name) = named_construction_plane {
             let _ = self.named_cplane_command(&["restore", &name]);
@@ -2437,6 +2460,35 @@ mod tests {
         let m = cam.view_proj(1.7);
         let c = m.transform_point(cam.target);
         assert!(c.x.abs() < 1e-9 && c.y.abs() < 1e-9, "{c:?}");
+    }
+
+    #[test]
+    fn set_view_uses_the_standard_direction_and_keeps_the_framing() {
+        let mut viewport = ViewportPanel::new();
+        viewport.camera.target = Vec3::new(2.0, 3.0, 4.0);
+        viewport.camera.distance = 8.0;
+        viewport
+            .set_construction_plane(&["origin", "1", "2", "3"])
+            .unwrap();
+        let perspective = viewport.camera;
+        let custom_plane = viewport.construction_plane();
+        viewport.zoom_window = Some(ZoomWindow::Ready);
+        viewport.set_view_command(&["World", "Front"]).unwrap();
+        assert_eq!(viewport.camera.view, CameraView::Front);
+        assert_eq!(viewport.camera.forward(), Vec3::Y);
+        assert_eq!(viewport.camera.target, perspective.target);
+        assert_eq!(viewport.camera.distance, perspective.distance);
+        assert_eq!(
+            viewport.construction_plane(),
+            construction_plane::default_plane(CameraView::Front)
+        );
+        assert!(viewport.zoom_window.is_none());
+        let front = viewport.camera;
+        assert!(viewport.set_view_command(&["World", "missing"]).is_err());
+        assert_eq!(viewport.camera, front);
+        viewport.set_view_command(&["perspective"]).unwrap();
+        assert_eq!(viewport.camera, perspective);
+        assert_eq!(viewport.construction_plane(), custom_plane);
     }
 
     #[test]

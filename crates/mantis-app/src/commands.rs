@@ -648,6 +648,10 @@ const VIEW_COMMANDS: &[CommandSpec] = &[
         help: "Frame selected or visible geometry. Use Zoom Window to frame a dragged rectangle, or Zoom Factor n or Zoom Target x y z to adjust the view.",
     },
     CommandSpec {
+        name: "SetView", component: "", example: "SetView World Top",
+        help: "Switch to a standard world view. Choose Top, Bottom, Front, Back, Right, Left, or Perspective.",
+    },
+    CommandSpec {
         name: "NamedView", component: "", example: "NamedView save Detail",
         help: "Save, update, restore, or delete a named camera view with its construction plane.",
     },
@@ -1028,6 +1032,12 @@ impl CommandPalette {
                     }),
                 Ok((spec, options)) if spec.name == "Zoom" => viewport
                     .zoom_command(selection, &options)
+                    .map(|message| CommandResult {
+                        selection: selection.clone(),
+                        message,
+                    }),
+                Ok((spec, options)) if spec.name == "SetView" => viewport
+                    .set_view_command(&options)
                     .map(|message| CommandResult {
                         selection: selection.clone(),
                         message,
