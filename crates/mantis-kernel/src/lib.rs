@@ -22,6 +22,8 @@ pub mod solid;
 pub mod sweep;
 
 pub use curve::{Curve, KnotSpacing, NurbsCurve};
-pub use curve_quality::{ContinuityReport, ContinuityTolerance, CurvatureSample};
+pub use curve_quality::{
+    ContinuityReport, ContinuityTolerance, CurvatureSample, MatchContinuity, MatchEnd,
+};
 pub use math::{BBox, Mat4, Plane, Vec3};
 pub use mesh::Mesh;

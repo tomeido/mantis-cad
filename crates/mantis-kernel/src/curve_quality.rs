@@ -7,6 +7,10 @@
 
 use crate::{Curve, NurbsCurve, Vec3};
 
+#[path = "curve_match.rs"]
+mod matching;
+pub use matching::{MatchContinuity, MatchEnd};
+
 pub const MAX_COMB_SAMPLES: usize = 2048;
 const MAX_CONTROL_POINTS: usize = 16_384;
 const MAX_DEGREE: usize = 25;

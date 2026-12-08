@@ -117,6 +117,7 @@ const FROZEN_TYPE_NAMES: &[&str] = &[
     "chamfer_lines",
     "curve_comb",
     "curve_continuity",
+    "match_curve_ends",
     "blend_curve",
     // Surface
     "extrude",
@@ -179,7 +180,7 @@ fn registry_contains_all_frozen_type_names() {
         // Port specs must be constructible without panicking.
         let _ = (c.inputs(), c.outputs());
     }
-    assert_eq!(FROZEN_TYPE_NAMES.len(), 123);
+    assert_eq!(FROZEN_TYPE_NAMES.len(), 124);
     assert_eq!(reg.iter().count(), FROZEN_TYPE_NAMES.len());
 }
 

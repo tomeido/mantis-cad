@@ -74,6 +74,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 곡률 빗살 | `CurvatureComb 32 1` | 곡선, 샘플 수·표시 배율 |
 | 연결 검사 | `CurveContinuity 0.001 0.5 0.001` | 곡선 두 개, 간격·각도(도)·곡률 공차 |
 | 접선 블렌드 | `BlendCurve 1` | 곡선 두 개, 접선 핸들 배율 |
+| 곡선 끝 맞추기 | `Match tangent end start` | 열린 두 곡선의 끝점을 위치·접선·곡률 기준으로 연결 |
 | 끝점·방향 | `EndPoints`, `Reverse` | 선택한 곡선 |
 | 측정 | `Length`, `Area`, `AreaCentroid`, `Volume`, `BoundingBox` | 닫힌 평면 곡선이나 메시의 면적·면적 중심, 곡선 길이와 메시 체적 |
 | 수열·범위·난수 | `Series 0 1 10`, `Range 0 1 10`, `Random 0 10 10 1` | 시작·간격/끝·개수/분할수, 난수는 마지막 인자가 seed |
@@ -93,6 +94,12 @@ Copy는 원본 미리보기도 유지합니다. 실패한 명령은 일부 노�
 3D 뷰에서 **InterpCrv** 도구를 골라 점을 클릭할 수도 있습니다. Enter로 열린 곡선을 완성하고,
 첫 점을 다시 클릭하면 곡선을 닫습니다.
 [Rhino InterpCrv 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/curve.htm#InterpCrv)
+
+`Match`에서는 열린 곡선 두 개를 선택하고 명령창에서 수정할 곡선을 고릅니다.
+`position`, `tangent`, `curvature`로 위치(G0), 접선(G1), 곡률(G2)을 지정합니다.
+`Match curvature end start`는 수정 곡선의 끝과 기준 곡선의 시작을 연결합니다.
+`closest`는 가까운 끝을 고릅니다. 곡선 끝 가까이에 연결부를 만들고 나머지 구간은 보존합니다.
+[Rhino Match 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/match.htm)
 
 연결할 선·호·NURBS를 선택하고 `Join`을 실행합니다. 기본 공차는 모델 단위로
 0.001이며 `Join 0.01`처럼 바꿀 수 있습니다. 연결된 곡선은 필요할 때 방향을
@@ -328,7 +335,7 @@ Y축 쪽의 점으로 사용해 현재 뷰의 작업 평면을 설정합니다. 
 
 ## Grasshopper식 노드
 
-**87종의 명령과 123종의 컴포넌트**를 제공합니다.
+**88종의 명령과 124종의 컴포넌트**를 제공합니다.
 캔버스 추가 메뉴에서 이름 또는 카테고리로 검색하고 출력 포트를 입력 포트에 연결합니다.
 
 | 새 컴포넌트 ID | 기능 |

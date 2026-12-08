@@ -29,7 +29,8 @@
 //!            curve_comb(curve,samples,scale -> comb,curvature,valid) ·
 //!            curve_continuity(a,b,gap_tol,angle_tol,
 //!            curvature_tol -> gap,angle,curvature_delta,g0,g1,g2) ·
-//!            blend_curve(a,b,tension -> curve)
+//!            blend_curve(a,b,tension -> curve) ·
+//!            match_curve_ends(source,reference,continuity,source_end,reference_end)
 //! Surface:   extrude(curve,dir) · revolve(curve,axis origin+dir,angle) ·
 //!            loft(curves) · pipe(curve,radius) · planar_srf(curve) ·
 //!            planar_srf_regions(boundaries,segments -> meshes) ·

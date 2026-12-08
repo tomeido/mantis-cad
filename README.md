@@ -21,7 +21,7 @@ MantisCAD의 문서(document)는 3D 형상이 아니라 **"컴포넌트가 적�
 │  mantis-protocol 프로젝트·ACL·동기화의 버전 고정 공용 계약            │
 │  mantis-chain   GraphOp만 담는 sha256+ed25519 블록체인          │
 │  mantis-history 서명 리비전의 정의·preview 형상 비교             │
-│  mantis-graph   Grasshopper식 데이터플로 엔진, 123개 컴포넌트     │
+│  mantis-graph   Grasshopper식 데이터플로 엔진, 124개 컴포넌트     │
 │  mantis-kernel  기하 커널: NURBS·메시·extrude/revolve/loft/pipe │
 └─────────────────────────────────────────────────────────────┘
 ```
@@ -48,7 +48,7 @@ MantisCAD의 문서(document)는 3D 형상이 아니라 **"컴포넌트가 적�
   extrude(귀자르기 캡)/revolve/loft/pipe(평행이동 프레임)/planar surface,
   닫힌 메시 Boolean·평면 Trim/Split, OBJ 내보내기.
 - **mantis-graph** — `Component` 트레이트 + 레지스트리, 결정론적 위상정렬 평가기
-  (더티 추적 캐시), Grasshopper의 longest-list 매칭, 123개 빌트인 컴포넌트
+  (더티 추적 캐시), Grasshopper의 longest-list 매칭, 124개 빌트인 컴포넌트
   (Params/Maths/Sets/Vector/Curve/Surface/Transform/Analysis).
 - **mantis-chain** — `Block { index, prev_hash, timestamp, author, author_pk, message, ops, hash, sig }`.
   `hash = sha256(정규 JSON)`, `sig = ed25519(해시 원바이트)`. 검증은 해시 링크·서명·
@@ -371,7 +371,7 @@ IS a Grasshopper-style node graph; every edit is a `GraphOp` sealed into
 sha256-linked, ed25519-signed blocks. Native parametric models replay from
 compact operations; imported CAD nodes also retain their geometry/source
 data in parameters. Workspace: `mantis-kernel` (geometry),
-`mantis-graph` (dataflow engine, 123 components), `mantis-chain` (op-log
+`mantis-graph` (dataflow engine, 124 components), `mantis-chain` (op-log
 blockchain), `mantis-history` (definition and derived-preview revision diff),
 `mantis-protocol` (versioned project/access/sync contracts),
 `mantis-app` (egui GUI, native+wasm), `mantis-server` (public-read,
