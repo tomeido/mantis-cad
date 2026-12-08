@@ -163,7 +163,7 @@ impl Drawing {
         if snapped {
             painter.rect_stroke(
                 egui::Rect::from_center_size(screen, egui::Vec2::splat(9.0)),
-                0,
+                egui::CornerRadius::ZERO,
                 stroke,
                 egui::StrokeKind::Middle,
             );
@@ -196,7 +196,8 @@ fn point_on_grid(
         return None;
     }
     let distance = -origin.dot(normal) / divisor;
-    let point = origin + direction * distance;
+    let hit = origin + direction * distance;
+    let point = hit - normal * hit.dot(normal);
     project.point(point)?;
     (distance > 0.0).then_some(point)
 }
