@@ -9,7 +9,9 @@ use crate::component::{Component, PortSpec};
 use crate::value::{Value, ValueKind};
 use mantis_kernel::curve_projection::project_curve_to_plane;
 use mantis_kernel::orient::{orient_three, orient_two, OrientScale};
-use mantis_kernel::{Mat4, Plane, Vec3};
+use mantis_kernel::{
+    ArrayCurveOrientation, ArrayCurveSpacing, Mat4, Plane, Vec3, MAX_CURVE_ARRAY_COUNT,
+};
 use std::sync::Arc;
 
 /// Apply `m` to one geometry value, preserving its variant.
@@ -311,6 +313,83 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
                     };
                     util::finite_geometry(&copy)?;
                     copies.push(copy);
+                }
+                Ok(vec![Value::List(copies)])
+            },
+        }),
+        Arc::new(FnComponent {
+            type_name: "array_curve",
+            label: "Array Along Curve",
+            category: "Transform",
+            inputs: || {
+                vec![
+                    PortSpec::list("geometry", ValueKind::Any),
+                    PortSpec::item("path", ValueKind::Curve),
+                    PortSpec::item_default("count", ValueKind::Number, Value::Number(5.0)),
+                    PortSpec::item_default("distance", ValueKind::Number, Value::Number(0.0)),
+                    PortSpec::item_default("orientation", ValueKind::Number, Value::Number(0.0)),
+                    PortSpec::item_default("base point", ValueKind::Any, Value::Null),
+                    plane_in(),
+                    PortSpec::item_default("reverse", ValueKind::Bool, Value::Bool(false)),
+                ]
+            },
+            outputs: || vec![PortSpec::list("copies", ValueKind::Any)],
+            eval: |inputs, _| {
+                let geometry = util::list(inputs, 0, "geometry")?;
+                if geometry.is_empty() {
+                    return Err("ArrayCrv needs at least one object.".into());
+                }
+                let path = util::curve(inputs, 1, "path")?;
+                let distance = util::finite(inputs, 3, "distance")?;
+                let spacing = if distance != 0.0 {
+                    ArrayCurveSpacing::Distance(distance)
+                } else {
+                    ArrayCurveSpacing::Count(util::count(
+                        inputs,
+                        2,
+                        "count",
+                        MAX_CURVE_ARRAY_COUNT,
+                    )?)
+                };
+                let orientation = match util::finite(inputs, 4, "orientation")? {
+                    0.0 => ArrayCurveOrientation::NoRotation,
+                    1.0 => ArrayCurveOrientation::Freeform,
+                    2.0 => ArrayCurveOrientation::Roadlike,
+                    3.0 => ArrayCurveOrientation::Stairlike,
+                    _ => return Err("ArrayCrv orientation must be 0 (no rotation), 1 (freeform), 2 (roadlike), or 3 (stairlike).".into()),
+                };
+                let base = match inputs.get(5) {
+                    None | Some(Value::Null) => None,
+                    _ => Some(util::vector(inputs, 5, "base point")?),
+                };
+                let plane = util::plane(inputs, 6, "plane")?;
+                let reversed;
+                let curve = if util::boolean(inputs, 7, "reverse")? {
+                    reversed = path.reversed()?;
+                    &reversed
+                } else {
+                    path.as_ref()
+                };
+                let placements = curve.array_transforms(spacing, orientation, base, &plane)?;
+                let bytes = geometry.iter().try_fold(0usize, |sum, value| {
+                    util::finite_geometry(value)?;
+                    Ok::<usize, String>(
+                        sum.saturating_add(analysis::approx_size(value).saturating_add(128)),
+                    )
+                })?;
+                if bytes.saturating_mul(placements.len()) > MAX_ARRAY_BYTES {
+                    return Err(
+                        "ArrayCrv output would exceed 64 MiB. Reduce count or mesh resolution."
+                            .into(),
+                    );
+                }
+                let mut copies = Vec::with_capacity(placements.len() * geometry.len());
+                for placement in placements {
+                    for source in geometry {
+                        let copy = transform_geo(source, &placement, "ArrayCrv")?;
+                        util::finite_geometry(&copy)?;
+                        copies.push(copy);
+                    }
                 }
                 Ok(vec![Value::List(copies)])
             },

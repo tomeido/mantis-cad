@@ -158,6 +158,7 @@ const FROZEN_TYPE_NAMES: &[&str] = &[
     "pull_onto_mesh",
     "array_linear",
     "array_polar",
+    "array_curve",
     // Analysis
     "bbox",
     "area",
@@ -180,7 +181,7 @@ fn registry_contains_all_frozen_type_names() {
         // Port specs must be constructible without panicking.
         let _ = (c.inputs(), c.outputs());
     }
-    assert_eq!(FROZEN_TYPE_NAMES.len(), 124);
+    assert_eq!(FROZEN_TYPE_NAMES.len(), 125);
     assert_eq!(reg.iter().count(), FROZEN_TYPE_NAMES.len());
 }
 

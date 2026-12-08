@@ -395,6 +395,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "selected geometry: count, optional sweep degrees about world Z",
     },
     CommandSpec {
+        name: "ArrayCrv",
+        component: "array_curve",
+        example: "ArrayCrv 5 freeform",
+        help: "Copy selected objects along a chosen path. Use a count or distance, orientation, reverse, and optional basepoint x y z.",
+    },
+    CommandSpec {
         name: "Divide",
         component: "divide_curve",
         example: "Divide 10",
@@ -603,6 +609,7 @@ impl CommandPalette {
                     "Sweep2" => Some((true, "Choose the first and second rail. The other selected curves are sections.")),
                     "Project" | "Pull" => Some((false, "Target mesh. The other selected nodes are points or curves.")),
                     "Match" => Some((false, "Curve to edit. The other curve provides the reference endpoint.")),
+                    "ArrayCrv" => Some((false, "Path curve. The other selected nodes are copied along it.")),
                     _ => None,
                 });
                 if let Some((two_rails, primary_label)) = primary_label.filter(|(two, _)| selection.len() >= 2 + usize::from(*two)) {
@@ -950,6 +957,86 @@ pub fn execute(
     execute_with_target(doc, selection, input, None, None, None)
 }
 
+#[derive(Default)]
+struct CurveArrayOptions {
+    count: Option<u16>,
+    distance: Option<f64>,
+    orientation: Option<f64>,
+    base: Option<[f64; 3]>,
+    reverse: bool,
+}
+
+fn parse_curve_array(args: &[&str]) -> Result<CurveArrayOptions, String> {
+    let mut options = CurveArrayOptions::default();
+    let number = |value: &str| {
+        value
+            .parse::<f64>()
+            .ok()
+            .filter(|n| n.is_finite() && n.abs() <= 1e9)
+            .ok_or_else(|| format!("'{value}' is not a finite number within ±1,000,000,000."))
+    };
+    let Some((mode, rest)) = args.split_first() else {
+        return Ok(options);
+    };
+    let mut remaining = if mode.eq_ignore_ascii_case("distance") {
+        let (value, rest) = rest
+            .split_first()
+            .ok_or("Supply an ArrayCrv spacing distance.")?;
+        let distance = number(value)?;
+        if distance <= 0.0 {
+            return Err("ArrayCrv spacing must be positive.".into());
+        }
+        options.distance = Some(distance);
+        rest
+    } else {
+        let (value, rest) = if mode.eq_ignore_ascii_case("items") {
+            rest.split_first().ok_or("Supply an ArrayCrv count.")?
+        } else {
+            (mode, rest)
+        };
+        options.count = Some(
+            value
+                .parse::<u16>()
+                .ok()
+                .filter(|&n| n > 0 && usize::from(n) <= mantis_kernel::MAX_CURVE_ARRAY_COUNT)
+                .ok_or("ArrayCrv count must be a whole number from 1 to 4096.")?,
+        );
+        rest
+    };
+    while let Some((option, rest)) = remaining.split_first() {
+        remaining = match option.to_ascii_lowercase().as_str() {
+            "reverse" if !options.reverse => {
+                options.reverse = true;
+                rest
+            }
+            "basepoint" if options.base.is_none() => {
+                let [x, y, z, rest @ ..] = rest else {
+                    return Err("Supply three basepoint coordinates.".into());
+                };
+                options.base = Some([number(x)?, number(y)?, number(z)?]);
+                rest
+            }
+            "norotation" | "freeform" | "roadlike" | "stairlike"
+                if options.orientation.is_none() =>
+            {
+                options.orientation = Some(
+                    ["norotation", "freeform", "roadlike", "stairlike"]
+                        .iter()
+                        .position(|mode| option.eq_ignore_ascii_case(mode))
+                        .unwrap() as f64,
+                );
+                rest
+            }
+            _ => {
+                return Err(format!(
+                    "Unrecognized or duplicate ArrayCrv option '{option}'."
+                ))
+            }
+        };
+    }
+    Ok(options)
+}
+
 fn execute_with_target(
     doc: &mut Document,
     selection: &BTreeSet<NodeId>,
@@ -1060,11 +1147,16 @@ fn execute_with_target(
         } else {
             Vec::new()
         };
+    let curve_array_options = if spec.name == "ArrayCrv" {
+        Some(parse_curve_array(&args)?)
+    } else {
+        None
+    };
     let mut interpolation_degree = None;
     let mut interpolation_spacing = None;
     let mut interpolation_closed = false;
     let numeric_args = match spec.name {
-        "Match" => &[],
+        "Match" | "ArrayCrv" => &[],
         "InterpCrv" => {
             let mut remaining = args.as_slice();
             while let Some((option, rest)) = remaining.split_first() {
@@ -1230,7 +1322,8 @@ fn execute_with_target(
         "Polyline" | "Curve" | "InterpCrv" => {
             return Err("Supply 2 to 100 points as x y z triples.".into())
         }
-        "Mirror" | "ProjectToCPlane" | "Orient" | "Orient3Pt" | "ExtractWireframe" | "Match" => {}
+        "Mirror" | "ProjectToCPlane" | "Orient" | "Orient3Pt" | "ExtractWireframe" | "Match"
+        | "ArrayCrv" => {}
         _ => arity(&[0])?,
     }
     if closed_polyline && nums.len() < 9 {
@@ -1448,7 +1541,11 @@ fn execute_with_target(
             return Err("Samples must be a whole number from 3 to 2048.".into());
         }
     }
-    let target = if by_cutter || sweep || mesh_projection || matching {
+    let curve_array = curve_array_options.is_some();
+    if curve_array && !(2..=33).contains(&selected.len()) {
+        return Err("Select the path and 1 to 32 objects to array.".into());
+    }
+    let target = if by_cutter || sweep || mesh_projection || matching || curve_array {
         Some(
             target
                 .filter(|node| selected.contains(node))
@@ -1499,7 +1596,7 @@ fn execute_with_target(
         };
         let id = recipe.add(component);
         results.insert(id);
-        if let Some(source) = source {
+        if let Some(source) = source.filter(|_| !curve_array) {
             recipe.wire(source, id, 0);
         }
         if binary {
@@ -1934,6 +2031,45 @@ fn execute_with_target(
                 recipe.number(id, 2, nums[0], "count");
                 recipe.vector(id, 1, &nums[1..], "step");
             }
+            "ArrayCrv" => {
+                let path = target.unwrap();
+                let objects: Vec<_> = selected
+                    .iter()
+                    .copied()
+                    .filter(|&node| node != path)
+                    .collect();
+                let geometry = recipe.merge(&objects);
+                recipe.wire(geometry, id, 0);
+                recipe.wire(path, id, 1);
+                let options = curve_array_options.as_ref().unwrap();
+                if let Some(count) = options.count {
+                    recipe.number(id, 2, f64::from(count), "copy count");
+                }
+                if let Some(distance) = options.distance {
+                    recipe.number(id, 3, distance, "spacing distance");
+                }
+                if let Some(orientation) = options.orientation {
+                    recipe.number(id, 4, orientation, "array orientation");
+                    if let Some(plane) = construction_plane.filter(|_| orientation >= 2.0) {
+                        let normal = plane.normal();
+                        let up = recipe.add("plane_normal");
+                        recipe.param(up, "__preview", ParamValue::Bool(false));
+                        recipe.vector(up, 1, &[normal.x, normal.y, normal.z], "array up direction");
+                        recipe.wire(up, id, 6);
+                    }
+                }
+                if let Some(base) = options.base {
+                    recipe.vector(id, 5, &base, "array base point");
+                }
+                if options.reverse {
+                    let toggle = recipe.add("bool_toggle");
+                    recipe.param(toggle, "value", ParamValue::Bool(true));
+                    recipe.wire(toggle, id, 7);
+                }
+                for object in objects {
+                    recipe.param(object, "__preview", ParamValue::Bool(false));
+                }
+            }
             "ArrayPolar" => {
                 recipe.number(id, 2, nums[0], "count");
                 if nums.len() == 2 {
@@ -2259,6 +2395,40 @@ mod tests {
         assert!(d.graph.nodes[&reference_id].preview());
         let installed = d.graph.clone();
         assert!(execute(&mut d, &selection, "Match tangent middle").is_err());
+        assert_eq!(d.graph, installed);
+    }
+
+    #[test]
+    fn curve_array_copies_at_fixed_distances_and_keeps_path_visible() {
+        let mut d = doc();
+        let path = run(&mut d, &BTreeSet::new(), "Line 0 0 0 5 0 0");
+        let object = run(&mut d, &BTreeSet::new(), "Point 2 3 0");
+        let selected = path.union(&object).copied().collect();
+        let path_id = *path.first().unwrap();
+        let result = execute_with_target(
+            &mut d,
+            &selected,
+            "ArrayCrv distance 2 reverse basepoint 2 3 0",
+            Some(path_id),
+            None,
+            None,
+        )
+        .unwrap();
+        let Value::List(copies) = first(&mut d, &result.selection) else {
+            panic!("array copy list")
+        };
+        let points: Vec<_> = copies
+            .iter()
+            .map(|item| item.as_vector().unwrap())
+            .collect();
+        assert_eq!(
+            points,
+            [Vec3::new(5.0, 0.0, 0.0), Vec3::new(3.0, 0.0, 0.0), Vec3::X]
+        );
+        assert!(d.graph.nodes[&path_id].preview());
+        assert!(!d.graph.nodes[object.first().unwrap()].preview());
+        let installed = d.graph.clone();
+        assert!(execute(&mut d, &selected, "ArrayCrv distance 0").is_err());
         assert_eq!(d.graph, installed);
     }
 
@@ -2796,6 +2966,11 @@ mod tests {
                     let target = run(&mut d, &profile, "PlanarSrf");
                     let source = run(&mut d, &BTreeSet::new(), "Line 1 1 2 3 1 2");
                     target.union(&source).copied().collect()
+                }
+                "ArrayCrv" => {
+                    let path = run(&mut d, &BTreeSet::new(), "Line 0 0 0 6 0 0");
+                    let point = run(&mut d, &BTreeSet::new(), "Point 0 1 0");
+                    path.union(&point).copied().collect()
                 }
                 "ArrayPolar" => {
                     let circle = run(&mut d, &BTreeSet::new(), "Circle 2");

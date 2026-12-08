@@ -70,6 +70,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 메시 최근접 투영 | `Pull 64` | 점과 곡선 표본을 대상 메시의 가장 가까운 위치로 이동 |
 | 직선 배열 | `ArrayLinear 5 10 0 0` | 원본 포함 개수, 간격 벡터 |
 | 원형 배열 | `ArrayPolar 6 360` | 원본 포함 개수, 원점·Z축 기준 전체 각도 |
+| 경로 배열 | `ArrayCrv 8 freeform` | 경로의 길이를 기준으로 등간격 복사 |
 | 분할·평가 | `Divide 10`, `EvaluateCurve 0.5` | 선택 곡선의 분할 개수 또는 0~1 매개변수 |
 | 곡률 빗살 | `CurvatureComb 32 1` | 곡선, 샘플 수·표시 배율 |
 | 연결 검사 | `CurveContinuity 0.001 0.5 0.001` | 곡선 두 개, 간격·각도(도)·곡률 공차 |
@@ -100,6 +101,14 @@ Copy는 원본 미리보기도 유지합니다. 실패한 명령은 일부 노�
 `Match curvature end start`는 수정 곡선의 끝과 기준 곡선의 시작을 연결합니다.
 `closest`는 가까운 끝을 고릅니다. 곡선 끝 가까이에 연결부를 만들고 나머지 구간은 보존합니다.
 [Rhino Match 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/match.htm)
+
+`ArrayCrv`에서 복사할 형상과 경로를 선택한 뒤 명령창에서 경로를 지정합니다.
+`ArrayCrv 8`은 열린 경로 양 끝에 배치하고, 닫힌 경로에서는 시작점을 한 번만 사용합니다.
+`ArrayCrv distance 2 reverse`는 경로 끝부터 길이 2마다 배치합니다. `basepoint x y z`는
+지정한 기준점을 경로 위에 놓습니다. 기본값 `norotation`은 방향을 유지하고 `freeform`은
+경로 접선을 따릅니다. `roadlike`는 작업 평면에 대한 기울기와 좌우 방향을 따르고,
+`stairlike`는 작업 평면의 법선 축으로만 회전합니다.
+[Rhino ArrayCrv 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/arraycrv.htm)
 
 연결할 선·호·NURBS를 선택하고 `Join`을 실행합니다. 기본 공차는 모델 단위로
 0.001이며 `Join 0.01`처럼 바꿀 수 있습니다. 연결된 곡선은 필요할 때 방향을
@@ -335,7 +344,7 @@ Y축 쪽의 점으로 사용해 현재 뷰의 작업 평면을 설정합니다. 
 
 ## Grasshopper식 노드
 
-**88종의 명령과 124종의 컴포넌트**를 제공합니다.
+**89종의 명령과 125종의 컴포넌트**를 제공합니다.
 캔버스 추가 메뉴에서 이름 또는 카테고리로 검색하고 출력 포트를 입력 포트에 연결합니다.
 
 | 새 컴포넌트 ID | 기능 |

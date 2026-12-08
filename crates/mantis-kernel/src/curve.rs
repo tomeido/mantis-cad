@@ -12,6 +12,9 @@
 use crate::math::{BBox, Mat4, Plane, Vec3, EPS};
 use crate::polycurve::PolyCurve;
 use serde::{Deserialize, Serialize};
+#[path = "curve_array.rs"]
+mod array;
+pub use array::{ArrayCurveOrientation, ArrayCurveSpacing, MAX_CURVE_ARRAY_COUNT};
 #[path = "curve_cutter.rs"]
 mod cutter;
 #[path = "curve_intersection.rs"]
@@ -772,72 +775,21 @@ impl Curve {
         if n == 0 {
             return Vec::new();
         }
-        if let Curve::PolyCurve(poly) = self {
-            const COMPOSITE_SAMPLE_BUDGET: usize = 131_072;
-            let nurbs_count = poly
-                .segments()
-                .iter()
-                .filter(|c| matches!(c, Curve::Nurbs(_)))
-                .count();
-            let per_nurbs = (COMPOSITE_SAMPLE_BUDGET / nurbs_count.max(1)).clamp(33, 16_385);
-            let mut ends = vec![0.0];
-            let tables: Vec<_> = poly
-                .segments()
-                .iter()
-                .map(|segment| {
-                    let table = match segment {
-                        Curve::Nurbs(nurbs) => Some(nurbs.arc_length_table(per_nurbs)),
-                        _ => None,
-                    };
-                    let length = table
-                        .as_ref()
-                        .and_then(|t| t.last())
-                        .map_or_else(|| segment.length(), |s| s.2);
-                    ends.push(ends.last().unwrap() + length);
-                    table
-                })
-                .collect();
-            let total = *ends.last().unwrap();
-            if !total.is_finite() || total <= 0.0 {
-                return self.tessellate(n);
-            }
-            let count = if poly.is_closed() { n } else { n + 1 };
-            return (0..count)
-                .map(|i| {
-                    if i == 0 || i == n {
-                        return self.point_at(i as f64 / n as f64);
-                    }
-                    let target = total * (i as f64 / n as f64);
-                    let index =
-                        (ends.partition_point(|end| *end <= target) - 1).min(tables.len() - 1);
-                    let curve = &poly.segments()[index];
-                    let distance = target - ends[index];
-                    curve.point_at(tables[index].as_ref().map_or_else(
-                        || distance / (ends[index + 1] - ends[index]),
-                        |table| length_parameter(table, distance),
-                    ))
-                })
-                .collect();
-        }
-        let Curve::Nurbs(curve) = self else {
+        if !matches!(self, Curve::PolyCurve(_) | Curve::Nurbs(_)) {
             return self.tessellate(n);
-        };
-        let count = if self.is_closed() { n } else { n + 1 };
-        let table = curve.arc_length_table(16_385);
-        let total = table.last().map(|s| s.2).unwrap_or(0.0);
-        if !total.is_finite() || total <= 0.0 {
-            return vec![curve.point_at(0.0); count];
         }
+        let map = array::ArcLengthMap::new(self);
+        let total = map.length();
+        if !total.is_finite() || total <= 0.0 {
+            return if matches!(self, Curve::Nurbs(_)) {
+                vec![self.point_at(0.0); if self.is_closed() { n } else { n + 1 }]
+            } else {
+                self.tessellate(n)
+            };
+        }
+        let count = if self.is_closed() { n } else { n + 1 };
         (0..count)
-            .map(|i| {
-                if i == 0 {
-                    return table[0].1;
-                }
-                if i == n {
-                    return table.last().unwrap().1;
-                }
-                curve.point_at(length_parameter(&table, total * (i as f64 / n as f64)))
-            })
+            .map(|i| map.station(total * (i as f64 / n as f64)).1)
             .collect()
     }
 

@@ -18,10 +18,13 @@ pub mod mesh_pull;
 pub mod ops;
 pub mod orient;
 pub mod polycurve;
+mod rotation_frame;
 pub mod solid;
 pub mod sweep;
 
-pub use curve::{Curve, KnotSpacing, NurbsCurve};
+pub use curve::{
+    ArrayCurveOrientation, ArrayCurveSpacing, Curve, KnotSpacing, NurbsCurve, MAX_CURVE_ARRAY_COUNT,
+};
 pub use curve_quality::{
     ContinuityReport, ContinuityTolerance, CurvatureSample, MatchContinuity, MatchEnd,
 };
