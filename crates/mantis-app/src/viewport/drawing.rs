@@ -293,6 +293,13 @@ pub(super) struct Drawing {
     coordinate_axes: CoordinateAxes,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum SnapPreview {
+    Free,
+    Snapped,
+    Projected(Vec3),
+}
+
 impl Drawing {
     pub fn toolbar(
         &mut self,
@@ -301,6 +308,7 @@ impl Drawing {
         selection: &BTreeSet<NodeId>,
         editable: bool,
         plane: Plane,
+        project_object_snaps: &mut bool,
     ) {
         if self.tool.transforms_objects() && !editable {
             self.cancel();
@@ -386,6 +394,9 @@ impl Drawing {
                     ui.selectable_value(&mut self.snap, Snap::Quadrants, "Curve quadrants");
                     ui.selectable_value(&mut self.snap, Snap::Vertices, "Mesh vertices");
                     ui.selectable_value(&mut self.snap, Snap::MeshEdges, "Near mesh edges");
+                    ui.separator();
+                    ui.checkbox(project_object_snaps, "Project to CPlane")
+                        .on_hover_text("Place object snaps on the active construction plane");
                 });
             if self.snap != previous_snap || previous_tool == Tool::Select {
                 self.refresh_snaps(items, plane);
@@ -648,18 +659,22 @@ impl Drawing {
         pointer: egui::Pos2,
         ortho: bool,
         settings: DrawingSettings,
-    ) -> Option<(Vec3, bool)> {
+    ) -> Option<(Vec3, SnapPreview)> {
         if self.tool.accepts_point_sequence() && self.points.len() >= 3 {
             let first = self.points[0];
             if project
                 .point(first)
                 .is_some_and(|screen| screen.distance(pointer) <= SNAP_DISTANCE)
             {
-                return Some((first, true));
+                return Some((first, SnapPreview::Snapped));
             }
         }
         if let Some(point) = snapping::nearest(project, &self.snap_targets, pointer) {
-            return Some((point, true));
+            if settings.project_object_snaps {
+                let [u, v, _] = plane_coordinates(point, plane);
+                return Some((plane.point_at(u, v), SnapPreview::Projected(point)));
+            }
+            return Some((point, SnapPreview::Snapped));
         }
         let mut point = point_on_grid(plane, project, pointer)?;
         let grid = self.snap == Snap::Grid;
@@ -684,26 +699,48 @@ impl Drawing {
                 + (plane.x_axis * direction[0] + plane.y_axis * direction[1])
                     * (u * direction[0] + v * direction[1]);
         }
-        Some((point, grid))
+        Some((
+            point,
+            if grid {
+                SnapPreview::Snapped
+            } else {
+                SnapPreview::Free
+            },
+        ))
     }
 
     pub fn preview(
         &self,
         painter: &egui::Painter,
         project: &ViewportProjection,
-        candidate: (Vec3, bool),
+        candidate: (Vec3, SnapPreview),
         plane: &Plane,
     ) {
-        let (point, snapped) = candidate;
+        let (point, snap) = candidate;
         let Some(screen) = project.point(point) else {
             return;
         };
-        let color = if snapped {
+        let color = if snap != SnapPreview::Free {
             egui::Color32::from_rgb(107, 220, 171)
         } else {
             egui::Color32::from_rgb(226, 231, 239)
         };
         let stroke = egui::Stroke::new(1.4, color);
+        if let SnapPreview::Projected(source) = snap {
+            if let Some(source) = project.point(source) {
+                painter.line_segment(
+                    [source, screen],
+                    egui::Stroke::new(1.0, egui::Color32::WHITE),
+                );
+            }
+            painter.text(
+                screen + egui::vec2(10.0, 8.0),
+                egui::Align2::LEFT_TOP,
+                "Projected snap",
+                egui::FontId::proportional(11.0),
+                color,
+            );
+        }
         if self.tool == Tool::SetPoint {
             let coordinates = plane_coordinates(point, plane);
             let label = ["X", "Y", "Z"]
@@ -816,7 +853,7 @@ impl Drawing {
         if let Some(start) = start.and_then(|start| project.point(start)) {
             painter.circle_filled(start, 2.5, color);
         }
-        if snapped {
+        if snap != SnapPreview::Free {
             painter.rect_stroke(
                 egui::Rect::from_center_size(screen, egui::Vec2::splat(9.0)),
                 egui::CornerRadius::ZERO,
@@ -1175,20 +1212,71 @@ mod tests {
         drawing.refresh_snaps(&items, plane);
         assert_eq!(
             drawing.candidate(&plane, &project, pointer, false, DrawingSettings::default()),
-            Some((point, true))
+            Some((point, SnapPreview::Snapped))
         );
         drawing.snap = Snap::Grid;
         drawing.refresh_snaps(&items, plane);
         assert_eq!(
             drawing.candidate(&plane, &project, pointer, false, DrawingSettings::default()),
-            Some((Vec3::new(1.0, 0.0, 3.0), true))
+            Some((Vec3::new(1.0, 0.0, 3.0), SnapPreview::Snapped))
         );
         drawing.snap = Snap::Off;
         let (free, snapped) = drawing
             .candidate(&plane, &project, pointer, false, DrawingSettings::default())
             .unwrap();
-        assert!(!snapped);
+        assert_eq!(snapped, SnapPreview::Free);
         assert!(free.distance(Vec3::new(point.x, 0.0, point.z)) < 1e-6);
+    }
+
+    #[test]
+    fn projected_snap_tracks_the_source_and_places_on_the_tilted_plane() {
+        let camera = Camera {
+            view: CameraView::Top,
+            ..Camera::default()
+        };
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let project = ViewportProjection::new(&camera, rect);
+        let plane = Plane::from_points(
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 1.0),
+            Vec3::new(0.0, 1.0, 2.0),
+        )
+        .unwrap();
+        let source = Vec3::new(2.0, 0.0, 5.0);
+        let point_on_plane = Vec3::new(2.0, 2.0, 3.0);
+        let pointer = project.point(source).unwrap() + egui::vec2(3.0, 1.0);
+        let mut drawing = Drawing {
+            tool: Tool::Point,
+            snap: Snap::Endpoints,
+            ..Drawing::default()
+        };
+        drawing.refresh_snaps(
+            &[SceneItem {
+                locked: false,
+                node: NodeId(9),
+                geom: SceneGeom::Point(source),
+            }],
+            plane,
+        );
+        let settings = DrawingSettings {
+            project_object_snaps: true,
+            ..DrawingSettings::default()
+        };
+        let (point, snap) = drawing
+            .candidate(&plane, &project, pointer, false, settings)
+            .unwrap();
+        assert_eq!(snap, SnapPreview::Projected(source));
+        assert!(point.distance(point_on_plane) < 1e-12);
+        let (_, snap) = drawing
+            .candidate(
+                &plane,
+                &project,
+                project.point(point_on_plane).unwrap(),
+                false,
+                settings,
+            )
+            .unwrap();
+        assert_eq!(snap, SnapPreview::Free);
     }
 
     #[test]
@@ -1213,7 +1301,7 @@ mod tests {
         };
         assert_eq!(
             drawing.candidate(&plane, &project, pointer, false, DrawingSettings::default()),
-            Some((plane.point_at(1.0, 3.0), true))
+            Some((plane.point_at(1.0, 3.0), SnapPreview::Snapped))
         );
     }
 
@@ -1241,7 +1329,7 @@ mod tests {
         let cursor = project.point(Vec3::new(0.64, 1.12, 0.0)).unwrap();
         assert_eq!(
             drawing.candidate(&plane, &project, cursor, false, settings),
-            Some((Vec3::new(0.75, 1.0, 0.0), true))
+            Some((Vec3::new(0.75, 1.0, 0.0), SnapPreview::Snapped))
         );
         drawing.points.push(Vec3::ZERO);
         drawing.snap = Snap::Off;
@@ -1249,7 +1337,7 @@ mod tests {
         let (point, snapped) = drawing
             .candidate(&plane, &project, cursor, true, settings)
             .unwrap();
-        assert!(!snapped);
+        assert_eq!(snapped, SnapPreview::Free);
         assert!((point.y.atan2(point.x).to_degrees() - 30.0).abs() < 1e-10);
         assert_eq!(ortho_direction(2.0, -0.1, 100.0), [1.0, 0.0]);
     }
@@ -1278,11 +1366,11 @@ mod tests {
         let (aligned, snapped) = drawing
             .candidate(&plane, &project, pointer, true, DrawingSettings::default())
             .unwrap();
-        assert!(snapped);
+        assert_eq!(snapped, SnapPreview::Snapped);
         assert!(aligned.distance(plane.point_at(4.0, 1.0)) < 1e-12);
         assert_eq!(
             drawing.candidate(&plane, &project, pointer, false, DrawingSettings::default()),
-            Some((target, true))
+            Some((target, SnapPreview::Snapped))
         );
 
         drawing.snap = Snap::Endpoints;
@@ -1296,7 +1384,7 @@ mod tests {
         );
         assert_eq!(
             drawing.candidate(&plane, &project, pointer, true, DrawingSettings::default()),
-            Some((target, true))
+            Some((target, SnapPreview::Snapped))
         );
     }
 }

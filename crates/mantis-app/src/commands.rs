@@ -704,6 +704,10 @@ const VIEW_COMMANDS: &[CommandSpec] = &[
         help: "Restrict new line and polyline segments to the Ortho angle. Enter on, off, or toggle.",
     },
     CommandSpec {
+        name: "ProjectOsnap", component: "", example: "ProjectOsnap Enable",
+        help: "Project object snaps to the active construction plane. Use Enable, Disable, or Toggle.",
+    },
+    CommandSpec {
         name: "Grid",
         component: "viewport_grid",
         example: "Grid 0.5",
@@ -921,6 +925,12 @@ impl CommandPalette {
                     }),
                 Ok((spec, options)) if spec.name == "MaxViewport" => viewport
                     .maximize_command(&options)
+                    .map(|message| CommandResult {
+                        selection: selection.clone(),
+                        message,
+                    }),
+                Ok((spec, options)) if spec.name == "ProjectOsnap" => viewport
+                    .set_snap_projection(&options)
                     .map(|message| CommandResult {
                         selection: selection.clone(),
                         message,
