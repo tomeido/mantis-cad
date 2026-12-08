@@ -113,6 +113,18 @@ const COMMANDS: &[CommandSpec] = &[
         help: "radius; world XY at origin",
     },
     CommandSpec {
+        name: "Fillet",
+        component: "fillet_lines",
+        example: "Fillet 1",
+        help: "Round a corner between two line curves. Supply a radius and optional tolerance.",
+    },
+    CommandSpec {
+        name: "Chamfer",
+        component: "chamfer_lines",
+        example: "Chamfer 1 1",
+        help: "Bevel a corner between two line curves. Supply one or two distances and optional tolerance.",
+    },
+    CommandSpec {
         name: "Arc",
         component: "arc",
         example: "Arc 5 0 180",
@@ -762,6 +774,8 @@ fn execute_with_target(
         "Revolve" | "BlendCurve" | "Join" | "SplitCurve" | "Split" | "Intersect" => arity(&[0, 1])?,
         "Trim" => arity(&[1, 2])?,
         "Sweep1" | "Sweep2" => arity(&[0, 1, 2])?,
+        "Fillet" => arity(&[1, 2])?,
+        "Chamfer" => arity(&[1, 2, 3])?,
         "CurvatureComb" => arity(&[0, 1, 2])?,
         "CurveContinuity" => arity(&[0, 3])?,
         "ArrayLinear" | "Random" => arity(&[4])?,
@@ -872,9 +886,13 @@ fn execute_with_target(
         }
     }
     let mut recipe = Recipe::default();
-    let curve_pair = matches!(spec.name, "CurveContinuity" | "BlendCurve");
+    let corner = matches!(spec.name, "Fillet" | "Chamfer");
+    let curve_pair = corner || matches!(spec.name, "CurveContinuity" | "BlendCurve");
     let binary = spec.name.starts_with("MeshBoolean") || curve_pair;
     if binary && selected.len() != 2 {
+        if corner {
+            return Err("Select exactly two line nodes for Fillet or Chamfer.".into());
+        }
         if curve_pair {
             return Err("Select exactly two curve nodes; first end connects to second start (node order: top to bottom, then left to right).".into());
         }
@@ -953,6 +971,29 @@ fn execute_with_target(
             recipe.wire(selected[1], id, 1);
         }
         match spec.name {
+            "Fillet" | "Chamfer" => {
+                let chamfer = spec.name == "Chamfer";
+                let first_label = if chamfer {
+                    "first distance"
+                } else {
+                    "fillet radius"
+                };
+                recipe.number(id, 2, nums[0], first_label);
+                if chamfer {
+                    recipe.number(
+                        id,
+                        3,
+                        nums.get(1).copied().unwrap_or(nums[0]),
+                        "second distance",
+                    );
+                }
+                if let Some(&tolerance) = nums.get(1 + usize::from(chamfer)) {
+                    recipe.number(id, 3 + u16::from(chamfer), tolerance, "corner tolerance");
+                }
+                for &node in &selected {
+                    recipe.param(node, "__preview", ParamValue::Bool(false));
+                }
+            }
             "Sweep1" | "Sweep2" => {
                 if let Some(second) = second_rail {
                     recipe.wire(second, id, 1);
@@ -1558,6 +1599,27 @@ mod tests {
     }
 
     #[test]
+    fn corner_commands_replace_both_previews_and_undo_as_one_change() {
+        let mut d = doc();
+        let a = run(&mut d, &BTreeSet::new(), "Line 5 0 0 0 0 0");
+        let b = run(&mut d, &BTreeSet::new(), "Line 0 5 0 0 0 0");
+        let selection: BTreeSet<_> = a.union(&b).copied().collect();
+        let before = d.graph.clone();
+        assert!(execute(&mut d, &selection, "Fillet 9").is_err());
+        assert_eq!(d.graph, before);
+        for command in ["Fillet 1", "Chamfer 1 2"] {
+            let result = run(&mut d, &selection, command);
+            assert_eq!(
+                first(&mut d, &result).as_curve().unwrap().exploded().len(),
+                3
+            );
+            assert!(selection.iter().all(|id| !d.graph.nodes[id].preview()));
+            d.undo_pending().unwrap();
+            assert_eq!(d.graph, before);
+        }
+    }
+
+    #[test]
     fn all_examples_evaluate_on_appropriate_selection() {
         for spec in COMMANDS {
             let mut d = doc();
@@ -1587,6 +1649,11 @@ mod tests {
                 "Join" => {
                     let a = run(&mut d, &BTreeSet::new(), "Line 0 0 0 2 0 0");
                     let b = run(&mut d, &BTreeSet::new(), "Line 2 0 0 2 3 0");
+                    a.union(&b).copied().collect()
+                }
+                "Fillet" | "Chamfer" => {
+                    let a = run(&mut d, &BTreeSet::new(), "Line 5 0 0 0 0 0");
+                    let b = run(&mut d, &BTreeSet::new(), "Line 0 5 0 0 0 0");
                     a.union(&b).copied().collect()
                 }
                 "Explode" => run(&mut d, &BTreeSet::new(), "Rectangle 2 3"),

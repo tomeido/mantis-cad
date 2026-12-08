@@ -103,6 +103,8 @@ const FROZEN_TYPE_NAMES: &[&str] = &[
     "split_with_cutters",
     "trim_with_cutters",
     "offset_curve",
+    "fillet_lines",
+    "chamfer_lines",
     "curve_comb",
     "curve_continuity",
     "blend_curve",
@@ -152,7 +154,7 @@ fn registry_contains_all_frozen_type_names() {
         // Port specs must be constructible without panicking.
         let _ = (c.inputs(), c.outputs());
     }
-    assert_eq!(FROZEN_TYPE_NAMES.len(), 96);
+    assert_eq!(FROZEN_TYPE_NAMES.len(), 98);
     assert_eq!(reg.iter().count(), FROZEN_TYPE_NAMES.len());
 }
 
