@@ -248,6 +248,29 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             eval: |inputs, _| boolean(inputs, BooleanOp::Intersection),
         }),
         Arc::new(FnComponent {
+            type_name: "mesh_boolean_split",
+            label: "Mesh Boolean Split",
+            category: "Surface",
+            inputs: || {
+                vec![
+                    PortSpec::item("target", ValueKind::Mesh),
+                    PortSpec::item("cutter", ValueKind::Mesh),
+                    tolerance(),
+                ]
+            },
+            outputs: || vec![PortSpec::list("outside, inside", ValueKind::Mesh)],
+            eval: |inputs, _| {
+                let target = util::mesh(inputs, 0, "target")?;
+                let cutter = util::mesh(inputs, 1, "cutter")?;
+                let tolerance = util::finite(inputs, 2, "tolerance")?;
+                let (outside, inside) = solid::split_boolean(&target, &cutter, tolerance)?;
+                Ok(vec![Value::List(vec![
+                    Value::Mesh(Arc::new(outside)),
+                    Value::Mesh(Arc::new(inside)),
+                ])])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "mesh_split_plane",
             label: "Mesh Split Plane",
             category: "Surface",

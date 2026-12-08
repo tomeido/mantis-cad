@@ -153,6 +153,7 @@ OpenCascade 사이의 완전한 변환도 지원하지 않습니다. 연산할 �
 | `MeshBooleanUnion` | 선택한 두 닫힌 메시의 합집합 |
 | `MeshBooleanDifference` | 위/왼쪽 메시에서 아래/오른쪽 메시 빼기 |
 | `MeshBooleanIntersection` | 선택한 두 닫힌 메시의 공통 부피 |
+| `MeshBooleanSplit` | 절단 메시의 외부와 내부에 해당하는 대상 부피를 각각 출력 |
 | `MeshTrimPlane 0 0 5 0 0 1` | Z=5 평면의 음수 쪽 보존, 절단면 닫기 |
 | `MeshTrimPlane 0 0 5 0 0 1 1` | 같은 평면의 양수 쪽 보존 |
 | `MeshSplitPlane 0 0 5 0 0 1` | 평면 양쪽의 닫힌 메시를 두 출력으로 분리 |
@@ -160,6 +161,11 @@ OpenCascade 사이의 완전한 변환도 지원하지 않습니다. 연산할 �
 평면 인자는 `원점 x y z, 법선 x y z`입니다. Boolean은 노드 두 개를
 선택해야 합니다. 모든 연산이 일반 그래프 노드로 생성되어 연결·입력 수정,
 실행 취소와 재계산을 지원합니다.
+
+`MeshBooleanSplit`에서는 두 닫힌 메시를 선택하고 명령 창에서 분할할 대상을 고릅니다.
+다른 메시는 절단 기준으로 남습니다. 대상의 바깥쪽·안쪽 결과를 각각 선택할 수 있으며,
+`MeshBooleanSplit 0.000001`처럼 모델 단위 공차를 지정할 수 있습니다.
+[Rhino MeshBooleanSplit 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/meshbooleansplit.htm)
 
 메시 연산은 입력 메시당 삼각형 4,096개 이내의 닫힌 형상을 대상으로 합니다.
 좌표는 ±1e9, 허용오차는 1e-9~1 범위이며 기본값은 1e-7입니다. 자기 교차,
