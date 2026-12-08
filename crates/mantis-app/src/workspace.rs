@@ -4,8 +4,10 @@
 //! ledger. Signing material deliberately lives in device settings instead of
 //! the portable workspace value.
 
+use crate::viewport::{Camera, CameraView};
 use mantis_chain::Chain;
 use mantis_graph::{GraphOp, NodeId};
+use mantis_kernel::Vec3;
 use mantis_protocol::{
     HashHex, PortableWorkspaceV1, ProjectSlug, RemoteAccessV1, RemoteProjectV1,
     PORTABLE_WORKSPACE_VERSION,
@@ -60,6 +62,8 @@ pub struct RemoteAnchorV1 {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CameraMetadataV1 {
+    #[serde(default, skip_serializing_if = "CameraView::is_perspective")]
+    pub view: CameraView,
     pub target: [f64; 3],
     pub distance: f64,
     pub yaw: f64,
@@ -68,11 +72,30 @@ pub struct CameraMetadataV1 {
 
 impl Default for CameraMetadataV1 {
     fn default() -> Self {
+        Camera::default().into()
+    }
+}
+
+impl From<Camera> for CameraMetadataV1 {
+    fn from(camera: Camera) -> Self {
         Self {
-            target: [0.0; 3],
-            distance: 14.0,
-            yaw: 0.9,
-            pitch: 0.55,
+            view: camera.view,
+            target: [camera.target.x, camera.target.y, camera.target.z],
+            distance: camera.distance,
+            yaw: camera.yaw,
+            pitch: camera.pitch,
+        }
+    }
+}
+
+impl From<&CameraMetadataV1> for Camera {
+    fn from(metadata: &CameraMetadataV1) -> Self {
+        Self {
+            view: metadata.view,
+            target: Vec3::new(metadata.target[0], metadata.target[1], metadata.target[2]),
+            distance: metadata.distance,
+            yaw: metadata.yaw,
+            pitch: metadata.pitch,
         }
     }
 }
@@ -814,6 +837,15 @@ mod tests {
     }
 
     #[test]
+    fn legacy_camera_metadata_loads_in_perspective() {
+        let camera: CameraMetadataV1 = serde_json::from_str(
+            r#"{"target":[0.0,0.0,0.0],"distance":14.0,"yaw":0.9,"pitch":0.55}"#,
+        )
+        .unwrap();
+        assert_eq!(camera.view, CameraView::Perspective);
+    }
+
+    #[test]
     fn catalog_round_trip_and_validation() {
         let mut catalog = WorkspaceCatalogV1 {
             format_version: CATALOG_FORMAT_VERSION,
@@ -828,6 +860,7 @@ mod tests {
             workspaces: vec![snapshot("one")],
         };
         catalog.workspaces[0].view.camera = CameraMetadataV1 {
+            view: CameraView::Top,
             target: [1.25, -3.5, 8.0],
             distance: 42.0,
             yaw: -0.75,

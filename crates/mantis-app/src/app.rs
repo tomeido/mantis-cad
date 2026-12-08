@@ -19,7 +19,6 @@ use crate::workspace::{
 };
 use mantis_chain::Identity;
 use mantis_graph::NodeId;
-use mantis_kernel::Vec3;
 use mantis_protocol::ProjectSummaryV1;
 use std::collections::BTreeSet;
 
@@ -397,16 +396,7 @@ impl MantisApp {
                 viewed_block: self.doc.view_index(),
                 show_chain: self.show_chain,
                 selected_nodes: self.editor.selection.iter().copied().collect(),
-                camera: CameraMetadataV1 {
-                    target: [
-                        self.viewport.camera.target.x,
-                        self.viewport.camera.target.y,
-                        self.viewport.camera.target.z,
-                    ],
-                    distance: self.viewport.camera.distance,
-                    yaw: self.viewport.camera.yaw,
-                    pitch: self.viewport.camera.pitch,
-                },
+                camera: self.viewport.camera.into(),
             },
         }
     }
@@ -453,16 +443,7 @@ impl MantisApp {
                 viewed_block: self.doc.view_index(),
                 show_chain: self.show_chain,
                 selected_nodes: self.editor.selection.iter().copied().collect(),
-                camera: CameraMetadataV1 {
-                    target: [
-                        self.viewport.camera.target.x,
-                        self.viewport.camera.target.y,
-                        self.viewport.camera.target.z,
-                    ],
-                    distance: self.viewport.camera.distance,
-                    yaw: self.viewport.camera.yaw,
-                    pitch: self.viewport.camera.pitch,
-                },
+                camera: self.viewport.camera.into(),
             },
         }
     }
@@ -2286,10 +2267,7 @@ fn remote_info_from_anchor(anchor: &RemoteAnchorV1) -> Option<RemoteInfo> {
 }
 
 fn restore_camera(viewport: &mut ViewportPanel, metadata: &CameraMetadataV1) {
-    viewport.camera.target = Vec3::new(metadata.target[0], metadata.target[1], metadata.target[2]);
-    viewport.camera.distance = metadata.distance;
-    viewport.camera.yaw = metadata.yaw;
-    viewport.camera.pitch = metadata.pitch;
+    viewport.camera = metadata.into();
 }
 
 fn legacy_secret_for_save(
@@ -2446,6 +2424,7 @@ mod tests {
     #[test]
     fn persisted_camera_is_restored_exactly() {
         let metadata = CameraMetadataV1 {
+            view: viewport::CameraView::Right,
             target: [2.0, -4.5, 9.25],
             distance: 31.0,
             yaw: -1.2,
@@ -2453,8 +2432,12 @@ mod tests {
         };
         let mut viewport = ViewportPanel::new();
         restore_camera(&mut viewport, &metadata);
-        assert_eq!(viewport.camera.target, Vec3::new(2.0, -4.5, 9.25));
+        assert_eq!(
+            viewport.camera.target,
+            mantis_kernel::Vec3::new(2.0, -4.5, 9.25)
+        );
         assert_eq!(viewport.camera.distance, 31.0);
+        assert_eq!(viewport.camera.view, viewport::CameraView::Right);
         assert_eq!(viewport.camera.yaw, -1.2);
         assert_eq!(viewport.camera.pitch, 0.42);
     }
