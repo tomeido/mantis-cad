@@ -34,6 +34,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 곡선 구간 추출·분할 | `SubCrv 0.2 0.8`, `SplitCurve 0.5` | 선택 곡선의 0~1 매개변수로 구간을 남기거나 두 토막으로 분할 |
 | 곡선 연결·분해 | `Join 0.001`, `Explode` | 선택 곡선의 끝점 연결 또는 폴리라인·복합 곡선의 세그먼트 분리 |
 | 원·호 | `Circle 5`, `Arc 5 0 180` | 원점의 XY 평면, 반지름·각도 |
+| 타원·정다각형 | `Ellipse 5 3`, `Polygon 6 5 circumscribed` | 두 반축의 유리 곡선 또는 닫힌 정다각형 생성 |
 | 사각형 | `Rectangle 10 20` | 원점에서 양의 X/Y 방향, 너비·높이 |
 | 기본 입체 | `Box 10 20 30`, `Sphere 5` | 크기 또는 반지름 |
 | 원통·원뿔·토러스 | `Cylinder 5 10`, `Cone 5 10`, `Torus 5 1` | 반지름·높이 또는 주반지름·관반지름 |
@@ -212,6 +213,10 @@ Loft의 단면 순서는 노드 위치의 위→아래, 같은 높이에서는 �
 중간 매개변수에서 곡률 반지름을 계산합니다. 매개변수는 0에서 1까지 입력하며
 직선에서는 반지름이 무한대이며 꺾인 지점에는 곡률 반지름이 정의되지 않습니다.
 
+`Ellipse 5 3`은 X·Y 반축이 5와 3인 타원입니다. `Polygon 6 5`는 꼭짓점이
+반지름 5의 원에 닿는 정육각형을 만듭니다. `Polygon 6 5 circumscribed`에서는
+변의 중점이 그 원에 닿습니다. 두 명령 모두 끝에 XYZ 중심 좌표를 추가할 수 있습니다.
+
 **OBJ…**에서 현재 미리보기가 켜진 메시들을 하나의 OBJ로 저장할 수 있습니다.
 설치형 앱은 새 파일 경로를 입력하고 **Save OBJ**, 웹 앱은 **Download OBJ**를 누릅니다.
 곡선과 점은 OBJ 내보내기에 포함되지 않으므로 먼저 돌출·파이프·평면으로 만드세요.
@@ -251,7 +256,7 @@ CATIA식 모델 탐색·주요 치수 편집과 Alias식 제브라·곡선 품�
 
 ## Grasshopper식 노드
 
-**74종의 명령과 114종의 컴포넌트**를 제공합니다.
+**76종의 명령과 116종의 컴포넌트**를 제공합니다.
 캔버스 추가 메뉴에서 이름 또는 카테고리로 검색하고 출력 포트를 입력 포트에 연결합니다.
 
 | 새 컴포넌트 ID | 기능 |
@@ -316,6 +321,8 @@ Sweep1은 단면의 방향을 레일을 따라 운반해 메시를 만듭니다.
 
 명령의 목적과 입력 흐름은 McNeel의
 [Circle](https://docs.mcneel.com/rhino/8/help/en-us/commands/circle.htm),
+[Ellipse](https://docs.mcneel.com/rhino/8mac/help/en-us/commands/ellipse.htm),
+[Polygon](https://docs.mcneel.com/rhino/8mac/help/en-us/commands/polygon.htm),
 [ExtrudeCrv](https://docs.mcneel.com/rhino/8/help/en-us/commands/extrudecrv.htm),
 [Loft](https://docs.mcneel.com/rhino/8/help/en-us/commands/loft.htm),
 [EdgeSrf](https://docs.mcneel.com/rhino/8/help/en-us/commands/edgesrf.htm),

@@ -4,11 +4,26 @@ use super::{util, FnComponent};
 use crate::component::{Component, PortSpec};
 use crate::value::{Value, ValueKind};
 use mantis_kernel::polycurve::{join_curves, DEFAULT_JOIN_TOLERANCE, MAX_JOIN_CURVES};
-use mantis_kernel::{Curve, NurbsCurve, Plane};
+use mantis_kernel::{Curve, NurbsCurve, Plane, Vec3};
 use std::sync::Arc;
 
 fn world_xy_default() -> PortSpec {
     PortSpec::item_default("plane", ValueKind::Plane, Value::Plane(Plane::world_xy()))
+}
+
+fn profile_plane(inputs: &[Value]) -> Result<Plane, String> {
+    let raw = util::plane(inputs, 0, "plane")?;
+    let normal = raw.normal();
+    let x_axis = raw.x_axis.normalized();
+    let y_axis = normal.cross(x_axis).normalized();
+    if y_axis == Vec3::ZERO || !y_axis.is_finite() {
+        return Err("Provide a valid profile plane.".into());
+    }
+    Ok(Plane {
+        origin: raw.origin,
+        x_axis,
+        y_axis,
+    })
 }
 
 pub(crate) fn all() -> Vec<Arc<dyn Component>> {
@@ -54,6 +69,67 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
                     points,
                     closed,
                 }))])
+            },
+        }),
+        Arc::new(FnComponent {
+            type_name: "ellipse",
+            label: "Ellipse",
+            category: "Curve",
+            inputs: || {
+                vec![
+                    world_xy_default(),
+                    PortSpec::item_default("x radius", ValueKind::Number, Value::Number(5.0)),
+                    PortSpec::item_default("y radius", ValueKind::Number, Value::Number(3.0)),
+                ]
+            },
+            outputs: || vec![PortSpec::item("curve", ValueKind::Curve)],
+            eval: |inputs, _| {
+                let plane = profile_plane(inputs)?;
+                let x = util::positive(inputs, 1, "x radius")?;
+                let y = util::positive(inputs, 2, "y radius")?;
+                let output = Value::Curve(Arc::new(Curve::ellipse(&plane, x, y)));
+                util::finite_geometry(&output)?;
+                Ok(vec![output])
+            },
+        }),
+        Arc::new(FnComponent {
+            type_name: "regular_polygon",
+            label: "Polygon",
+            category: "Curve",
+            inputs: || {
+                vec![
+                    world_xy_default(),
+                    PortSpec::item_default("sides", ValueKind::Number, Value::Number(6.0)),
+                    PortSpec::item_default("radius", ValueKind::Number, Value::Number(5.0)),
+                    PortSpec::item_default("circumscribed", ValueKind::Bool, Value::Bool(false)),
+                ]
+            },
+            outputs: || vec![PortSpec::item("curve", ValueKind::Curve)],
+            eval: |inputs, _| {
+                let plane = profile_plane(inputs)?;
+                let sides = util::count(inputs, 1, "sides", 128)?;
+                if sides < 3 {
+                    return Err("A polygon needs at least three sides.".into());
+                }
+                let radius = util::positive(inputs, 2, "radius")?;
+                let half_angle = std::f64::consts::PI / sides as f64;
+                let (radius, start_angle) = if util::boolean(inputs, 3, "circumscribed")? {
+                    (radius / half_angle.cos(), half_angle)
+                } else {
+                    (radius, 0.0)
+                };
+                let points = (0..sides)
+                    .map(|i| {
+                        let angle = start_angle + 2.0 * half_angle * i as f64;
+                        plane.point_at(radius * angle.cos(), radius * angle.sin())
+                    })
+                    .collect();
+                let output = Value::Curve(Arc::new(Curve::Polyline {
+                    points,
+                    closed: true,
+                }));
+                util::finite_geometry(&output)?;
+                Ok(vec![output])
             },
         }),
         Arc::new(FnComponent {

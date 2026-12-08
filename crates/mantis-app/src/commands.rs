@@ -137,6 +137,18 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Bevel a corner between two line curves. Supply one or two distances and optional tolerance.",
     },
     CommandSpec {
+        name: "Ellipse",
+        component: "ellipse",
+        example: "Ellipse 5 3",
+        help: "X and Y radii in world XY. Optionally add the XYZ center.",
+    },
+    CommandSpec {
+        name: "Polygon",
+        component: "regular_polygon",
+        example: "Polygon 6 5",
+        help: "Sides and radius in world XY. Optionally add inscribed or circumscribed, and XYZ center.",
+    },
+    CommandSpec {
         name: "Arc",
         component: "arc",
         example: "Arc 5 0 180",
@@ -925,6 +937,23 @@ fn execute_with_target(
         "Polyline" if closed_polyline => &args[1..],
         _ => args.as_slice(),
     };
+    let polygon_mode = if spec.name == "Polygon" {
+        arity(&[2, 3, 5, 6])?;
+        if [3, 6].contains(&args.len()) {
+            let text = args[2];
+            if text.eq_ignore_ascii_case("inscribed") {
+                Some(false)
+            } else if text.eq_ignore_ascii_case("circumscribed") {
+                Some(true)
+            } else {
+                return Err("Polygon mode must be inscribed or circumscribed.".into());
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let nums = if matches!(spec.name, "Mirror" | "ProjectToCPlane") {
         arity(&[0, 1])?;
         if args
@@ -945,6 +974,7 @@ fn execute_with_target(
                 !matches!(spec.name, "Offset" | "Extend" | "Section" | "Contour") || *index != 1
             })
             .filter(|(index, _)| !directional_scale || ![2, 5].contains(&args.len()) || *index != 1)
+            .filter(|(index, _)| polygon_mode.is_none() || *index != 2)
             .map(|(_, v)| {
                 v.parse::<f64>()
                     .ok()
@@ -965,6 +995,8 @@ fn execute_with_target(
         "MeshTrimPlane" => arity(&[6, 7])?,
         "MeshSplitPlane" => arity(&[6])?,
         "Circle" => arity(&[1, 4, 7])?,
+        "Ellipse" => arity(&[2, 5])?,
+        "Polygon" => {}
         "Sphere" | "Pipe" | "Rotate" | "Scale" | "Divide" | "EvaluateCurve" => arity(&[1])?,
         "Rectangle" | "Cylinder" | "Cone" | "Torus" => arity(&[2])?,
         "ExtrudeCrv" => arity(&[1, 3])?,
@@ -1070,6 +1102,8 @@ fn execute_with_target(
         "Polyline",
         "Curve",
         "Circle",
+        "Ellipse",
+        "Polygon",
         "Arc",
         "Rectangle",
         "Box",
@@ -1421,6 +1455,26 @@ fn execute_with_target(
                     recipe.wire(plane, id, 0);
                 }
             }
+            "Ellipse" | "Polygon" => {
+                let labels = if spec.name == "Ellipse" {
+                    ["x radius", "y radius"]
+                } else {
+                    ["sides", "radius"]
+                };
+                recipe.number(id, 1, nums[0], labels[0]);
+                recipe.number(id, 2, nums[1], labels[1]);
+                if nums.len() == 5 {
+                    let plane = recipe.add("xy_plane");
+                    recipe.param(plane, "__preview", ParamValue::Bool(false));
+                    recipe.vector(plane, 0, &nums[2..], "profile center");
+                    recipe.wire(plane, id, 0);
+                }
+                if polygon_mode == Some(true) {
+                    let toggle = recipe.add("bool_toggle");
+                    recipe.param(toggle, "value", ParamValue::Bool(true));
+                    recipe.wire(toggle, id, 3);
+                }
+            }
             "Sphere" | "Pipe" => recipe.number(id, 1, nums[0], "radius"),
             "Rectangle" | "Cylinder" | "Cone" | "Torus" => {
                 let ports = doc
@@ -1727,6 +1781,29 @@ mod tests {
         doc.evaluate();
         doc.last_eval.outputs[ids.first().unwrap()][0].clone()
     }
+    #[test]
+    fn ellipse_and_polygon_keep_their_radii_and_center() {
+        let mut d = doc();
+        let ellipse = run(&mut d, &BTreeSet::new(), "Ellipse 5 3 -2 1 4");
+        let curve = first(&mut d, &ellipse).as_curve().unwrap();
+        assert!(matches!(curve.as_ref(), mantis_kernel::Curve::Nurbs(_)));
+        assert!(curve.is_closed());
+        let bounds = curve.bbox();
+        assert!(bounds.min.distance(Vec3::new(-7., -2., 4.)) < 1e-9);
+        assert!(bounds.max.distance(Vec3::new(3., 4., 4.)) < 1e-9);
+
+        let polygon = run(&mut d, &BTreeSet::new(), "Polygon 6 5 circumscribed -2 1 4");
+        let curve = first(&mut d, &polygon).as_curve().unwrap();
+        let mantis_kernel::Curve::Polyline { points, closed } = curve.as_ref() else {
+            panic!("expected a regular polygon");
+        };
+        assert!(*closed);
+        assert_eq!(points.len(), 6);
+        let midpoint = points[0].lerp(points[5], 0.5);
+        assert!(midpoint.distance(Vec3::new(3., 1., 4.)) < 1e-9);
+        assert!(execute(&mut d, &BTreeSet::new(), "Polygon 2 5").is_err());
+    }
+
     #[test]
     fn profile_commands_can_close_polylines_and_place_circles_in_world_planes() {
         let mut d = doc();
