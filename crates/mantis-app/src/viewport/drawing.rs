@@ -300,6 +300,7 @@ impl Drawing {
         items: &[SceneItem],
         selection: &BTreeSet<NodeId>,
         editable: bool,
+        plane: Plane,
     ) {
         if self.tool.transforms_objects() && !editable {
             self.cancel();
@@ -366,6 +367,7 @@ impl Drawing {
                 Snap::Endpoints => "Snap to endpoints",
                 Snap::Midpoints => "Snap to midpoints",
                 Snap::Centers => "Snap to centers",
+                Snap::Quadrants => "Snap to quadrants",
             };
             egui::ComboBox::from_id_salt("viewport_snap")
                 .selected_text(selected)
@@ -379,9 +381,10 @@ impl Drawing {
                     );
                     ui.selectable_value(&mut self.snap, Snap::Midpoints, "Curve midpoints");
                     ui.selectable_value(&mut self.snap, Snap::Centers, "Curve centers");
+                    ui.selectable_value(&mut self.snap, Snap::Quadrants, "Curve quadrants");
                 });
             if self.snap != previous_snap || previous_tool == Tool::Select {
-                self.refresh_snaps(items);
+                self.refresh_snaps(items, plane);
             }
         }
         if self.tool == Tool::SetPoint {
@@ -405,9 +408,9 @@ impl Drawing {
         }
     }
 
-    pub fn refresh_snaps(&mut self, items: &[SceneItem]) {
+    pub fn refresh_snaps(&mut self, items: &[SceneItem], plane: Plane) {
         if self.tool != Tool::Select {
-            self.snap_targets = snapping::targets(self.snap, items);
+            self.snap_targets = snapping::targets(self.snap, items, plane);
         }
     }
 
@@ -1165,13 +1168,13 @@ mod tests {
             snap: Snap::Endpoints,
             ..Drawing::default()
         };
-        drawing.refresh_snaps(&items);
+        drawing.refresh_snaps(&items, plane);
         assert_eq!(
             drawing.candidate(&plane, &project, pointer, false, DrawingSettings::default()),
             Some((point, true))
         );
         drawing.snap = Snap::Grid;
-        drawing.refresh_snaps(&items);
+        drawing.refresh_snaps(&items, plane);
         assert_eq!(
             drawing.candidate(&plane, &project, pointer, false, DrawingSettings::default()),
             Some((Vec3::new(1.0, 0.0, 3.0), true))
@@ -1279,11 +1282,14 @@ mod tests {
         );
 
         drawing.snap = Snap::Endpoints;
-        drawing.refresh_snaps(&[SceneItem {
-            locked: false,
-            node: NodeId(9),
-            geom: SceneGeom::Point(target),
-        }]);
+        drawing.refresh_snaps(
+            &[SceneItem {
+                locked: false,
+                node: NodeId(9),
+                geom: SceneGeom::Point(target),
+            }],
+            plane,
+        );
         assert_eq!(
             drawing.candidate(&plane, &project, pointer, true, DrawingSettings::default()),
             Some((target, true))

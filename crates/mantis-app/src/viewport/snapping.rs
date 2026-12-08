@@ -1,7 +1,8 @@
 use super::{
     clip_segment_depth, screen_segment_fraction, SceneGeom, SceneItem, ViewportProjection,
 };
-use mantis_kernel::{Curve, Vec3};
+use mantis_kernel::{Curve, Plane, Vec3};
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 pub(super) const SNAP_DISTANCE: f32 = 9.0;
 
@@ -13,6 +14,7 @@ pub(super) enum Snap {
     Endpoints,
     Midpoints,
     Centers,
+    Quadrants,
 }
 
 pub(super) struct SnapTarget {
@@ -41,7 +43,7 @@ impl SnapTarget {
     }
 }
 
-pub(super) fn targets(mode: Snap, items: &[SceneItem]) -> Vec<SnapTarget> {
+pub(super) fn targets(mode: Snap, items: &[SceneItem], plane: Plane) -> Vec<SnapTarget> {
     let mut targets = Vec::new();
     if matches!(mode, Snap::Off | Snap::Grid) {
         return targets;
@@ -66,10 +68,96 @@ pub(super) fn targets(mode: Snap, items: &[SceneItem]) -> Vec<SnapTarget> {
                     targets.push(SnapTarget::on_curve(center, curve));
                 }
             }
+            (Snap::Quadrants, SceneGeom::Curve(curve)) => add_quadrants(&mut targets, curve, plane),
             _ => {}
         }
     }
     targets
+}
+
+fn add_quadrants(targets: &mut Vec<SnapTarget>, curve: &Curve, plane: Plane) {
+    let (center, axis_u, axis_v, interval, ellipse) = match curve {
+        Curve::Circle { plane, radius } => (
+            plane.origin,
+            plane.x_axis * *radius,
+            plane.y_axis * *radius,
+            None,
+            false,
+        ),
+        Curve::Arc {
+            plane,
+            radius,
+            start_angle,
+            end_angle,
+        } => (
+            plane.origin,
+            plane.x_axis * *radius,
+            plane.y_axis * *radius,
+            Some([*start_angle, *end_angle]),
+            false,
+        ),
+        Curve::Nurbs(spline) => {
+            let Some((center, axis_u, axis_v)) = spline.exact_ellipse_axes() else {
+                return;
+            };
+            (center, axis_u, axis_v, None, true)
+        }
+        Curve::PolyCurve(curve) => {
+            for segment in curve.segments() {
+                add_quadrants(targets, segment, plane);
+            }
+            return;
+        }
+        _ => return,
+    };
+    let scale = axis_u.length().max(axis_v.length());
+    if !scale.is_finite()
+        || scale <= mantis_kernel::math::EPS
+        || interval.is_some_and(|[start, end]| {
+            let sweep = end - start;
+            !sweep.is_finite() || sweep.abs() <= mantis_kernel::math::EPS
+        })
+    {
+        return;
+    }
+    let mut angles = Vec::with_capacity(8);
+    for direction in [plane.x_axis, plane.y_axis] {
+        let u = axis_u.dot(direction);
+        let v = axis_v.dot(direction);
+        if u.hypot(v) > scale * 1e-10 {
+            let angle = v.atan2(u);
+            angles.extend([angle, angle + PI]);
+        }
+    }
+    if ellipse {
+        angles.extend([0.0, FRAC_PI_2, PI, 3.0 * FRAC_PI_2]);
+    }
+    let mut quadrants = Vec::with_capacity(angles.len());
+    for angle in angles {
+        let angle = if let Some([start, end]) = interval {
+            let span = end - start;
+            let mut offset = ((angle - start) * span.signum()).rem_euclid(TAU);
+            if TAU - offset <= 1e-10 {
+                offset = 0.0;
+            }
+            if offset > span.abs() + 1e-10 {
+                continue;
+            }
+            start + span.signum() * offset.min(span.abs())
+        } else {
+            angle
+        };
+        let (sin, cos) = angle.sin_cos();
+        let point = center + axis_u * cos + axis_v * sin;
+        if point.is_finite()
+            && quadrants
+                .iter()
+                .all(|other| point.distance(*other) > scale * 1e-10)
+        {
+            quadrants.push(point);
+        }
+    }
+    targets.extend(quadrants.into_iter().map(SnapTarget::point));
 }
 
 fn add_midpoint(targets: &mut Vec<SnapTarget>, curve: &Curve) {
@@ -195,7 +283,7 @@ mod tests {
             node: NodeId(1),
             geom: SceneGeom::Curve(Arc::new(curve)),
         }];
-        let points = targets(Snap::Midpoints, &items);
+        let points = targets(Snap::Midpoints, &items, Plane::world_xy());
         assert_eq!(points.len(), 2);
         assert_eq!(
             nearest(&project, &points, pointer),
@@ -224,5 +312,54 @@ mod tests {
         );
         profile[3] = profile[3] + plane.normal();
         assert!(polyline_center(&profile).is_none());
+    }
+
+    #[test]
+    fn quadrants_follow_rotated_construction_axes_and_respect_arc_limits() {
+        let circle_plane = Plane::world_xy_at(Vec3::new(0.0, 0.0, 2.0));
+        let circle = Curve::Circle {
+            plane: circle_plane,
+            radius: 3.0,
+        };
+        let x = (Vec3::X + Vec3::Y).normalized();
+        let y = (-Vec3::X + Vec3::Y).normalized();
+        let active = Plane {
+            origin: Vec3::ZERO,
+            x_axis: x,
+            y_axis: y,
+        };
+        let mut points = Vec::new();
+        add_quadrants(&mut points, &circle, active);
+        assert_eq!(points.len(), 4);
+        for direction in [x, y, -x, -y] {
+            let expected = circle_plane.origin + direction * 3.0;
+            assert!(points
+                .iter()
+                .any(|target| target.point.distance(expected) < 1e-10));
+        }
+
+        let clockwise = Curve::Arc {
+            plane: circle_plane,
+            radius: 3.0,
+            start_angle: FRAC_PI_2,
+            end_angle: 0.0,
+        };
+        points.clear();
+        add_quadrants(&mut points, &clockwise, active);
+        assert_eq!(points.len(), 1);
+        assert!(points[0].point.distance(circle_plane.origin + x * 3.0) < 1e-10);
+
+        let ellipse = Curve::ellipse(&circle_plane, 4.0, 2.0);
+        points.clear();
+        add_quadrants(&mut points, &ellipse, active);
+        assert_eq!(points.len(), 8);
+        let extreme = circle_plane.origin + Vec3::new(8.0, 2.0, 0.0) / 5.0_f64.sqrt();
+        assert!(points
+            .iter()
+            .any(|target| target.point.distance(extreme) < 1e-10));
+        let axis_end = circle_plane.origin + Vec3::X * 4.0;
+        assert!(points
+            .iter()
+            .any(|target| target.point.distance(axis_end) < 1e-10));
     }
 }
