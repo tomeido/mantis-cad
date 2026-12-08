@@ -7,6 +7,61 @@ use std::collections::BTreeSet;
 const MAX_PROFILE_POINTS: usize = 100;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CoordinateAxes {
+    X,
+    Y,
+    #[default]
+    Z,
+    Xy,
+    Xz,
+    Yz,
+    Xyz,
+}
+
+impl CoordinateAxes {
+    const ALL: [Self; 7] = [
+        Self::X,
+        Self::Y,
+        Self::Z,
+        Self::Xy,
+        Self::Xz,
+        Self::Yz,
+        Self::Xyz,
+    ];
+
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|axes| axes.name().eq_ignore_ascii_case(value))
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::X => "x",
+            Self::Y => "y",
+            Self::Z => "z",
+            Self::Xy => "xy",
+            Self::Xz => "xz",
+            Self::Yz => "yz",
+            Self::Xyz => "xyz",
+        }
+    }
+
+    pub(crate) fn mask(self) -> [bool; 3] {
+        ['x', 'y', 'z'].map(|axis| self.name().contains(axis))
+    }
+}
+
+fn plane_coordinates(point: Vec3, plane: &Plane) -> [f64; 3] {
+    let delta = point - plane.origin;
+    [
+        delta.dot(plane.x_axis),
+        delta.dot(plane.y_axis),
+        delta.dot(plane.normal()),
+    ]
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Tool {
     #[default]
     Select,
@@ -21,17 +76,20 @@ pub(super) enum Tool {
     Rotate,
     Scale,
     Mirror,
+    SetPoint,
 }
 
 impl Tool {
     pub fn draws_segments(self) -> bool {
-        self == Self::Line || self.accepts_point_sequence() || self.transforms_objects()
+        self == Self::Line
+            || self.accepts_point_sequence()
+            || self.transforms_objects() && self != Self::SetPoint
     }
 
     pub fn transforms_objects(self) -> bool {
         matches!(
             self,
-            Self::Move | Self::Copy | Self::Rotate | Self::Scale | Self::Mirror
+            Self::Move | Self::Copy | Self::Rotate | Self::Scale | Self::Mirror | Self::SetPoint
         )
     }
 
@@ -75,6 +133,12 @@ pub enum Draw {
         normal: Vec3,
         copy: bool,
     },
+    SetCoordinates {
+        sources: BTreeSet<NodeId>,
+        axes: CoordinateAxes,
+        coordinates: [f64; 3],
+        copy: bool,
+    },
     Circle {
         center: Vec3,
         normal: Vec3,
@@ -92,7 +156,8 @@ impl Draw {
             Self::Translation { sources, .. }
             | Self::Rotation { sources, .. }
             | Self::Scale { sources, .. }
-            | Self::Mirror { sources, .. } => Some(sources),
+            | Self::Mirror { sources, .. }
+            | Self::SetCoordinates { sources, .. } => Some(sources),
             _ => None,
         }
     }
@@ -168,6 +233,24 @@ impl Draw {
                     start.x, start.y, start.z, end.x, end.y, end.z, third.x, third.y, third.z
                 )
             }
+            Self::SetCoordinates {
+                axes,
+                coordinates,
+                copy,
+                ..
+            } => {
+                let mut command = format!("SetPt {}", axes.name());
+                for (coordinate, set) in coordinates.into_iter().zip(axes.mask()) {
+                    if set {
+                        let _ = write!(command, " {coordinate}");
+                    }
+                }
+                command.push_str(" CPlane");
+                if copy {
+                    command.push_str(" Copy");
+                }
+                command
+            }
             Self::Circle {
                 center,
                 normal,
@@ -188,6 +271,7 @@ pub(super) struct Drawing {
     points: Vec<Vec3>,
     transform_sources: BTreeSet<NodeId>,
     transform_copy: bool,
+    coordinate_axes: CoordinateAxes,
 }
 
 impl Drawing {
@@ -216,10 +300,11 @@ impl Drawing {
             Tool::Rotate => "Rotate",
             Tool::Scale => "Scale",
             Tool::Mirror => "Mirror",
+            Tool::SetPoint => "SetPt",
         };
         egui::ComboBox::from_id_salt("viewport_tool")
             .selected_text(selected)
-            .height(250.0)
+            .height(280.0)
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut self.tool, Tool::Select, "Select");
                 ui.selectable_value(&mut self.tool, Tool::Point, "Point");
@@ -234,6 +319,7 @@ impl Drawing {
                     ui.selectable_value(&mut self.tool, Tool::Rotate, "Rotate");
                     ui.selectable_value(&mut self.tool, Tool::Scale, "Scale");
                     ui.selectable_value(&mut self.tool, Tool::Mirror, "Mirror");
+                    ui.selectable_value(&mut self.tool, Tool::SetPoint, "SetPt");
                 });
             })
             .response
@@ -279,7 +365,22 @@ impl Drawing {
                 self.refresh_snaps(items);
             }
         }
-        if self.tool.picks_reference_points() {
+        if self.tool == Tool::SetPoint {
+            egui::ComboBox::from_id_salt("viewport_set_point_axes")
+                .selected_text(self.coordinate_axes.name().to_ascii_uppercase())
+                .show_ui(ui, |ui| {
+                    for axes in CoordinateAxes::ALL {
+                        ui.selectable_value(
+                            &mut self.coordinate_axes,
+                            axes,
+                            axes.name().to_ascii_uppercase(),
+                        );
+                    }
+                })
+                .response
+                .on_hover_text("Coordinates to align in the active construction plane");
+        }
+        if self.tool.picks_reference_points() || self.tool == Tool::SetPoint {
             ui.checkbox(&mut self.transform_copy, "Copy")
                 .on_hover_text("Keep the original objects");
         }
@@ -329,6 +430,7 @@ impl Drawing {
             (Tool::Scale, false) => "Click a point to set the new size · Esc cancel",
             (Tool::Mirror, true) => "Click the mirror line start · Esc cancel",
             (Tool::Mirror, false) => "Click the mirror line end · Esc cancel",
+            (Tool::SetPoint, _) => "Click or snap to match the chosen coordinates · Esc cancel",
             (Tool::Select, _) => "",
         }
     }
@@ -377,6 +479,12 @@ impl Drawing {
         let action = match (self.tool, first) {
             (Tool::Select, _) => return Ok(None),
             (Tool::Point, _) => Draw::Point(point),
+            (Tool::SetPoint, _) => Draw::SetCoordinates {
+                sources: self.transform_sources.clone(),
+                axes: self.coordinate_axes,
+                coordinates: plane_coordinates(point, plane),
+                copy: self.transform_copy,
+            },
             (_, None) => {
                 self.points.push(point);
                 return Ok(None);
@@ -570,6 +678,24 @@ impl Drawing {
             egui::Color32::from_rgb(226, 231, 239)
         };
         let stroke = egui::Stroke::new(1.4, color);
+        if self.tool == Tool::SetPoint {
+            let coordinates = plane_coordinates(point, plane);
+            let label = ["X", "Y", "Z"]
+                .into_iter()
+                .zip(coordinates)
+                .zip(self.coordinate_axes.mask())
+                .filter(|(_, set)| *set)
+                .map(|((axis, value), _)| format!("{axis} {value:.3}"))
+                .collect::<Vec<_>>()
+                .join("  ");
+            painter.text(
+                screen + egui::vec2(10.0, -10.0),
+                egui::Align2::LEFT_BOTTOM,
+                label,
+                egui::FontId::proportional(13.0),
+                color,
+            );
+        }
         let start = self.points.first().copied();
         let points: Vec<Vec3> = match (self.tool, start) {
             (Tool::Mirror, Some(start)) => {
@@ -929,6 +1055,28 @@ mod tests {
             .unwrap();
         assert_eq!(action.sources(), Some(&sources));
         assert_eq!(action.command(), "Scale 2 3 4 5 copy");
+        assert_eq!(drawing.tool, Tool::Select);
+    }
+
+    #[test]
+    fn viewport_set_point_projects_the_reference_into_the_working_axes() {
+        let sources = BTreeSet::from([NodeId(17)]);
+        let mut drawing = Drawing {
+            tool: Tool::SetPoint,
+            coordinate_axes: CoordinateAxes::Xz,
+            transform_sources: sources.clone(),
+            transform_copy: true,
+            ..Default::default()
+        };
+        let plane = Plane {
+            origin: Vec3::new(7.0, 8.0, 9.0),
+            x_axis: Vec3::Y,
+            y_axis: Vec3::Z,
+        };
+        let point = plane.point_at_3(-1.0, 4.0, 3.0);
+        let action = drawing.place(point, &plane).unwrap().unwrap();
+        assert_eq!(action.sources(), Some(&sources));
+        assert_eq!(action.command(), "SetPt xz -1 3 CPlane Copy");
         assert_eq!(drawing.tool, Tool::Select);
     }
 
