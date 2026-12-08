@@ -251,6 +251,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "selected geometry: uniform factor about origin",
     },
     CommandSpec {
+        name: "Pull",
+        component: "pull_onto_mesh",
+        example: "Pull 64",
+        help: "Move selected points or curve samples to the closest positions on a chosen mesh.",
+    },
+    CommandSpec {
         name: "Project",
         component: "project_onto_mesh",
         example: "Project 0 0 -1",
@@ -428,7 +434,7 @@ impl CommandPalette {
                     "Split" | "Trim" => Some((false, "Target curve. The other selected curves are cutters.")),
                     "Sweep1" => Some((false, "Rail curve. The other selected curves are sections.")),
                     "Sweep2" => Some((true, "Choose the first and second rail. The other selected curves are sections.")),
-                    "Project" => Some((false, "Target mesh. The other selected nodes are points or curves.")),
+                    "Project" | "Pull" => Some((false, "Target mesh. The other selected nodes are points or curves.")),
                     _ => None,
                 });
                 if let Some((two_rails, primary_label)) = primary_label.filter(|(two, _)| selection.len() >= 2 + usize::from(*two)) {
@@ -818,6 +824,7 @@ fn execute_with_target(
         "Trim" => arity(&[1, 2])?,
         "Sweep1" | "Sweep2" => arity(&[0, 1, 2])?,
         "Project" => arity(&[0, 3, 4])?,
+        "Pull" => arity(&[0, 1])?,
         "Cap" => arity(&[0, 1])?,
         "Fillet" => arity(&[1, 2])?,
         "FilletCorners" => arity(&[1])?,
@@ -956,7 +963,7 @@ fn execute_with_target(
     let intersect = spec.name == "Intersect";
     let sweep = matches!(spec.name, "Sweep1" | "Sweep2");
     let two_rails = spec.name == "Sweep2";
-    let project = spec.name == "Project";
+    let mesh_projection = matches!(spec.name, "Project" | "Pull");
     if (by_cutter || intersect) && selected.len() < 2 {
         return Err("Select at least two curve nodes. For Split or Trim, choose the target in the command window.".into());
     }
@@ -977,18 +984,20 @@ fn execute_with_target(
             return Err("Sweep tolerance must be positive.".into());
         }
     }
-    if project {
+    if mesh_projection {
         if !(2..=33).contains(&selected.len()) {
             return Err("Select a target mesh and 1 to 32 points or curves.".into());
         }
-        if nums
-            .get(3)
-            .is_some_and(|n| !(3.0..=2048.0).contains(n) || n.fract() != 0.0)
-        {
-            return Err("Project samples must be a whole number from 3 to 2048.".into());
+        let sample_parameter = if spec.name == "Pull" {
+            nums.first()
+        } else {
+            nums.get(3)
+        };
+        if sample_parameter.is_some_and(|n| !(3.0..=2048.0).contains(n) || n.fract() != 0.0) {
+            return Err("Samples must be a whole number from 3 to 2048.".into());
         }
     }
-    let target = if by_cutter || sweep || project {
+    let target = if by_cutter || sweep || mesh_projection {
         Some(
             target
                 .filter(|node| selected.contains(node))
@@ -1029,7 +1038,7 @@ fn execute_with_target(
             recipe.wire(selected[1], id, 1);
         }
         match spec.name {
-            "Project" => {
+            "Project" | "Pull" => {
                 let inputs: Vec<_> = selected
                     .iter()
                     .copied()
@@ -1037,11 +1046,16 @@ fn execute_with_target(
                     .collect();
                 let inputs = recipe.merge(&inputs);
                 recipe.wire(inputs, id, 1);
-                if nums.len() >= 3 {
+                if spec.name == "Project" && nums.len() >= 3 {
                     recipe.vector(id, 2, &nums[..3], "projection direction");
                 }
-                if let Some(&samples) = nums.get(3) {
-                    recipe.number(id, 3, samples, "projection samples");
+                let (input, port) = if spec.name == "Pull" {
+                    (nums.first(), 2)
+                } else {
+                    (nums.get(3), 3)
+                };
+                if let Some(&samples) = input {
+                    recipe.number(id, port, samples, "projection samples");
                 }
             }
             "Cap" => {
@@ -1772,7 +1786,7 @@ mod tests {
                     let profile = run(&mut d, &BTreeSet::new(), "Line 3 0 0 3 0 5");
                     run(&mut d, &profile, "Revolve 360")
                 }
-                "Project" => {
+                "Project" | "Pull" => {
                     let profile = run(&mut d, &BTreeSet::new(), "Rectangle 4 4");
                     let target = run(&mut d, &profile, "PlanarSrf");
                     let source = run(&mut d, &BTreeSet::new(), "Line 1 1 2 3 1 2");
