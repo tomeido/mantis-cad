@@ -8,8 +8,11 @@ use crate::curve::Curve;
 use crate::math::{BBox, Mat4, Plane, Vec3, EPS};
 use crate::mesh::Mesh;
 
+#[path = "curve_boolean.rs"]
+mod curve_boolean;
 #[path = "planar_regions.rs"]
 mod regions;
+pub use curve_boolean::{curve_boolean, CurveRegionOp};
 pub use regions::planar_regions;
 
 /// Profile points for sweep-style ops. Polylines contribute their exact

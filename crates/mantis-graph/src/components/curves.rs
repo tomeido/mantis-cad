@@ -3,6 +3,7 @@
 use super::{util, FnComponent};
 use crate::component::{Component, PortSpec};
 use crate::value::{Value, ValueKind};
+use mantis_kernel::ops::{curve_boolean, CurveRegionOp};
 use mantis_kernel::polycurve::{join_curves, DEFAULT_JOIN_TOLERANCE, MAX_JOIN_CURVES};
 use mantis_kernel::{Curve, KnotSpacing, NurbsCurve, Plane, Vec3};
 use std::sync::Arc;
@@ -433,6 +434,58 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
                     return Err("end_points: curve evaluation overflow".into());
                 }
                 Ok(vec![Value::Vector(start), Value::Vector(end)])
+            },
+        }),
+        Arc::new(FnComponent {
+            type_name: "curve_boolean",
+            label: "Curve Boolean",
+            category: "Curve",
+            inputs: || {
+                vec![
+                    PortSpec::list("curves", ValueKind::Curve),
+                    PortSpec::item_default("operation", ValueKind::Number, Value::Number(0.0)),
+                    PortSpec::item_default("segments", ValueKind::Number, Value::Number(128.0)),
+                    PortSpec::item_default(
+                        "region point",
+                        ValueKind::Vector,
+                        Value::Vector(Vec3::ZERO),
+                    ),
+                ]
+            },
+            outputs: || vec![PortSpec::list("boundaries", ValueKind::Curve)],
+            eval: |inputs, _| {
+                let items = util::list(inputs, 0, "curves")?;
+                if !(2..=32).contains(&items.len()) {
+                    return Err("CurveBoolean needs 2 to 32 closed curves.".into());
+                }
+                let mut bytes = 0usize;
+                for item in items {
+                    let curve = item.as_curve().ok_or("CurveBoolean needs curve inputs.")?;
+                    bytes = bytes.saturating_add(curve.approx_byte_size());
+                    if bytes > 16 * 1024 * 1024 {
+                        return Err("CurveBoolean accepts at most 16 MiB of curve data.".into());
+                    }
+                    util::finite_geometry(item)?;
+                }
+                let curves = util::curves(inputs, 0, "curves")?;
+                let operation = match util::finite(inputs, 1, "operation")? {
+                    0.0 => CurveRegionOp::Union,
+                    1.0 => CurveRegionOp::Intersection,
+                    2.0 => CurveRegionOp::Difference,
+                    3.0 => CurveRegionOp::Pick(util::vector(inputs, 3, "region point")?),
+                    _ => return Err("Use operation 0 for union, 1 for intersection, 2 for difference, or 3 for pick.".into()),
+                };
+                let segments = util::finite(inputs, 2, "segments")?;
+                if segments.fract() != 0.0 || !(3.0..=2048.0).contains(&segments) {
+                    return Err(
+                        "CurveBoolean segments must be a whole number from 3 to 2048.".into(),
+                    );
+                }
+                let boundaries = curve_boolean(&curves, operation, segments as usize)?
+                    .into_iter()
+                    .map(|curve| Value::Curve(Arc::new(curve)))
+                    .collect();
+                Ok(vec![Value::List(boundaries)])
             },
         }),
         Arc::new(FnComponent {

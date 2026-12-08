@@ -75,6 +75,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Join selected meshes or connect selected curve endpoints. An optional tolerance applies to curves.",
     },
     CommandSpec {
+        name: "CurveBoolean",
+        component: "curve_boolean",
+        example: "CurveBoolean Union",
+        help: "Combine closed coplanar curves with Union, Intersection, Difference, or Pick x y z. Add an optional segment count for curved boundaries.",
+    },
+    CommandSpec {
         name: "JoinCopy",
         component: "join_curves",
         example: "JoinCopy",
@@ -719,8 +725,10 @@ impl CommandPalette {
                 });
                 if !doc.editable() { ui.colored_label(egui::Color32::LIGHT_RED, "History is read-only. Return to the latest block to edit the model."); }
                 ui.weak(format!("{} selected node(s). Operations connect to their first output; Shift-click nodes for multiple selection.", selection.len()));
-                let primary_label = parse(&self.input).ok().and_then(|(spec, _)| match spec.name {
+                let primary_label = parse(&self.input).ok().and_then(|(spec, options)| match spec.name {
                     "Split" | "Trim" => Some((false, "Target curve. The other selected curves are cutters.")),
+                    "CurveBoolean" if options.first().is_some_and(|mode| mode.eq_ignore_ascii_case("difference")) =>
+                        Some((false, "Keep the target curve region outside the other selected curves.")),
                     "MeshBooleanSplit" => Some((false, "Target mesh. The other selected mesh is the cutter.")),
                     "Sweep1" => Some((false, "Rail curve. The other selected curves are sections.")),
                     "Sweep2" => Some((true, "Choose the first and second rail. The other selected curves are sections.")),
@@ -1347,6 +1355,8 @@ fn execute_with_target(
         return Err("History is read-only; return to the latest block first.".into());
     }
     let (spec, mut args) = parse(input)?;
+    let curve_boolean = spec.name == "CurveBoolean";
+    let mut curve_boolean_mode = 0;
     let spatial_copy = matches!(spec.name, "Rotate3D" | "Mirror" | "Scale")
         && args
             .last()
@@ -1523,6 +1533,29 @@ fn execute_with_target(
             }
             &[]
         }
+        "CurveBoolean" => {
+            if let Some((mode, rest)) = args.split_first() {
+                curve_boolean_mode = match mode.to_ascii_lowercase().as_str() {
+                    "union" => 0,
+                    "intersection" => 1,
+                    "difference" => 2,
+                    "pick" => 3,
+                    _ => {
+                        return Err(
+                            "Use CurveBoolean Union, Intersection, Difference, or Pick x y z."
+                                .into(),
+                        )
+                    }
+                };
+                let coordinates = if curve_boolean_mode == 3 { 3 } else { 0 };
+                if !(coordinates..=coordinates + 1).contains(&rest.len()) {
+                    return Err("Supply XYZ for Pick and an optional final segment count.".into());
+                }
+                rest
+            } else {
+                &[]
+            }
+        }
         "Mirror" if mirror_by_points => {
             arity(&[10])?;
             &args[1..]
@@ -1623,7 +1656,7 @@ fn execute_with_target(
             return Err("Supply 2 to 100 points as x y z triples.".into())
         }
         "Mirror" | "ProjectToCPlane" | "Orient" | "Orient3Pt" | "ExtractWireframe" | "Match"
-        | "ArrayCrv" => {}
+        | "CurveBoolean" | "ArrayCrv" => {}
         _ => arity(&[0])?,
     }
     if closed_polyline && nums.len() < 9 {
@@ -1754,7 +1787,7 @@ fn execute_with_target(
     ]
     .contains(&spec.name)
         || (spec.name == "Distance" && !nums.is_empty());
-    let selected = ordered_selection(doc, selection);
+    let mut selected = ordered_selection(doc, selection);
     if !creation {
         if selected.is_empty() {
             return Err(format!(
@@ -1769,6 +1802,38 @@ fn execute_with_target(
             return Err("Select at most 256 nodes for one command.".into());
         }
     }
+    let curve_boolean_segments = if curve_boolean {
+        if !(2..=32).contains(&selected.len()) {
+            return Err("Select two to 32 closed coplanar curve nodes.".into());
+        }
+        if curve_boolean_mode == 2 {
+            let index = selected
+                .iter()
+                .position(|&node| Some(node) == target)
+                .unwrap_or(0);
+            let subject = selected.remove(index);
+            doc.evaluate();
+            if !matches!(
+                doc.last_eval
+                    .outputs
+                    .get(&subject)
+                    .and_then(|ports| ports.first()),
+                Some(Value::Curve(_))
+            ) {
+                return Err("Choose one closed curve as the Difference target.".into());
+            }
+            selected.insert(0, subject);
+        }
+        let segments = nums
+            .get(if curve_boolean_mode == 3 { 3 } else { 0 })
+            .copied();
+        if segments.is_some_and(|count| count.fract() != 0.0 || !(3.0..=2048.0).contains(&count)) {
+            return Err("CurveBoolean segments must be a whole number from 3 to 2048.".into());
+        }
+        segments
+    } else {
+        None
+    };
     let mut recipe = Recipe::default();
     let corner = matches!(spec.name, "Fillet" | "Chamfer");
     let matching = spec.name == "Match";
@@ -1902,6 +1967,7 @@ fn execute_with_target(
     let curve_join = joining && !mesh_join;
     let curve_edit = curve_join
         || matches!(spec.name, "Explode" | "SplitCurve" | "Offset")
+        || curve_boolean
         || by_cutter
         || intersect;
     let planar_regions = spec.name == "PlanarSrf" && selected.len() > 1;
@@ -1973,6 +2039,22 @@ fn execute_with_target(
             "PlanarSrf" => {
                 if let Some(&segments) = nums.first() {
                     recipe.number(id, 1, segments, "segments");
+                }
+            }
+            "CurveBoolean" => {
+                if curve_boolean_mode != 0 {
+                    let label = match curve_boolean_mode {
+                        1 => "Intersection",
+                        2 => "Difference",
+                        _ => "Pick",
+                    };
+                    recipe.number(id, 1, f64::from(curve_boolean_mode), label);
+                }
+                if let Some(segments) = curve_boolean_segments {
+                    recipe.number(id, 2, segments, "segments");
+                }
+                if curve_boolean_mode == 3 {
+                    recipe.vector(id, 3, &nums[..3], "region point");
                 }
             }
             "EdgeSrf" => {
@@ -2550,6 +2632,9 @@ fn execute_with_target(
         if count == 0 && intersect {
             return Err("The selected curves do not intersect in 3-D.".into());
         }
+        if count == 0 && curve_boolean {
+            return Err("The selected curves leave no boundary for this operation.".into());
+        }
         if curve_join && count >= input_count {
             return Err(
                 "No curve endpoints could be joined at this tolerance. Check for gaps or branches."
@@ -2584,7 +2669,7 @@ fn execute_with_target(
                         item,
                         1,
                         index as f64,
-                        if planar_regions {
+                        if planar_regions || curve_boolean {
                             "region index"
                         } else if mesh_parts {
                             "piece index"
@@ -3758,6 +3843,36 @@ mod tests {
     }
 
     #[test]
+    fn curve_boolean_uses_the_chosen_target_and_outputs_individual_boundaries() {
+        let mut d = doc();
+        let inner = run(&mut d, &BTreeSet::new(), "Circle 1 2 2 0");
+        let outer = run(&mut d, &BTreeSet::new(), "Rectangle 4 4");
+        let input = inner.union(&outer).copied().collect();
+        let initial = d.graph.clone();
+        let result = execute_with_target(
+            &mut d,
+            &input,
+            "CurveBoolean Difference 64",
+            outer.first().copied(),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(result.selection.len(), 2);
+        assert!(input.iter().all(|id| d.graph.nodes[id].preview()));
+        let mesh = run(&mut d, &result.selection, "PlanarSrf");
+        assert!(
+            (first(&mut d, &mesh).as_mesh().unwrap().area() - (16.0 - std::f64::consts::PI)).abs()
+                < 0.01
+        );
+        d.undo_pending().unwrap();
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, initial);
+        assert!(execute(&mut d, &input, "CurveBoolean Pick 4 4 0").is_err());
+        assert_eq!(d.graph, initial);
+    }
+
+    #[test]
     fn all_examples_evaluate_on_appropriate_selection() {
         for spec in COMMANDS {
             let mut d = doc();
@@ -3810,6 +3925,11 @@ mod tests {
                 "Intersect" | "Split" | "Trim" => {
                     let a = run(&mut d, &BTreeSet::new(), "Line 0 0 0 4 0 0");
                     let b = run(&mut d, &BTreeSet::new(), "Line 2 -1 0 2 1 0");
+                    a.union(&b).copied().collect()
+                }
+                "CurveBoolean" => {
+                    let a = run(&mut d, &BTreeSet::new(), "Rectangle 4 4");
+                    let b = run(&mut d, &BTreeSet::new(), "Circle 2 3 3 0");
                     a.union(&b).copied().collect()
                 }
                 "Join" | "JoinCopy" => {
