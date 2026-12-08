@@ -59,6 +59,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "two or more control points (x y z); NURBS control polygon",
     },
     CommandSpec {
+        name: "InterpCrv",
+        component: "interpolate_curve",
+        example: "InterpCrv 0 0 0 2 4 0 5 1 1 8 3 0",
+        help: "Curve through XYZ points. Optional prefixes: close, degree 1–11, or knots uniform/chord/sqrtchrd.",
+    },
+    CommandSpec {
         name: "Join",
         component: "join_curves",
         example: "Join 0.001",
@@ -1019,7 +1025,52 @@ fn execute_with_target(
         && args
             .first()
             .is_some_and(|argument| argument.eq_ignore_ascii_case("closed"));
+    let mut interpolation_degree = None;
+    let mut interpolation_spacing = None;
+    let mut interpolation_closed = false;
     let numeric_args = match spec.name {
+        "InterpCrv" => {
+            let mut remaining = args.as_slice();
+            while let Some((option, rest)) = remaining.split_first() {
+                remaining = match option.to_ascii_lowercase().as_str() {
+                    "closed" | "close" if !interpolation_closed => {
+                        interpolation_closed = true;
+                        rest
+                    }
+                    "degree" if interpolation_degree.is_none() => {
+                        let (value, rest) =
+                            rest.split_first().ok_or("Supply an InterpCrv degree.")?;
+                        interpolation_degree = Some(
+                            value
+                                .parse::<u8>()
+                                .ok()
+                                .filter(|degree| (1..=11).contains(degree))
+                                .ok_or("InterpCrv degree must be a whole number from 1 to 11.")?,
+                        );
+                        rest
+                    }
+                    "knots" if interpolation_spacing.is_none() => {
+                        let (value, rest) = rest
+                            .split_first()
+                            .ok_or("Supply an InterpCrv knot spacing.")?;
+                        interpolation_spacing =
+                            Some(match value.to_ascii_lowercase().as_str() {
+                                "uniform" => 0.0,
+                                "chord" => 1.0,
+                                "sqrtchrd" => 2.0,
+                                _ => return Err(
+                                    "InterpCrv knot spacing must be uniform, chord, or sqrtchrd."
+                                        .into(),
+                                ),
+                            });
+                        rest
+                    }
+                    _ => break,
+                };
+            }
+            remaining
+        }
+
         "Orient" | "Orient3Pt" => {
             let coordinate_count = if spec.name == "Orient" { 12 } else { 18 };
             arity(&[coordinate_count, coordinate_count + 1, coordinate_count + 2])?;
@@ -1137,8 +1188,11 @@ fn execute_with_target(
         "CurveContinuity" => arity(&[0, 3])?,
         "ArrayLinear" | "Random" => arity(&[4])?,
         "ArrayPolar" => arity(&[1, 2])?,
-        "Polyline" | "Curve" if nums.len() >= 6 && nums.len() % 3 == 0 && nums.len() <= 300 => {}
-        "Polyline" | "Curve" => return Err("Supply 2 to 100 points as x y z triples.".into()),
+        "Polyline" | "Curve" | "InterpCrv"
+            if nums.len() >= 6 && nums.len() % 3 == 0 && nums.len() <= 300 => {}
+        "Polyline" | "Curve" | "InterpCrv" => {
+            return Err("Supply 2 to 100 points as x y z triples.".into())
+        }
         "Mirror" | "ProjectToCPlane" | "Orient" | "Orient3Pt" | "ExtractWireframe" => {}
         _ => arity(&[0])?,
     }
@@ -1251,6 +1305,7 @@ fn execute_with_target(
         "Angle",
         "Polyline",
         "Curve",
+        "InterpCrv",
         "Circle",
         "Ellipse",
         "Polygon",
@@ -1588,7 +1643,7 @@ fn execute_with_target(
                 recipe.vector(id, 0, &nums[..3], "start");
                 recipe.vector(id, 1, &nums[3..], "end");
             }
-            "Polyline" | "Curve" => {
+            "Polyline" | "Curve" | "InterpCrv" => {
                 let mut points = Vec::new();
                 for xyz in nums.chunks(3) {
                     let p = recipe.add("point_xyz");
@@ -1600,10 +1655,16 @@ fn execute_with_target(
                 }
                 let merged = recipe.merge(&points);
                 recipe.wire(merged, id, 0);
-                if closed_polyline {
+                if closed_polyline || interpolation_closed {
                     let closed = recipe.add("bool_toggle");
                     recipe.param(closed, "value", ParamValue::Bool(true));
-                    recipe.wire(closed, id, 1);
+                    recipe.wire(closed, id, if interpolation_closed { 2 } else { 1 });
+                }
+                if let Some(degree) = interpolation_degree {
+                    recipe.number(id, 1, f64::from(degree), "interpolation degree");
+                }
+                if let Some(spacing) = interpolation_spacing {
+                    recipe.number(id, 3, spacing, "interpolation knot spacing");
                 }
             }
             "Circle" => {
@@ -2029,6 +2090,32 @@ mod tests {
         assert!(plane.normal().distance(Vec3::Y) < 1e-12);
         assert_eq!(*radius, 2.0);
         assert!(execute(&mut d, &BTreeSet::new(), "Circle 2 0 0 0 0 0 0").is_err());
+    }
+
+    #[test]
+    fn interpolating_recipe_resolves_open_and_closed_fit_points() {
+        let mut d = doc();
+        let result = run(
+            &mut d,
+            &BTreeSet::new(),
+            "InterpCrv degree 5 knots uniform 0 0 0 2 4 1 6 0 2",
+        );
+        let curve = first(&mut d, &result).as_curve().unwrap();
+        assert!(
+            matches!(curve.as_ref(), mantis_kernel::Curve::Nurbs(spline) if spline.degree == 5)
+        );
+        assert!(curve.point_at(0.5).distance(Vec3::new(2.0, 4.0, 1.0)) < 1e-9);
+        let result = run(
+            &mut d,
+            &BTreeSet::new(),
+            "InterpCrv close knots uniform 0 0 0 4 0 0 3 3 0 0 2 0",
+        );
+        let curve = first(&mut d, &result).as_curve().unwrap();
+        assert!(curve.is_closed());
+        assert!(curve.point_at(0.75).distance(Vec3::new(0.0, 2.0, 0.0)) < 1e-9);
+        let original = d.graph.clone();
+        assert!(execute(&mut d, &BTreeSet::new(), "InterpCrv 1 1 1 1 1 1").is_err());
+        assert_eq!(d.graph, original);
     }
 
     #[test]

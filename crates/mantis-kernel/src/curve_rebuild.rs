@@ -1,33 +1,7 @@
 //! Least-squares approximation with uniform clamped or periodic B-splines.
 
-use super::{Curve, NurbsCurve};
+use super::{spline_basis, Curve, NurbsCurve, MAX_DEGREE, MAX_POINTS};
 use crate::Vec3;
-
-const MAX_DEGREE: usize = 11;
-const MAX_POINTS: usize = 100;
-
-/// Evaluate the local nonzero B-spline basis over the normalized domain.
-fn basis(curve: &NurbsCurve, t: f64) -> (usize, [f64; MAX_DEGREE + 1]) {
-    let degree = curve.degree;
-    let count = curve.control_points.len();
-    let knots = &curve.knots;
-    let parameter = knots[degree] + t * (knots[count] - knots[degree]);
-    let span = degree + knots[degree + 1..count].partition_point(|&knot| knot <= parameter);
-    let mut values = [0.0; MAX_DEGREE + 1];
-    values[0] = 1.0;
-    for level in 1..=degree {
-        let mut previous = 0.0;
-        for (index, weight) in values[..level].iter_mut().enumerate() {
-            let left = parameter - knots[span + 1 + index - level];
-            let right = knots[span + index + 1] - parameter;
-            let fraction = *weight / (left + right);
-            *weight = previous + right * fraction;
-            previous = left * fraction;
-        }
-        values[level] = previous;
-    }
-    (span - degree, values)
-}
 
 fn solve(mut gram: Vec<Vec<f64>>, mut coordinates: Vec<Vec3>) -> Result<Vec<Vec3>, String> {
     // Factor the sample Gram matrix into its lower Cholesky factor.
@@ -131,7 +105,7 @@ impl Curve {
                 return Err("Rebuild requires finite input geometry.".into());
             }
             distinct_sample |= residual.length_sq() > 0.0;
-            let (first, weights) = basis(&spline, t);
+            let (first, weights) = spline_basis(&spline, t);
             let weights = weights[..=degree]
                 .iter()
                 .enumerate()

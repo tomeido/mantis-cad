@@ -1,6 +1,6 @@
 use super::snapping::{self, Snap, SnapTarget, SNAP_DISTANCE};
 use super::{DrawingSettings, SceneItem, ViewportProjection};
-use mantis_kernel::{Plane, Vec3};
+use mantis_kernel::{Curve, KnotSpacing, Plane, Vec3};
 
 const MAX_PROFILE_POINTS: usize = 100;
 
@@ -13,11 +13,16 @@ pub(super) enum Tool {
     Polyline,
     Rectangle,
     Circle,
+    InterpCrv,
 }
 
 impl Tool {
     pub fn draws_segments(self) -> bool {
-        matches!(self, Self::Line | Self::Polyline)
+        self == Self::Line || self.accepts_point_sequence()
+    }
+
+    pub fn accepts_point_sequence(self) -> bool {
+        matches!(self, Self::Polyline | Self::InterpCrv)
     }
 }
 
@@ -26,6 +31,7 @@ pub enum Draw {
     Point(Vec3),
     Line(Vec3, Vec3),
     Polyline(Vec<Vec3>, bool),
+    InterpolatedCurve(Vec<Vec3>, bool),
     Circle {
         center: Vec3,
         normal: Vec3,
@@ -39,12 +45,14 @@ impl Draw {
         match self {
             Self::Point(p) => format!("Point {} {} {}", p.x, p.y, p.z),
             Self::Line(a, b) => format!("Line {} {} {} {} {} {}", a.x, a.y, a.z, b.x, b.y, b.z),
-            Self::Polyline(points, closed) => {
-                let mut command = String::from(if closed {
-                    "Polyline closed"
-                } else {
-                    "Polyline"
+            Self::Polyline(ref points, closed) | Self::InterpolatedCurve(ref points, closed) => {
+                let mut command = String::from(match self {
+                    Self::Polyline(..) => "Polyline",
+                    _ => "InterpCrv",
                 });
+                if closed {
+                    command.push_str(" closed");
+                }
                 for p in points {
                     let _ = write!(command, " {} {} {}", p.x, p.y, p.z);
                 }
@@ -80,6 +88,7 @@ impl Drawing {
             Tool::Polyline => "Polyline",
             Tool::Rectangle => "Rectangle",
             Tool::Circle => "Circle",
+            Tool::InterpCrv => "InterpCrv",
         };
         egui::ComboBox::from_id_salt("viewport_tool")
             .selected_text(selected)
@@ -90,6 +99,7 @@ impl Drawing {
                 ui.selectable_value(&mut self.tool, Tool::Polyline, "Polyline");
                 ui.selectable_value(&mut self.tool, Tool::Rectangle, "Rectangle");
                 ui.selectable_value(&mut self.tool, Tool::Circle, "Circle");
+                ui.selectable_value(&mut self.tool, Tool::InterpCrv, "InterpCrv");
             })
             .response
             .on_hover_text("Viewport tool");
@@ -146,6 +156,10 @@ impl Drawing {
             (Tool::Polyline, false) => {
                 "Click vertices · Enter finish · click first vertex to close · Esc cancel"
             }
+            (Tool::InterpCrv, true) => "Click the first fit point · Esc cancel",
+            (Tool::InterpCrv, false) => {
+                "Click fit points · Enter finish · click first point to close · Esc cancel"
+            }
             (Tool::Select, _) => "",
         }
     }
@@ -156,17 +170,21 @@ impl Drawing {
         self.snap_targets.clear();
     }
 
-    pub fn finish_polyline(&mut self) -> Option<Draw> {
-        if self.tool != Tool::Polyline || self.points.len() < 2 {
+    pub fn finish_sequence(&mut self) -> Option<Draw> {
+        if !self.tool.accepts_point_sequence() || self.points.len() < 2 {
             return None;
         }
-        Some(self.take_polyline(false))
+        Some(self.take_sequence(false))
     }
 
-    fn take_polyline(&mut self, closed: bool) -> Draw {
+    fn take_sequence(&mut self, closed: bool) -> Draw {
         let points = std::mem::take(&mut self.points);
+        let tool = self.tool;
         self.cancel();
-        Draw::Polyline(points, closed)
+        match tool {
+            Tool::InterpCrv => Draw::InterpolatedCurve(points, closed),
+            _ => Draw::Polyline(points, closed),
+        }
     }
 
     pub fn place(&mut self, point: Vec3, plane: &Plane) -> Result<Option<Draw>, &'static str> {
@@ -184,19 +202,27 @@ impl Drawing {
                 }
                 Draw::Line(start, point)
             }
-            (Tool::Polyline, Some(start)) => {
+            (Tool::Polyline | Tool::InterpCrv, Some(start)) => {
                 if self.points.len() >= 3 && point.distance(start) < 1e-9 {
-                    return Ok(Some(self.take_polyline(true)));
+                    return Ok(Some(self.take_sequence(true)));
                 }
                 if self
                     .points
                     .last()
                     .is_some_and(|last| last.distance(point) < 1e-9)
                 {
-                    return Err("Choose a different polyline vertex.");
+                    return Err(if self.tool == Tool::Polyline {
+                        "Choose a different polyline vertex."
+                    } else {
+                        "Choose a different fit point."
+                    });
                 }
                 if self.points.len() == MAX_PROFILE_POINTS {
-                    return Err("Press Enter to finish this 100-point polyline.");
+                    return Err(if self.tool == Tool::Polyline {
+                        "Press Enter to finish this 100-point polyline."
+                    } else {
+                        "Press Enter to finish this 100-point curve."
+                    });
                 }
                 self.points.push(point);
                 return Ok(None);
@@ -231,7 +257,7 @@ impl Drawing {
         ortho: bool,
         settings: DrawingSettings,
     ) -> Option<(Vec3, bool)> {
-        if self.tool == Tool::Polyline && self.points.len() >= 3 {
+        if self.tool.accepts_point_sequence() && self.points.len() >= 3 {
             let first = self.points[0];
             if project
                 .point(first)
@@ -302,6 +328,23 @@ impl Drawing {
                         plane.point_at(radius * t.cos(), radius * t.sin())
                     })
                     .collect()
+            }
+            (Tool::InterpCrv, Some(first)) => {
+                let mut fit_points = self.points.clone();
+                let closed = fit_points.len() >= 3 && point == first;
+                if !closed
+                    && fit_points.len() < MAX_PROFILE_POINTS
+                    && fit_points.last() != Some(&point)
+                {
+                    fit_points.push(point);
+                }
+                let segments = (fit_points.len() * 8).clamp(24, 128);
+                match Curve::interpolate(&fit_points, 3, closed, KnotSpacing::Chord) {
+                    Ok(curve) => (0..=segments)
+                        .map(|i| curve.point_at(i as f64 / segments as f64))
+                        .collect(),
+                    Err(_) => fit_points,
+                }
             }
             _ => self.points.iter().copied().chain([point]).collect(),
         };
@@ -405,11 +448,11 @@ mod tests {
             tool: Tool::Polyline,
             ..Drawing::default()
         };
-        assert_eq!(drawing.finish_polyline(), None);
+        assert_eq!(drawing.finish_sequence(), None);
         assert_eq!(drawing.place(Vec3::ZERO, &Plane::world_xy()).unwrap(), None);
         assert_eq!(drawing.place(Vec3::X, &Plane::world_xy()).unwrap(), None);
         assert_eq!(
-            drawing.finish_polyline(),
+            drawing.finish_sequence(),
             Some(Draw::Polyline(vec![Vec3::ZERO, Vec3::X], false))
         );
         drawing.tool = Tool::Polyline;
@@ -420,6 +463,36 @@ mod tests {
             drawing.place(Vec3::ZERO, &Plane::world_xy()).unwrap(),
             Some(Draw::Polyline(vec![Vec3::ZERO, Vec3::X, Vec3::Y], true))
         );
+    }
+
+    #[test]
+    fn viewport_interpolation_emits_open_and_closed_fit_point_recipes() {
+        for closed in [false, true] {
+            let mut drawing = Drawing {
+                tool: Tool::InterpCrv,
+                ..Drawing::default()
+            };
+            let points = [Vec3::ZERO, Vec3::X, Vec3::Y];
+            for point in points {
+                assert_eq!(drawing.place(point, &Plane::world_xy()).unwrap(), None);
+            }
+            let result = if closed {
+                drawing.place(points[0], &Plane::world_xy()).unwrap()
+            } else {
+                drawing.finish_sequence()
+            };
+            let result = result.unwrap();
+            assert_eq!(result, Draw::InterpolatedCurve(points.to_vec(), closed));
+            assert_eq!(
+                result.command(),
+                if closed {
+                    "InterpCrv closed 0 0 0 1 0 0 0 1 0"
+                } else {
+                    "InterpCrv 0 0 0 1 0 0 0 1 0"
+                }
+            );
+            assert_eq!(drawing.tool, Tool::Select);
+        }
     }
 
     #[test]

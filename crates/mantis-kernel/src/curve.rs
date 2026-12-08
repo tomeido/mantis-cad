@@ -17,6 +17,9 @@ mod cutter;
 #[path = "curve_intersection.rs"]
 mod intersection;
 pub use cutter::cut_curve;
+#[path = "curve_interpolation.rs"]
+mod interpolation;
+pub use interpolation::KnotSpacing;
 #[path = "curve_rebuild.rs"]
 mod rebuild;
 #[path = "curve_trim.rs"]
@@ -55,10 +58,36 @@ pub struct NurbsCurve {
     pub degree: usize,
     pub control_points: Vec<Vec3>,
     pub weights: Vec<f64>,
-    /// Clamped knot vector, length = control_points.len() + degree + 1.
-    /// (Curves built with `from_points(.., closed=true)` instead carry a
-    /// uniform *unclamped/periodic* knot vector of the same length.)
+    /// Knot vector, length = control_points.len() + degree + 1.
+    /// Open splines generally use clamped knots. Periodic splines use
+    /// unclamped knots and repeat the leading control points at the end.
     pub knots: Vec<f64>,
+}
+
+const MAX_DEGREE: usize = 11;
+const MAX_POINTS: usize = 100;
+
+/// Evaluate the local nonzero B-spline basis over the normalized domain.
+fn spline_basis(curve: &NurbsCurve, t: f64) -> (usize, [f64; MAX_DEGREE + 1]) {
+    let degree = curve.degree;
+    let count = curve.control_points.len();
+    let knots = &curve.knots;
+    let parameter = knots[degree] + t * (knots[count] - knots[degree]);
+    let span = degree + knots[degree + 1..count].partition_point(|&knot| knot <= parameter);
+    let mut values = [0.0; MAX_DEGREE + 1];
+    values[0] = 1.0;
+    for level in 1..=degree {
+        let mut previous = 0.0;
+        for (index, weight) in values[..level].iter_mut().enumerate() {
+            let left = parameter - knots[span + 1 + index - level];
+            let right = knots[span + index + 1] - parameter;
+            let fraction = *weight / (left + right);
+            *weight = previous + right * fraction;
+            previous = left * fraction;
+        }
+        values[level] = previous;
+    }
+    (span - degree, values)
 }
 
 /// Clamped uniform knot vector for `n` control points of `degree`:
@@ -75,8 +104,8 @@ fn clamped_uniform_knots(n: usize, degree: usize) -> Vec<f64> {
 }
 
 impl NurbsCurve {
-    /// Interpolating-ish smooth curve through `points` (uniform clamped knots,
-    /// points used as control points — Grasshopper "Nurbs Curve" behavior).
+    /// Build a spline using `points` as its control points. Use
+    /// [`Curve::interpolate`] to specify points along the spline itself.
     /// Degree is clamped to points.len()-1. Panics never; returns None if
     /// points.len() < 2.
     ///
