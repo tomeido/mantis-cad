@@ -16,7 +16,7 @@ fn is_definition(node: &Node) -> bool {
     node.type_name == LAYER_COMPONENT
 }
 
-fn name(node: &Node) -> String {
+pub(crate) fn name(node: &Node) -> String {
     node.params
         .get("label")
         .and_then(ParamValue::as_text)
@@ -31,7 +31,7 @@ pub(crate) fn membership(graph: &Graph, node: &Node) -> Option<NodeId> {
     Some(id)
 }
 
-pub(super) fn visible(graph: &Graph, layer: NodeId) -> bool {
+pub(crate) fn visible(graph: &Graph, layer: NodeId) -> bool {
     !graph
         .nodes
         .get(&layer)
@@ -49,7 +49,7 @@ fn parse_color(value: &str) -> Option<[u8; 3]> {
     Some([rgb[1], rgb[2], rgb[3]])
 }
 
-pub(super) fn color(graph: &Graph, layer: NodeId) -> Option<[u8; 3]> {
+pub(crate) fn color(graph: &Graph, layer: NodeId) -> Option<[u8; 3]> {
     let value = graph
         .nodes
         .get(&layer)?

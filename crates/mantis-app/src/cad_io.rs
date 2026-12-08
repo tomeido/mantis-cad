@@ -1,9 +1,10 @@
 //! Native CAD exchange and optional exact B-rep engine. Workers never mutate
 //! the document: a successful response is validated and inserted as one edit.
 
+use crate::viewport::layers;
 use crate::{grasshopper, state::Document, util::new_node_id};
 use mantis_graph::{geometry::GeometryRecord, Graph, GraphOp, NodeId, ParamValue, Value};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as Json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -159,8 +160,8 @@ impl CadIo {
                             let prepared = if matches!(ext.as_str(), "gh" | "ghx") {
                                 grasshopper::export_ghx(doc.display_graph()).map(ExportPayload::Ghx)
                             } else {
-                                collect_records(doc, if self.selected_only { Some(selection) } else { None })
-                                    .map(|(objects, document)| ExportPayload::Geometry { objects, document })
+                                let selected = self.selected_only.then_some(selection);
+                                prepare_geometry_export(doc, selected, ext == "3dm")
                             };
                             match prepared {
                                 Ok(payload) => self.start(workspace, Vec::new(), JobContext::Export(path.clone()), move |cancel| export_file(&path, payload, cancel)),
@@ -461,8 +462,31 @@ enum ExportPayload {
     Geometry {
         objects: Vec<GeometryRecord>,
         document: Option<Json>,
+        layers: BTreeMap<String, ExportLayer>,
     },
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct ExportLayer {
+    color: Option<[u8; 3]>,
+    visible: bool,
+}
+
+fn prepare_geometry_export(
+    doc: &mut Document,
+    selected: Option<&BTreeSet<NodeId>>,
+    rhino: bool,
+) -> Result<ExportPayload, String> {
+    let mut layers = BTreeMap::new();
+    let (objects, document) =
+        collect_geometry_records(doc, selected, rhino.then_some(&mut layers))?;
+    Ok(ExportPayload::Geometry {
+        objects,
+        document,
+        layers,
+    })
+}
+
 fn export_file(
     path: &Path,
     payload: ExportPayload,
@@ -491,14 +515,21 @@ fn export_file(
                 Vec::new(),
             ))
         }
-        (ext @ ("3dm" | "step" | "stp"), ExportPayload::Geometry { objects, document }) => {
+        (
+            ext @ ("3dm" | "step" | "stp"),
+            ExportPayload::Geometry {
+                objects,
+                document,
+                layers,
+            },
+        ) => {
             let r = bridge(
                 if ext == "3dm" {
                     "export_3dm"
                 } else {
                     "export_step"
                 },
-                json!({"path":path,"objects":objects,"document":document,"overwrite":false}),
+                json!({"path":path,"objects":objects,"document":document,"layer_styles":layers,"overwrite":false}),
                 cancel,
             )?;
             Ok(Outcome::Export(
@@ -664,6 +695,14 @@ fn collect_records(
     doc: &mut Document,
     selected: Option<&BTreeSet<NodeId>>,
 ) -> Result<(Vec<GeometryRecord>, Option<Json>), String> {
+    collect_geometry_records(doc, selected, None)
+}
+
+fn collect_geometry_records(
+    doc: &mut Document,
+    selected: Option<&BTreeSet<NodeId>>,
+    mut layer_styles: Option<&mut BTreeMap<String, ExportLayer>>,
+) -> Result<(Vec<GeometryRecord>, Option<Json>), String> {
     doc.evaluate();
     if selected.is_some_and(BTreeSet::is_empty) {
         return Err("Select geometry nodes first, or turn off Selected geometry only.".into());
@@ -704,16 +743,43 @@ fn collect_records(
             }
             continue;
         }
-        if node.type_name == "imported_geometry" {
-            if let Some(data) = node.params.get("data").and_then(ParamValue::as_text) {
-                spend_geometry(&mut budget, data.len())?;
-                objects.push(GeometryRecord::from_json(data)?);
-                continue;
-            }
-        }
-        if let Some(values) = doc.last_eval.outputs.get(&node.id) {
+        let start = objects.len();
+        let imported = (node.type_name == "imported_geometry")
+            .then(|| node.params.get("data").and_then(ParamValue::as_text))
+            .flatten();
+        if let Some(data) = imported {
+            spend_geometry(&mut budget, data.len())?;
+            objects.push(GeometryRecord::from_json(data)?);
+        } else if let Some(values) = doc.last_eval.outputs.get(&node.id) {
             for value in values {
                 collect_value(value, &node.type_name, &mut objects, &mut budget, 0)?;
+            }
+        }
+        if let Some(styles) = layer_styles
+            .as_deref_mut()
+            .filter(|_| objects.len() > start)
+        {
+            if node.params.contains_key(layers::LAYER_MEMBERSHIP) {
+                let label = if let Some(layer) = layers::membership(graph, node) {
+                    let label = layers::name(&graph.nodes[&layer]);
+                    let style = ExportLayer {
+                        color: layers::color(graph, layer),
+                        visible: layers::visible(graph, layer),
+                    };
+                    if styles
+                        .get(&label)
+                        .is_some_and(|existing| existing != &style)
+                    {
+                        return Err(format!("Layer ‘{label}’ has conflicting export styles."));
+                    }
+                    styles.insert(label.clone(), style);
+                    label
+                } else {
+                    "Default".into()
+                };
+                for object in &mut objects[start..] {
+                    object.layer.clone_from(&label);
+                }
             }
         }
     }
@@ -1078,6 +1144,50 @@ mod tests {
             }),
         }
     }
+    #[test]
+    fn rhino_export_uses_the_model_layer_without_rewriting_the_archived_object() {
+        let mut d = doc();
+        let source = record();
+        let ids = insert_records(&mut d, vec![source.clone()], None, &[]).unwrap();
+        let mut viewport = crate::viewport::ViewportPanel::new();
+        viewport
+            .layer_command(&mut d, &ids, &["add", "Build::Fixtures"])
+            .unwrap();
+        viewport
+            .change_layer(&mut d, &ids, "Build::Fixtures")
+            .unwrap();
+        viewport
+            .layer_command(&mut d, &ids, &["color", "Build::Fixtures", "#2080C0"])
+            .unwrap();
+        viewport
+            .layer_command(&mut d, &ids, &["hide", "Build::Fixtures"])
+            .unwrap();
+        let ExportPayload::Geometry {
+            objects, layers, ..
+        } = prepare_geometry_export(&mut d, Some(&ids), true).unwrap()
+        else {
+            panic!("expected geometry export");
+        };
+        assert_eq!(objects.len(), 1);
+        assert_eq!(objects[0].layer, "Build::Fixtures");
+        assert_eq!(objects[0].source, source.source);
+        assert_eq!(
+            layers["Build::Fixtures"],
+            ExportLayer {
+                color: Some([32, 128, 192]),
+                visible: false
+            }
+        );
+        let ExportPayload::Geometry {
+            objects, layers, ..
+        } = prepare_geometry_export(&mut d, Some(&ids), false).unwrap()
+        else {
+            panic!("expected geometry export");
+        };
+        assert_eq!(objects, [source]);
+        assert!(layers.is_empty());
+    }
+
     #[test]
     fn cad_import_is_atomic_undoable_and_preserves_exact_source() {
         let mut d = doc();
