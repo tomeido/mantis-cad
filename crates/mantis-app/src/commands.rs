@@ -381,6 +381,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Scale selected geometry by separate x, y, z factors. Optionally add center coordinates.",
     },
     CommandSpec {
+        name: "SetPt",
+        component: "scale_axes",
+        example: "SetPt z 5",
+        help: "Set one or more coordinates of selected geometry. Use x, y, z, xy, xz, yz, or xyz, then values in axis order. Add CPlane for local coordinates or Copy to keep the originals.",
+    },
+    CommandSpec {
         name: "Orient",
         component: "orient_two",
         example: "Orient 0 0 0 1 0 0 5 0 0 5 2 0",
@@ -1406,7 +1412,7 @@ fn execute_with_context(
     let (spec, mut args) = parse(input)?;
     let curve_boolean = spec.name == "CurveBoolean";
     let mut curve_boolean_mode = 0;
-    let spatial_copy = matches!(spec.name, "Rotate3D" | "Mirror" | "Scale")
+    let spatial_copy = matches!(spec.name, "Rotate3D" | "Mirror" | "Scale" | "SetPt")
         && args
             .last()
             .is_some_and(|value| value.eq_ignore_ascii_case("copy"));
@@ -1470,6 +1476,7 @@ fn execute_with_context(
             _ => return Err(format!("Usage: {} — {}", spec.example, spec.help)),
         };
     }
+    let mut set_point_options = None;
     let mut orient_mode = None;
     let mut orient_copy = false;
     let closed_polyline = spec.name == "Polyline"
@@ -1605,6 +1612,31 @@ fn execute_with_context(
                 &[]
             }
         }
+        "SetPt" => {
+            let Some((axis, coordinates)) = args.split_first() else {
+                return Err("Use SetPt with axes followed by their coordinates.".into());
+            };
+            let mask = match axis.to_ascii_lowercase().as_str() {
+                "x" => [true, false, false],
+                "y" => [false, true, false],
+                "z" => [false, false, true],
+                "xy" => [true, true, false],
+                "xz" => [true, false, true],
+                "yz" => [false, true, true],
+                "xyz" => [true, true, true],
+                _ => return Err("SetPt axes must be x, y, z, xy, xz, yz, or xyz.".into()),
+            };
+            let (coordinates, local) = match coordinates.split_last() {
+                Some((mode, rest)) if mode.eq_ignore_ascii_case("cplane") => (rest, true),
+                Some((mode, rest)) if mode.eq_ignore_ascii_case("world") => (rest, false),
+                _ => (coordinates, false),
+            };
+            if coordinates.len() != mask.iter().filter(|&&set| set).count() {
+                return Err("SetPt needs one coordinate for each specified axis.".into());
+            }
+            set_point_options = Some((mask, local));
+            coordinates
+        }
         "Mirror" if mirror_by_points => {
             arity(&[10])?;
             &args[1..]
@@ -1667,7 +1699,7 @@ fn execute_with_context(
         "Distance" => arity(&[0, 6])?,
         "Angle" => arity(&[12])?,
         "Radius" => arity(&[0, 1])?,
-        "Offset" | "Extend" | "Section" | "Contour" | "Scale1D" | "Scale2D" => {}
+        "Offset" | "Extend" | "Section" | "Contour" | "Scale1D" | "Scale2D" | "SetPt" => {}
         "ScaleNU" => arity(&[3, 6])?,
         "Rotate3D" => arity(&[7])?,
         "SubCrv" => arity(&[2])?,
@@ -2043,6 +2075,23 @@ fn execute_with_context(
         selected.iter().copied().map(Some).collect()
     };
     use crate::viewport::layers::{contains_geometry, membership, LAYER_MEMBERSHIP};
+    let set_point_frame = set_point_options.map(|(mask, local)| {
+        use mantis_kernel::Plane;
+        let basis = if local {
+            construction_plane.unwrap_or_else(Plane::world_xy)
+        } else {
+            Plane::world_xy()
+        };
+        let mut values = nums.iter().copied();
+        let [x, y, z] = mask.map(|set| if set { values.next().unwrap() } else { 0.0 });
+        (
+            mask,
+            Plane {
+                origin: basis.point_at_3(x, y, z),
+                ..basis
+            },
+        )
+    });
     let mut results = BTreeSet::new();
     let mut result_layers = BTreeMap::new();
     let preserve_source_layer = matches!(
@@ -2055,6 +2104,7 @@ fn execute_with_context(
             | "Scale1D"
             | "Scale2D"
             | "ScaleNU"
+            | "SetPt"
             | "Mirror"
             | "Flip"
     );
@@ -2478,6 +2528,36 @@ fn execute_with_context(
                     }
                 }
             }
+            "SetPt" => {
+                use mantis_kernel::Vec3;
+                let (mask, plane) = set_point_frame.unwrap();
+                let world_axes = plane.x_axis == Vec3::X && plane.y_axis == Vec3::Y;
+                if !world_axes || plane.origin != Vec3::ZERO {
+                    let frame = recipe.add(if world_axes { "xy_plane" } else { "plane_axes" });
+                    recipe.param(frame, "__preview", ParamValue::Bool(false));
+                    if plane.origin != Vec3::ZERO {
+                        let Vec3 { x, y, z } = plane.origin;
+                        recipe.vector(frame, 0, &[x, y, z], "coordinate origin");
+                    }
+                    if !world_axes {
+                        let Vec3 { x, y, z } = plane.x_axis;
+                        recipe.vector(frame, 1, &[x, y, z], "x axis");
+                        let Vec3 { x, y, z } = plane.y_axis;
+                        recipe.vector(frame, 2, &[x, y, z], "y direction");
+                    }
+                    recipe.wire(frame, id, 1);
+                }
+                for (index, set) in mask.into_iter().enumerate() {
+                    if set {
+                        recipe.number(
+                            id,
+                            index as u16 + 2,
+                            0.0,
+                            ["set x", "set y", "set z"][index],
+                        );
+                    }
+                }
+            }
             "Orient" | "Orient3Pt" => {
                 let labels: &[&str] = if spec.name == "Orient" {
                     &[
@@ -2642,6 +2722,7 @@ fn execute_with_context(
         "Scale1D",
         "Scale2D",
         "ScaleNU",
+        "SetPt",
         "Mirror",
         "ProjectToCPlane",
         "Reverse",
@@ -3929,6 +4010,43 @@ mod tests {
     }
 
     #[test]
+    fn set_point_aligns_requested_coordinates_and_preserves_the_free_axes() {
+        let mut d = doc();
+        let line = run(&mut d, &BTreeSet::new(), "Line -1 5 2 7 8 6");
+        let original = d.graph.clone();
+        let flat = run(&mut d, &line, "SetPt xy 3 4");
+        let curve = first(&mut d, &flat).as_curve().unwrap();
+        assert_eq!(curve.point_at(0.0), Vec3::new(3.0, 4.0, 2.0));
+        assert_eq!(curve.point_at(1.0), Vec3::new(3.0, 4.0, 6.0));
+        assert!(!d.graph.nodes[line.first().unwrap()].preview());
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, original);
+
+        let point = run(&mut d, &BTreeSet::new(), "Point 9 11 13");
+        let plane = mantis_kernel::Plane {
+            origin: Vec3::new(7.0, 8.0, 9.0),
+            x_axis: Vec3::Y,
+            y_axis: Vec3::Z,
+        };
+        let copy = execute_with_target(
+            &mut d,
+            &point,
+            "SetPt xz 5 6 cplane copy",
+            None,
+            None,
+            Some(plane),
+        )
+        .unwrap();
+        assert_eq!(
+            first(&mut d, &copy.selection).as_vector(),
+            Some(Vec3::new(13.0, 13.0, 13.0))
+        );
+        assert!(d.graph.nodes[point.first().unwrap()].preview());
+        assert!(execute(&mut d, &point, "SetPt xz 5").is_err());
+        assert!(execute(&mut d, &point, "SetPt xxx 5 6 7").is_err());
+    }
+
+    #[test]
     fn shared_layers_group_geometry_and_restore_visibility_with_undo() {
         use crate::viewport::{layers, ViewportPanel};
         let mut d = doc();
@@ -4029,6 +4147,7 @@ mod tests {
         for spec in COMMANDS {
             let mut d = doc();
             let selection = match spec.name {
+                "SetPt" => run(&mut d, &BTreeSet::new(), "Point 2 3 4"),
                 "BlendCurve" | "CurveContinuity" | "Match" => {
                     let a = run(&mut d, &BTreeSet::new(), "Line 0 0 0 2 0 0");
                     let b = run(&mut d, &BTreeSet::new(), "Line 4 1 0 6 1 0");
