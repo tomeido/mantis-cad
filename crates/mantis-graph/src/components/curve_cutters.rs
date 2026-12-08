@@ -2,7 +2,8 @@ use super::{util, FnComponent};
 use crate::component::{Component, PortSpec};
 use crate::value::{Value, ValueKind};
 use mantis_kernel::curve::{curve_intersections, cut_curve, CurveIntersection};
-use mantis_kernel::Curve;
+use mantis_kernel::curve_offset::{offset_curve, OffsetCorner};
+use mantis_kernel::{Curve, Vec3};
 use std::sync::Arc;
 
 const MAX_CURVES: usize = 32;
@@ -96,6 +97,62 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
                     }
                 }
                 Ok(vec![Value::List(objects)])
+            },
+        }),
+        Arc::new(FnComponent {
+            type_name: "offset_curve",
+            label: "Offset Curve",
+            category: "Curve",
+            inputs: || {
+                vec![
+                    PortSpec::list("curves", ValueKind::Curve),
+                    PortSpec::item_default(
+                        "signed distance",
+                        ValueKind::Number,
+                        Value::Number(1.0),
+                    ),
+                    PortSpec::item_default("corner style", ValueKind::Number, Value::Number(0.0)),
+                    PortSpec::item_default(
+                        "offset tolerance",
+                        ValueKind::Number,
+                        Value::Number(1e-4),
+                    ),
+                    PortSpec::item_default(
+                        "normal (zero = automatic)",
+                        ValueKind::Vector,
+                        Value::Vector(Vec3::ZERO),
+                    ),
+                ]
+            },
+            outputs: || vec![PortSpec::list("offsets", ValueKind::Curve)],
+            eval: |inputs, _| {
+                let curves = checked_curves(util::list(inputs, 0, "curves")?, "curves")?;
+                let distance = util::finite(inputs, 1, "signed distance")?;
+                let corner = match util::finite(inputs, 2, "corner style")? {
+                    0.0 => OffsetCorner::Sharp,
+                    1.0 => OffsetCorner::Round,
+                    2.0 => OffsetCorner::Chamfer,
+                    3.0 => OffsetCorner::Smooth,
+                    4.0 => OffsetCorner::Open,
+                    _ => return Err("Offset corner styles use 0 sharp, 1 round, 2 chamfer, 3 smooth, or 4 open.".into()),
+                };
+                let tolerance = util::finite(inputs, 3, "offset tolerance")?;
+                let normal = util::vector(inputs, 4, "normal")?;
+                let normal = (normal != Vec3::ZERO).then_some(normal);
+                let mut offsets = Vec::new();
+                let mut bytes = 0usize;
+                for curve in curves {
+                    for offset in offset_curve(curve, distance, normal, corner, tolerance)? {
+                        bytes = bytes.saturating_add(offset.approx_byte_size());
+                        if bytes > 16 * 1024 * 1024 {
+                            return Err("Offset exceeds 16 MiB of output curve data.".into());
+                        }
+                        let value = Value::Curve(Arc::new(offset));
+                        util::finite_geometry(&value)?;
+                        offsets.push(value);
+                    }
+                }
+                Ok(vec![Value::List(offsets)])
             },
         }),
         Arc::new(FnComponent {

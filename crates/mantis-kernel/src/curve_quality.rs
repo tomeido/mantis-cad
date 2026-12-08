@@ -107,7 +107,7 @@ fn geometric_derivatives(first: Vec3, second: Vec3) -> Option<(Vec3, Vec3)> {
     (curvature.is_finite() && norm(curvature).is_finite()).then_some((tangent, curvature))
 }
 
-struct Prepared<'a> {
+pub(crate) struct Prepared<'a> {
     curve: &'a Curve,
     rational: Option<Rational>,
     polyline: Vec<(Vec3, f64)>,
@@ -148,7 +148,7 @@ impl<'a> Prepared<'a> {
         }
     }
 
-    fn new(curve: &'a Curve) -> Result<Self, String> {
+    pub(crate) fn new(curve: &'a Curve) -> Result<Self, String> {
         let mut prepared = Self {
             curve,
             rational: None,
@@ -391,6 +391,11 @@ impl<'a> Prepared<'a> {
                 (rational.origin + local, velocity, acceleration, smooth)
             }
         }
+    }
+
+    pub(crate) fn position_and_tangent(&self, t: f64) -> (Vec3, Vec3) {
+        let (point, derivative, _, _) = self.derivatives(t);
+        (point, derivative.normalized())
     }
 
     fn sample(&self, t: f64) -> Result<(CurvatureSample, Vec3), String> {

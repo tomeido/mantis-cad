@@ -24,6 +24,7 @@
 //!            join_curves(curves,tolerance) · explode_curves(curves -> segments) ·
 //!            subcurve(curve,start,end) · split_curve(curves,parameter -> segments) ·
 //!            intersect_curves(curves,tolerance) · split_with_cutters · trim_with_cutters ·
+//!            offset_curve(curves,distance,style,tolerance,normal) ·
 //!            curve_comb(curve,samples,scale -> comb,curvature,valid) ·
 //!            curve_continuity(a,b,gap_tol,angle_tol,
 //!            curvature_tol -> gap,angle,curvature_delta,g0,g1,g2) ·
