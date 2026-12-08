@@ -208,7 +208,8 @@ XZ, YZ, XY에 해당하는 평면을 사용합니다.
 
 **Move handles**를 켜거나 `Gumball on`을 실행하면 선택 객체에 축 핸들이
 표시됩니다. X, Y 또는 Z 핸들을 끌면 현재 작업 평면의 해당 축을 따라 이동량이
-표시됩니다. 놓으면 한 번의 실행 취소로 되돌릴 수 있는 이동이 적용됩니다.
+표시됩니다. 가운데 사각형을 끌면 선택 위치를 지나는 작업 평면의 X·Y 방향으로
+이동합니다. 놓으면 한 번의 실행 취소로 되돌릴 수 있습니다.
 끌다가 Esc를 누르면 취소됩니다.
 [Rhino Gumball 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/gumball.htm)
 
