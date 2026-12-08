@@ -137,7 +137,7 @@ fn trim_nurbs(curve: &NurbsCurve, start: f64, end: f64) -> Result<NurbsCurve, St
     })
 }
 
-fn clamp_knot(
+pub(super) fn clamp_knot(
     knots: &mut Vec<f64>,
     poles: &mut Vec<(Vec3, f64)>,
     degree: usize,

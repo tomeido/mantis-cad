@@ -457,6 +457,15 @@ def exercise_joined_profile(base_url: str, session_id: str, timeout: float) -> d
         ("Arc 5 0 180", "arc", 1),
         ("SplitCurve 0.5", "split_curve", 1),
         ("SubCrv 0.2 0.8", "subcurve", 2),
+        ("Polyline -3 -2 0 3 2 0 -3 2 0 3 -2 0", "polyline", 1),
+        ("Explode", "list_item", 3),
+        ("Intersect", "intersect_curves", 1),
+        ("Polyline -3 -2 0 3 2 0 -3 2 0 3 -2 0", "polyline", 1),
+        ("Explode", "list_item", 3),
+        ("Split", "split_with_cutters", 1),
+        ("Polyline -3 -2 0 3 2 0 -3 2 0 3 -2 0", "polyline", 1),
+        ("Explode", "list_item", 3),
+        ("Trim 0.25", "trim_with_cutters", 1),
     ):
         run_command(base_url, session_id, command, timeout)
         state = wait_for_workspace(
