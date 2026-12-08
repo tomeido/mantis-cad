@@ -316,6 +316,7 @@ impl ViewportPanel {
                 let selected: BTreeSet<_> =
                     collect_scene(graph, &doc.last_eval, &self.object_visibility)
                         .into_iter()
+                        .filter(|item| !item.locked)
                         .map(|item| item.node)
                         .filter(|node| membership(graph, &graph.nodes[node]) == layer)
                         .collect();

@@ -191,6 +191,7 @@ mod tests {
         let project = ViewportProjection::new(&camera, rect);
         let pointer = project.point(Vec3::new(6.0, 0.7, 0.0)).unwrap();
         let items = [SceneItem {
+            locked: true,
             node: NodeId(1),
             geom: SceneGeom::Curve(Arc::new(curve)),
         }];

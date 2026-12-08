@@ -29,6 +29,7 @@ impl NamedSelection {
     fn visible_members(&self, scene: &[SceneItem]) -> BTreeSet<NodeId> {
         scene
             .iter()
+            .filter(|item| !item.locked)
             .map(|item| item.node)
             .filter(|node| self.nodes.contains(node))
             .collect()
@@ -146,6 +147,7 @@ impl ViewportPanel {
         let mut nodes: BTreeSet<_> = self
             .scene
             .iter()
+            .filter(|item| !item.locked)
             .map(|item| item.node)
             .filter(|node| selection.contains(node))
             .collect();

@@ -676,6 +676,14 @@ const VIEW_COMMANDS: &[CommandSpec] = &[
         help: "End isolation and restore the previous object visibility.",
     },
     CommandSpec {
+        name: "Lock", component: "", example: "Lock",
+        help: "Lock the selected visible objects for viewport editing. They stay visible and available for snapping.",
+    },
+    CommandSpec {
+        name: "Unlock", component: "", example: "Unlock",
+        help: "Unlock all locked objects in the model.",
+    },
+    CommandSpec {
         name: "CPlane",
         component: "viewport_construction_plane",
         example: "CPlane 3Point 0 0 1 1 0 1 0 1 2",
@@ -764,6 +772,8 @@ impl CommandPalette {
         if !self.open {
             return None;
         }
+        let selection =
+            &*crate::viewport::object_locks::unlocked_selection(doc.display_graph(), selection);
         let mut open = self.open;
         let mut run = false;
         egui::Window::new("Commands · Ctrl / Cmd + K")
@@ -869,6 +879,9 @@ impl CommandPalette {
                     .map(|(selection, message)| CommandResult { selection, message }),
                 Ok((spec, options)) if spec.name == "ChangeLayer" => viewport
                     .change_layer(doc, selection, &options.join(" "))
+                    .map(|(selection, message)| CommandResult { selection, message }),
+                Ok((spec, options)) if matches!(spec.name, "Lock" | "Unlock") => viewport
+                    .object_lock_command(doc, selection, spec.name, &options)
                     .map(|(selection, message)| CommandResult { selection, message }),
                 Ok((spec, options))
                     if matches!(
@@ -1488,6 +1501,7 @@ fn execute_with_context(
     if !doc.editable() {
         return Err("History is read-only; return to the latest block first.".into());
     }
+    let selection = &*crate::viewport::object_locks::unlocked_selection(&doc.graph, selection);
     let (spec, mut args) = parse(input)?;
     let curve_boolean = spec.name == "CurveBoolean";
     let mut curve_boolean_mode = 0;
@@ -3288,6 +3302,55 @@ mod tests {
             .unwrap();
         assert!(visible_nodes(&d, &viewport).contains(sphere.first().unwrap()));
         assert!(viewport.object_visibility.is_empty());
+    }
+
+    #[test]
+    fn object_lock_keeps_geometry_visible_and_excludes_it_from_edit_selection() {
+        let mut d = doc();
+        let guide = run(&mut d, &BTreeSet::new(), "Point 1 1 0");
+        let other = run(&mut d, &BTreeSet::new(), "Point 4 4 0");
+        let all: BTreeSet<_> = guide.union(&other).copied().collect();
+        let mut viewport = crate::viewport::ViewportPanel::new();
+        d.evaluate();
+        viewport.rebuild_scene(&d, &all);
+        viewport
+            .named_selection_command(&all, &["save", "work"])
+            .unwrap();
+
+        let before = d.undo_depth();
+        let (selection, _) = viewport
+            .object_lock_command(&mut d, &guide, "Lock", &[])
+            .unwrap();
+        assert_eq!(d.undo_depth(), before + 1);
+        assert!(selection.is_empty());
+        d.evaluate();
+        viewport.rebuild_scene(&d, &guide);
+        assert_eq!(viewport.stats.vertices, 2);
+        assert_eq!(viewport.select_objects(&all, "SelPt", &[]).unwrap(), other);
+        assert_eq!(
+            viewport
+                .named_selection_command(&all, &["select", "work"])
+                .unwrap()
+                .0,
+            other
+        );
+        assert!(execute(&mut d, &guide, "Move 1 0 0").is_err());
+
+        d.undo_pending().unwrap();
+        d.evaluate();
+        viewport.rebuild_scene(&d, &all);
+        assert_eq!(viewport.select_objects(&all, "SelAll", &[]).unwrap(), all);
+        d.redo_pending().unwrap();
+        viewport
+            .change_object_visibility(&d, &other, "Isolate", &[])
+            .unwrap();
+        viewport
+            .object_lock_command(&mut d, &other, "Unlock", &[])
+            .unwrap();
+        viewport
+            .change_object_visibility(&d, &other, "Unisolate", &[])
+            .unwrap();
+        assert_eq!(viewport.select_objects(&all, "SelAll", &[]).unwrap(), all);
     }
 
     #[test]

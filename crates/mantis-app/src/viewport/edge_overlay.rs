@@ -199,6 +199,7 @@ mod tests {
         let solid = Arc::new(solid);
         let open = Arc::new(open);
         let item = |node, mesh: &Arc<Mesh>| SceneItem {
+            locked: false,
             node,
             geom: SceneGeom::Mesh(Arc::clone(mesh)),
         };

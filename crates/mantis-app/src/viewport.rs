@@ -12,6 +12,7 @@ pub(crate) mod layers;
 mod move_handles;
 mod named_selections;
 mod named_views;
+pub(crate) mod object_locks;
 mod snapping;
 
 use crate::state::Document;
@@ -89,6 +90,7 @@ const BG: [f32; 4] = [0.110, 0.122, 0.141, 1.0]; // #1c1f24
 const MESH_COLOR: [f32; 4] = [0.490, 0.624, 0.769, 1.0]; // #7d9fc4 steel blue
 const SELECTED_COLOR: [f32; 4] = [0.910, 0.588, 0.235, 1.0]; // #e8963c orange
 const CURVE_COLOR: [f32; 4] = [0.784, 0.804, 0.831, 1.0]; // #c8cdd4 light
+const LOCKED_COLOR: [u8; 3] = [137, 149, 162];
 const POINT_COLOR: [f32; 4] = [0.941, 0.784, 0.431, 1.0]; // #f0c86e
 const GRID_COLOR: [f32; 4] = [0.227, 0.247, 0.278, 1.0]; // #3a3f47
 const AXIS_X: [f32; 4] = [0.898, 0.325, 0.239, 1.0];
@@ -352,12 +354,13 @@ pub enum SceneGeom {
 pub struct SceneItem {
     pub node: NodeId,
     pub geom: SceneGeom,
+    locked: bool,
 }
 
 fn selection_bounds(items: &[SceneItem], selection: &BTreeSet<NodeId>) -> BBox {
     items
         .iter()
-        .filter(|item| selection.contains(&item.node))
+        .filter(|item| !item.locked && selection.contains(&item.node))
         .fold(BBox::EMPTY, |bbox, item| match &item.geom {
             SceneGeom::Mesh(mesh) => bbox.union(mesh.bbox()),
             SceneGeom::Curve(curve) => bbox.union(curve.bbox()),
@@ -451,7 +454,7 @@ pub fn pick_scene(
             nearest = Some((distance, node));
         }
     };
-    for item in items {
+    for item in items.iter().filter(|item| !item.locked) {
         match &item.geom {
             SceneGeom::Mesh(mesh) => {
                 for [a, b, c] in &mesh.indices {
@@ -593,31 +596,35 @@ pub fn collect_scene(
             continue;
         }
         if let Some(outs) = eval.outputs.get(id) {
+            let locked = object_locks::is_locked(node);
             for v in outs {
-                collect_value(*id, v, &mut items, 0);
+                collect_value(*id, locked, v, &mut items, 0);
             }
         }
     }
     items
 }
 
-fn collect_value(node: NodeId, v: &Value, items: &mut Vec<SceneItem>, depth: usize) {
+fn collect_value(node: NodeId, locked: bool, v: &Value, items: &mut Vec<SceneItem>, depth: usize) {
     match v {
         Value::Mesh(m) => items.push(SceneItem {
             node,
             geom: SceneGeom::Mesh(m.clone()),
+            locked,
         }),
         Value::Curve(c) => items.push(SceneItem {
             node,
             geom: SceneGeom::Curve(c.clone()),
+            locked,
         }),
         Value::Vector(p) => items.push(SceneItem {
             node,
             geom: SceneGeom::Point(*p),
+            locked,
         }),
         Value::List(l) if depth < 8 => {
             for e in l {
-                collect_value(node, e, items, depth + 1);
+                collect_value(node, locked, e, items, depth + 1);
             }
         }
         _ => {}
@@ -797,8 +804,12 @@ pub fn build_batches(
     };
 
     for item in items {
-        let sel = selection.contains(&item.node);
-        let color = if sel { None } else { layer_color(item.node) };
+        let sel = !item.locked && selection.contains(&item.node);
+        let color = match (item.locked, sel) {
+            (true, _) => Some(LOCKED_COLOR),
+            (_, true) => None,
+            _ => layer_color(item.node),
+        };
         match &item.geom {
             SceneGeom::Mesh(m) => {
                 stats.triangles += m.triangle_count();
@@ -1339,6 +1350,7 @@ impl ViewportPanel {
         Ok(self
             .scene
             .iter()
+            .filter(|item| !item.locked)
             .filter(|item| match (command, &item.geom) {
                 ("SelAll", _) => true,
                 ("Invert", _) => !selection.contains(&item.node),
@@ -1462,6 +1474,7 @@ impl ViewportPanel {
         selection: &BTreeSet<NodeId>,
         editable: bool,
     ) -> Option<ViewportEvent> {
+        let selection = &*object_locks::unlocked_selection(graph, selection);
         if ui.ctx().memory(|memory| memory.focused().is_none()) {
             ui.input_mut(|input| {
                 if input.consume_key(egui::Modifiers::NONE, egui::Key::F7) {
@@ -1739,6 +1752,9 @@ impl ViewportPanel {
             "{} tris · {} verts",
             self.stats.triangles, self.stats.vertices
         );
+        if self.scene.iter().any(|item| item.locked) {
+            overlay.push_str(" · locked geometry");
+        }
         if let Some(edges) = &self.edge_overlay {
             let project = ViewportProjection::new(&self.camera, rect);
             edges.paint(&painter, &project);
@@ -2116,18 +2132,21 @@ mod tests {
             rect.center().y - ndc.y as f32 * rect.height() * 0.5,
         );
         let background = SceneItem {
+            locked: false,
             node: nid(1),
             geom: SceneGeom::Point(point - Vec3::Z * 20.0),
         };
         let foreground = SceneItem {
+            locked: false,
             node: nid(2),
             geom: SceneGeom::Point(point),
         };
-        assert_eq!(
-            pick_scene(&[background, foreground], &camera, rect, pointer),
-            Some(nid(2))
-        );
+        let mut points = [background, foreground];
+        assert_eq!(pick_scene(&points, &camera, rect, pointer), Some(nid(2)));
+        points[1].locked = true;
+        assert_eq!(pick_scene(&points, &camera, rect, pointer), Some(nid(1)));
         let plane = SceneItem {
+            locked: false,
             node: nid(3),
             geom: SceneGeom::Mesh(Arc::new(Mesh {
                 positions: vec![
@@ -2158,14 +2177,17 @@ mod tests {
         };
         let items = vec![
             SceneItem {
+                locked: false,
                 node: nid(1),
                 geom: SceneGeom::Mesh(mesh(0.0)),
             },
             SceneItem {
+                locked: false,
                 node: nid(2),
                 geom: SceneGeom::Mesh(mesh(2.0)),
             },
             SceneItem {
+                locked: false,
                 node: nid(3),
                 geom: SceneGeom::Point(Vec3::new(-1.0, 0.0, 0.0)),
             },
@@ -2177,6 +2199,7 @@ mod tests {
         assert_eq!(pick_scene(&items, &camera, rect, rect.left_top()), None);
         // A surface behind the eye must never be selected.
         let behind = [SceneItem {
+            locked: false,
             node: nid(4),
             geom: SceneGeom::Mesh(mesh(11.0)),
         }];
@@ -2187,6 +2210,7 @@ mod tests {
     fn curve_and_point_picking_use_screen_tolerance_at_different_zoom_levels() {
         let (mut camera, rect) = picking_camera();
         let items = [SceneItem {
+            locked: false,
             node: nid(1),
             geom: SceneGeom::Curve(Arc::new(Curve::Line {
                 a: Vec3::new(0.0, -1.0, 0.0),
@@ -2204,6 +2228,7 @@ mod tests {
                 None
             );
             let points = [SceneItem {
+                locked: false,
                 node: nid(2),
                 geom: SceneGeom::Point(Vec3::ZERO),
             }];
@@ -2226,6 +2251,7 @@ mod tests {
             (Vec3::new(0.0, -1.0, 0.0), Vec3::new(-600.0, 1.0, 0.0)),
         ] {
             let items = [SceneItem {
+                locked: false,
                 node: nid(1),
                 geom: SceneGeom::Curve(Arc::new(Curve::Line { a, b })),
             }];
@@ -2338,14 +2364,17 @@ mod tests {
         ));
         let items = vec![
             SceneItem {
+                locked: false,
                 node: nid(1),
                 geom: SceneGeom::Mesh(mesh.clone()),
             },
             SceneItem {
+                locked: false,
                 node: nid(2),
                 geom: SceneGeom::Mesh(mesh),
             },
             SceneItem {
+                locked: false,
                 node: nid(2),
                 geom: SceneGeom::Point(Vec3::ZERO),
             },
@@ -2386,14 +2415,17 @@ mod tests {
         let layer = viewport.active_layer(&doc.graph).unwrap();
         let items = [
             SceneItem {
+                locked: false,
                 node: nid(1),
                 geom: SceneGeom::Point(Vec3::ZERO),
             },
             SceneItem {
+                locked: false,
                 node: nid(2),
                 geom: SceneGeom::Point(Vec3::X),
             },
             SceneItem {
+                locked: false,
                 node: nid(3),
                 geom: SceneGeom::Point(Vec3::Y),
             },
@@ -2470,6 +2502,7 @@ mod tests {
     fn line_curve_batches_use_only_exact_endpoints() {
         let items: Vec<_> = (0..32)
             .map(|i| SceneItem {
+                locked: false,
                 node: nid(1),
                 geom: SceneGeom::Curve(Arc::new(Curve::Line {
                     a: Vec3::new(i as f64, 0.0, 0.0),
@@ -2498,6 +2531,7 @@ mod tests {
             radius: 1.0,
         });
         let items = vec![SceneItem {
+            locked: false,
             node: nid(1),
             geom: SceneGeom::Curve(circle),
         }];
