@@ -117,6 +117,12 @@ Copy는 원본 미리보기도 유지합니다. 실패한 명령은 일부 노�
 `Scale 2 1 0 0 copy`처럼 명령하면 원본 미리보기도 유지됩니다.
 [Rhino Scale 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/scale.htm)
 
+뷰포트의 **Mirror** 도구에서는 거울선의 두 끝점을 클릭합니다. 거울선과 작업 평면의
+법선이 만드는 평면을 기준으로 선택한 형상을 반사합니다. **Copy**를 켜면 원본도 표시됩니다.
+명령 창의 `Mirror XAxis`, `Mirror YAxis`, `Mirror ZAxis`는 각각 활성 작업 평면의
+XZ, YZ, XY에 해당하는 평면을 사용합니다.
+[Rhino Mirror 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/mirror.htm)
+
 `InterpCrv`는 입력점 2~100개를 지나는 NURBS 곡선을 만듭니다. 기본 차수는 3이며
 `degree 5`로 바꿀 수 있습니다. 기본 매개변수 간격은 점 사이 거리를 사용하는 `knots chord`입니다.
 `knots uniform`은 일정한 간격을, `knots sqrtchrd`는 거리의 제곱근을 사용합니다.

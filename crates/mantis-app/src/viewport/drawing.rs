@@ -20,6 +20,7 @@ pub(super) enum Tool {
     Copy,
     Rotate,
     Scale,
+    Mirror,
 }
 
 impl Tool {
@@ -28,11 +29,14 @@ impl Tool {
     }
 
     pub fn transforms_objects(self) -> bool {
-        matches!(self, Self::Move | Self::Copy | Self::Rotate | Self::Scale)
+        matches!(
+            self,
+            Self::Move | Self::Copy | Self::Rotate | Self::Scale | Self::Mirror
+        )
     }
 
     fn picks_reference_points(self) -> bool {
-        matches!(self, Self::Rotate | Self::Scale)
+        matches!(self, Self::Rotate | Self::Scale | Self::Mirror)
     }
 
     pub fn accepts_point_sequence(self) -> bool {
@@ -64,6 +68,13 @@ pub enum Draw {
         factor: f64,
         copy: bool,
     },
+    Mirror {
+        sources: BTreeSet<NodeId>,
+        start: Vec3,
+        end: Vec3,
+        normal: Vec3,
+        copy: bool,
+    },
     Circle {
         center: Vec3,
         normal: Vec3,
@@ -80,7 +91,8 @@ impl Draw {
         match self {
             Self::Translation { sources, .. }
             | Self::Rotation { sources, .. }
-            | Self::Scale { sources, .. } => Some(sources),
+            | Self::Scale { sources, .. }
+            | Self::Mirror { sources, .. } => Some(sources),
             _ => None,
         }
     }
@@ -142,6 +154,20 @@ impl Draw {
                     center.x, center.y, center.z
                 )
             }
+            Self::Mirror {
+                start,
+                end,
+                normal,
+                copy,
+                ..
+            } => {
+                let third = start + normal;
+                let copy_option = if copy { " copy" } else { "" };
+                format!(
+                    "Mirror 3Point {} {} {} {} {} {} {} {} {}{copy_option}",
+                    start.x, start.y, start.z, end.x, end.y, end.z, third.x, third.y, third.z
+                )
+            }
             Self::Circle {
                 center,
                 normal,
@@ -189,6 +215,7 @@ impl Drawing {
             Tool::Copy => "Copy",
             Tool::Rotate => "Rotate",
             Tool::Scale => "Scale",
+            Tool::Mirror => "Mirror",
         };
         egui::ComboBox::from_id_salt("viewport_tool")
             .selected_text(selected)
@@ -206,6 +233,7 @@ impl Drawing {
                     ui.selectable_value(&mut self.tool, Tool::Copy, "Copy");
                     ui.selectable_value(&mut self.tool, Tool::Rotate, "Rotate");
                     ui.selectable_value(&mut self.tool, Tool::Scale, "Scale");
+                    ui.selectable_value(&mut self.tool, Tool::Mirror, "Mirror");
                 });
             })
             .response
@@ -299,6 +327,8 @@ impl Drawing {
                 "Click a point to set the original size · Esc cancel"
             }
             (Tool::Scale, false) => "Click a point to set the new size · Esc cancel",
+            (Tool::Mirror, true) => "Click the mirror line start · Esc cancel",
+            (Tool::Mirror, false) => "Click the mirror line end · Esc cancel",
             (Tool::Select, _) => "",
         }
     }
@@ -416,6 +446,20 @@ impl Drawing {
                     copy: self.transform_copy,
                 }
             }
+            (Tool::Mirror, Some(start)) => {
+                let normal = plane.normal();
+                let direction = planar_offset(start, point, normal);
+                if !direction.is_finite() || direction.length() < 1e-9 {
+                    return Err("Choose a different endpoint for the mirror line.");
+                }
+                Draw::Mirror {
+                    sources: self.transform_sources.clone(),
+                    start,
+                    end: start + direction,
+                    normal,
+                    copy: self.transform_copy,
+                }
+            }
             (Tool::Polyline | Tool::InterpCrv, Some(start)) => {
                 if self.points.len() >= 3 && point.distance(start) < 1e-9 {
                     return Ok(Some(self.take_sequence(true)));
@@ -528,6 +572,9 @@ impl Drawing {
         let stroke = egui::Stroke::new(1.4, color);
         let start = self.points.first().copied();
         let points: Vec<Vec3> = match (self.tool, start) {
+            (Tool::Mirror, Some(start)) => {
+                vec![start, start + planar_offset(start, point, plane.normal())]
+            }
             (Tool::Scale, Some(center)) => {
                 if let Some(&reference) = self.points.get(1) {
                     let factor = center.distance(point) / center.distance(reference);
@@ -882,6 +929,32 @@ mod tests {
             .unwrap();
         assert_eq!(action.sources(), Some(&sources));
         assert_eq!(action.command(), "Scale 2 3 4 5 copy");
+        assert_eq!(drawing.tool, Tool::Select);
+    }
+
+    #[test]
+    fn viewport_mirror_uses_a_plane_perpendicular_to_the_construction_plane() {
+        let sources = BTreeSet::from([NodeId(4)]);
+        let start = Vec3::new(3.0, 4.0, 5.0);
+        let plane = Plane {
+            origin: start,
+            x_axis: Vec3::Y,
+            y_axis: Vec3::Z,
+        };
+        let mut drawing = Drawing {
+            tool: Tool::Mirror,
+            transform_sources: sources.clone(),
+            transform_copy: true,
+            ..Default::default()
+        };
+        assert_eq!(drawing.place(start, &plane).unwrap(), None);
+        assert!(drawing.place(start + Vec3::X, &plane).is_err());
+        let action = drawing
+            .place(start + Vec3::X + Vec3::Y, &plane)
+            .unwrap()
+            .unwrap();
+        assert_eq!(action.sources(), Some(&sources));
+        assert_eq!(action.command(), "Mirror 3Point 3 4 5 3 5 5 4 4 5 copy");
         assert_eq!(drawing.tool, Tool::Select);
     }
 

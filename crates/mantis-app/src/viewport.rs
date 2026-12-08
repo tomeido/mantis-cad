@@ -1487,7 +1487,7 @@ impl ViewportPanel {
         let project = ViewportProjection::new(&self.camera, rect);
         let drawing = self.drawing.tool != Tool::Select;
         let enter = (self.drawing.tool.accepts_point_sequence()
-            || self.drawing.tool.transforms_objects())
+            || (self.drawing.tool.transforms_objects() && self.drawing.tool != Tool::Mirror))
             && ui.ctx().memory(|memory| memory.focused().is_none())
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         let mut event = if let Some(selection) = named_selection {

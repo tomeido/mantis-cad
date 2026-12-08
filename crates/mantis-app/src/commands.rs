@@ -408,7 +408,7 @@ const COMMANDS: &[CommandSpec] = &[
         name: "Mirror",
         component: "mirror",
         example: "Mirror yz",
-        help: "Mirror selected geometry across world xy, xz, or yz, or enter 3Point and three XYZ points. Add copy to retain the source.",
+        help: "Mirror across world xy, xz, or yz, the active construction plane’s XAxis, YAxis, or ZAxis, or three XYZ points. Add Copy to keep the originals.",
     },
     CommandSpec {
         name: "ArrayLinear",
@@ -1542,15 +1542,13 @@ fn execute_with_target(
         if args.first().is_some_and(|v| {
             let v = v.to_ascii_lowercase();
             !(["xy", "xz", "yz"].contains(&v.as_str())
-                || spec.name == "ProjectToCPlane" && v == "active")
+                || spec.name == "ProjectToCPlane" && v == "active"
+                || spec.name == "Mirror" && ["xaxis", "yaxis", "zaxis"].contains(&v.as_str()))
         }) {
             if spec.name == "ProjectToCPlane" {
                 return Err("Use ProjectToCPlane with active, xy, xz, or yz.".into());
             }
-            return Err(format!(
-                "Usage: {} xy, {} xz or {} yz",
-                spec.name, spec.name, spec.name
-            ));
+            return Err("Use Mirror with xy, xz, yz, XAxis, YAxis, ZAxis, or 3Point.".into());
         }
         Vec::new()
     } else {
@@ -2350,8 +2348,11 @@ fn execute_with_target(
                     .unwrap_or_else(|| if mirror { "yz" } else { "active" }.into());
                 let frame = spatial_plane.unwrap_or_else(|| {
                     use mantis_kernel::{Plane, Vec3};
+                    let active = construction_plane.unwrap_or_else(Plane::world_xy);
                     match target.as_str() {
-                        "active" => construction_plane.unwrap_or_else(Plane::world_xy),
+                        "active" | "zaxis" => active,
+                        "xaxis" => Plane::from_normal(active.origin, active.y_axis),
+                        "yaxis" => Plane::from_normal(active.origin, active.x_axis),
                         "xy" => Plane::world_xy(),
                         "xz" => Plane::from_normal(Vec3::ZERO, Vec3::Y),
                         _ => Plane::from_normal(Vec3::ZERO, Vec3::X),
@@ -3020,6 +3021,28 @@ mod tests {
             .err()
             .is_some_and(|error| error.contains("infinite")));
         assert_eq!(d.graph, before);
+    }
+
+    #[test]
+    fn mirror_axes_follow_the_active_construction_plane_and_its_origin() {
+        let mut d = doc();
+        let source = run(&mut d, &BTreeSet::new(), "Point 7 6 9");
+        let plane = mantis_kernel::Plane {
+            origin: Vec3::new(3.0, 4.0, 5.0),
+            x_axis: Vec3::Y,
+            y_axis: Vec3::Z,
+        };
+        for (command, expected) in [
+            ("Mirror XAxis copy", Vec3::new(7.0, 6.0, 1.0)),
+            ("Mirror YAxis copy", Vec3::new(7.0, 2.0, 9.0)),
+            ("Mirror ZAxis copy", Vec3::new(-1.0, 6.0, 9.0)),
+        ] {
+            let reflected = execute_with_target(&mut d, &source, command, None, None, Some(plane))
+                .unwrap()
+                .selection;
+            assert_eq!(first(&mut d, &reflected).as_vector().unwrap(), expected);
+            assert!(d.graph.nodes[source.first().unwrap()].preview());
+        }
     }
 
     #[test]
