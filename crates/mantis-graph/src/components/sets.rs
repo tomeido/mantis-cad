@@ -41,6 +41,14 @@ fn pattern(inputs: &[Value], index: usize) -> Result<Vec<bool>, String> {
 
 pub(crate) fn all() -> Vec<Arc<dyn Component>> {
     vec![
+        Arc::new(FnComponent {
+            type_name: "model_layer",
+            label: "Model Layer",
+            category: "Model",
+            inputs: Vec::new,
+            outputs: Vec::new,
+            eval: |_, _| Ok(Vec::new()),
+        }),
         // Arithmetic series: start, start+step, ... (count values).
         Arc::new(FnComponent {
             type_name: "series",

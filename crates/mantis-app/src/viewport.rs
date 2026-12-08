@@ -7,6 +7,7 @@
 mod construction_plane;
 mod drawing;
 mod edge_overlay;
+pub(crate) mod layers;
 mod named_selections;
 mod named_views;
 mod snapping;
@@ -562,6 +563,10 @@ pub enum ViewportEvent {
         additive: bool,
     },
     RestoreSelection(BTreeSet<NodeId>),
+    SetLayerVisibility {
+        layer: NodeId,
+        visible: bool,
+    },
     Draw(drawing::Draw),
     InvalidDraw(&'static str),
 }
@@ -576,6 +581,9 @@ pub fn collect_scene(
     let mut items = Vec::new();
     for (id, node) in &graph.nodes {
         if !node.preview() || !visibility.shows(*id) {
+            continue;
+        }
+        if layers::membership(graph, node).is_some_and(|layer| !layers::visible(graph, layer)) {
             continue;
         }
         if let Some(outs) = eval.outputs.get(id) {
@@ -1168,6 +1176,7 @@ pub struct ViewportPanel {
     pub camera: Camera,
     pub construction_planes: ConstructionPlanes,
     pub named_construction_planes: NamedConstructionPlanes,
+    pub current_layer: Option<NodeId>,
     pub ortho: bool,
     pub drawing_settings: DrawingSettings,
     pub object_visibility: ObjectVisibility,
@@ -1189,6 +1198,7 @@ impl ViewportPanel {
             camera: Camera::default(),
             construction_planes: ConstructionPlanes::new(),
             named_construction_planes: NamedConstructionPlanes::default(),
+            current_layer: None,
             ortho: false,
             drawing_settings: DrawingSettings::default(),
             object_visibility: ObjectVisibility::default(),
@@ -1406,6 +1416,7 @@ impl ViewportPanel {
     pub fn ui(
         &mut self,
         ui: &mut egui::Ui,
+        graph: &Graph,
         selection: &BTreeSet<NodeId>,
         editable: bool,
     ) -> Option<ViewportEvent> {
@@ -1423,6 +1434,7 @@ impl ViewportPanel {
         let mut named_view = None;
         let mut named_construction_plane = None;
         let mut named_selection = None;
+        let mut layer_visibility = None;
         ui.horizontal_wrapped(|ui| {
             egui::ComboBox::from_id_salt("viewport_orientation")
                 .selected_text(self.camera.view.label())
@@ -1477,6 +1489,37 @@ impl ViewportPanel {
             if !self.named_selections.is_empty() {
                 named_selection = self.named_selections.menu(ui, &self.scene);
             }
+            let layers = layers::entries(graph);
+            if !layers.is_empty() {
+                let current = self.active_layer(graph);
+                ui.menu_button("Layers", |ui| {
+                    if ui.selectable_label(current.is_none(), "Default").clicked() {
+                        self.current_layer = None;
+                        ui.close_menu();
+                    }
+                    egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                        for (id, name) in layers {
+                            ui.push_id(id, |ui| {
+                                ui.horizontal(|ui| {
+                                    let mut visible = layers::visible(graph, id);
+                                    if ui.add_enabled(editable, egui::Checkbox::new(&mut visible, ""))
+                                        .on_hover_text("Toggle layer visibility").changed()
+                                    {
+                                        layer_visibility = Some((id, visible));
+                                    }
+                                    if ui.add_enabled_ui(visible, |ui| {
+                                        ui.selectable_label(current == Some(id), name)
+                                    }).inner.on_hover_text("Make this the current layer").clicked()
+                                    {
+                                        self.current_layer = Some(id);
+                                        ui.close_menu();
+                                    }
+                                });
+                            });
+                        }
+                    });
+                });
+            }
         });
         if let Some(name) = named_view {
             let _ = self.named_view_command(&["restore", &name]);
@@ -1509,7 +1552,9 @@ impl ViewportPanel {
             || (self.drawing.tool.transforms_objects() && self.drawing.tool != Tool::Mirror))
             && ui.ctx().memory(|memory| memory.focused().is_none())
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-        let mut event = if let Some(selection) = named_selection {
+        let mut event = if let Some((layer, visible)) = layer_visibility {
+            Some(ViewportEvent::SetLayerVisibility { layer, visible })
+        } else if let Some(selection) = named_selection {
             Some(ViewportEvent::RestoreSelection(selection))
         } else if enter && self.drawing.tool.accepts_point_sequence() {
             self.drawing.finish_sequence().map(ViewportEvent::Draw)

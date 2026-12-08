@@ -558,6 +558,14 @@ const COMMANDS: &[CommandSpec] = &[
 
 const VIEW_COMMANDS: &[CommandSpec] = &[
     CommandSpec {
+        name: "Layer", component: "", example: "Layer add Fixtures",
+        help: "Create, list, activate, show, hide, select, rename, or delete model layers.",
+    },
+    CommandSpec {
+        name: "ChangeLayer", component: "", example: "ChangeLayer Fixtures",
+        help: "Assign the selected geometry to a named layer or the current layer.",
+    },
+    CommandSpec {
         name: "ZoomNaked", component: "", example: "ZoomNaked All",
         help: "Frame naked mesh edges. Use All, Current, Next, or Previous.",
     },
@@ -806,6 +814,12 @@ impl CommandPalette {
         }
         if run && self.open {
             let result = match parse(&self.input) {
+                Ok((spec, options)) if spec.name == "Layer" => viewport
+                    .layer_command(doc, selection, &options)
+                    .map(|(selection, message)| CommandResult { selection, message }),
+                Ok((spec, options)) if spec.name == "ChangeLayer" => viewport
+                    .change_layer(doc, selection, &options.join(" "))
+                    .map(|(selection, message)| CommandResult { selection, message }),
                 Ok((spec, options)) if spec.name == "CPlane" => viewport
                     .set_construction_plane(&options)
                     .map(|()| CommandResult {
@@ -922,14 +936,18 @@ impl CommandPalette {
                         }
                     })
                 }
-                Ok(_) => execute_with_target(
-                    doc,
-                    selection,
-                    &self.input,
-                    self.primary_curve,
-                    self.second_rail,
-                    Some(viewport.construction_plane()),
-                ),
+                Ok(_) => {
+                    let layer = viewport.active_layer(&doc.graph);
+                    execute_with_context(
+                        doc,
+                        selection,
+                        &self.input,
+                        self.primary_curve,
+                        self.second_rail,
+                        Some(viewport.construction_plane()),
+                        layer,
+                    )
+                }
                 Err(error) => Err(error),
             };
             match result {
@@ -1255,12 +1273,22 @@ fn ordered_selection(doc: &Document, selection: &BTreeSet<NodeId>) -> Vec<NodeId
     selected
 }
 
-pub fn execute(
+#[cfg(test)]
+pub(crate) fn execute(
     doc: &mut Document,
     selection: &BTreeSet<NodeId>,
     input: &str,
 ) -> Result<CommandResult, String> {
-    execute_with_target(doc, selection, input, None, None, None)
+    execute_in_layer(doc, selection, input, None)
+}
+
+pub(crate) fn execute_in_layer(
+    doc: &mut Document,
+    selection: &BTreeSet<NodeId>,
+    input: &str,
+    layer: Option<NodeId>,
+) -> Result<CommandResult, String> {
+    execute_with_context(doc, selection, input, None, None, None, layer)
 }
 
 #[derive(Default)]
@@ -1343,6 +1371,7 @@ fn parse_curve_array(args: &[&str]) -> Result<CurveArrayOptions, String> {
     Ok(options)
 }
 
+#[cfg(test)]
 fn execute_with_target(
     doc: &mut Document,
     selection: &BTreeSet<NodeId>,
@@ -1350,6 +1379,26 @@ fn execute_with_target(
     target: Option<NodeId>,
     second_rail: Option<NodeId>,
     construction_plane: Option<mantis_kernel::Plane>,
+) -> Result<CommandResult, String> {
+    execute_with_context(
+        doc,
+        selection,
+        input,
+        target,
+        second_rail,
+        construction_plane,
+        None,
+    )
+}
+
+fn execute_with_context(
+    doc: &mut Document,
+    selection: &BTreeSet<NodeId>,
+    input: &str,
+    target: Option<NodeId>,
+    second_rail: Option<NodeId>,
+    construction_plane: Option<mantis_kernel::Plane>,
+    layer: Option<NodeId>,
 ) -> Result<CommandResult, String> {
     if !doc.editable() {
         return Err("History is read-only; return to the latest block first.".into());
@@ -1993,7 +2042,22 @@ fn execute_with_target(
     } else {
         selected.iter().copied().map(Some).collect()
     };
+    use crate::viewport::layers::{contains_geometry, membership, LAYER_MEMBERSHIP};
     let mut results = BTreeSet::new();
+    let mut result_layers = BTreeMap::new();
+    let preserve_source_layer = matches!(
+        spec.name,
+        "Move"
+            | "Copy"
+            | "Rotate"
+            | "Rotate3D"
+            | "Scale"
+            | "Scale1D"
+            | "Scale2D"
+            | "ScaleNU"
+            | "Mirror"
+            | "Flip"
+    );
     for source in sources {
         let component = if mesh_join {
             "join_meshes"
@@ -2004,6 +2068,16 @@ fn execute_with_target(
         };
         let id = recipe.add(component);
         results.insert(id);
+        let layer = if preserve_source_layer {
+            source
+                .and_then(|id| doc.graph.nodes.get(&id))
+                .and_then(|node| membership(&doc.graph, node))
+        } else {
+            layer
+        };
+        if let Some(layer) = layer {
+            result_layers.insert(id, layer);
+        }
         if let Some(source) = source.filter(|_| !curve_array) {
             recipe.wire(source, id, 0);
         }
@@ -2605,6 +2679,15 @@ fn execute_with_target(
             return Err(format!("{}: {error}", spec.name));
         }
     }
+    for (&id, &layer) in &result_layers {
+        if evaluated
+            .outputs
+            .get(&id)
+            .is_some_and(|values| values.iter().any(|value| contains_geometry(value, 0)))
+        {
+            recipe.param(id, LAYER_MEMBERSHIP, ParamValue::Text(layer.to_hex()));
+        }
+    }
     let listed_result_count = if curve_edit || planar_regions || mesh_parts {
         let result = *results.first().unwrap();
         let input_count = trial
@@ -2656,6 +2739,9 @@ fn execute_with_target(
             for index in 0..count {
                 let item = recipe.add("list_item");
                 recipe.wire(result, item, 0);
+                if let Some(layer) = result_layers.get(&result) {
+                    recipe.param(item, LAYER_MEMBERSHIP, ParamValue::Text(layer.to_hex()));
+                }
                 if boolean_split {
                     let label = if index == 0 {
                         "Outside cutter"
@@ -3840,6 +3926,72 @@ mod tests {
                 .distance(mantis_kernel::Vec3::new(1.0, 2.0, 4.0))
                 < 1e-12
         );
+    }
+
+    #[test]
+    fn shared_layers_group_geometry_and_restore_visibility_with_undo() {
+        use crate::viewport::{layers, ViewportPanel};
+        let mut d = doc();
+        let mut viewport = ViewportPanel::new();
+        let empty = BTreeSet::new();
+        viewport
+            .layer_command(&mut d, &empty, &["add", "Fixture"])
+            .unwrap();
+        viewport
+            .layer_command(&mut d, &empty, &["current", "fixture"])
+            .unwrap();
+        let layer = viewport.active_layer(&d.graph).unwrap();
+        let part = execute_in_layer(&mut d, &empty, "Box 4 4 4", Some(layer))
+            .unwrap()
+            .selection;
+        let original = *part.first().unwrap();
+        assert_eq!(
+            layers::membership(&d.graph, &d.graph.nodes[&original]),
+            Some(layer)
+        );
+        viewport
+            .layer_command(&mut d, &part, &["current", "Default"])
+            .unwrap();
+        let copied = execute_in_layer(&mut d, &part, "Copy 5 0 0", None)
+            .unwrap()
+            .selection;
+        let copy = *copied.first().unwrap();
+        assert_eq!(
+            layers::membership(&d.graph, &d.graph.nodes[&copy]),
+            Some(layer)
+        );
+        viewport
+            .layer_command(&mut d, &empty, &["rename", "Fixture", "|", "Fixtures"])
+            .unwrap();
+        let both = BTreeSet::from([original, copy]);
+        assert_eq!(
+            viewport
+                .layer_command(&mut d, &empty, &["select", "Fixtures"])
+                .unwrap()
+                .0,
+            both
+        );
+        assert!(viewport
+            .layer_command(&mut d, &both, &["delete", "Fixtures"])
+            .is_err());
+        let before = d.graph.clone();
+        assert!(viewport
+            .layer_command(&mut d, &both, &["hide", "Fixtures"])
+            .unwrap()
+            .0
+            .is_empty());
+        assert!(!visible_mesh_obj(&mut d, &viewport.object_visibility)
+            .is_ok_and(|obj| obj.contains("\nv ")));
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, before);
+        assert!(visible_mesh_obj(&mut d, &viewport.object_visibility)
+            .unwrap()
+            .contains("\nv "));
+        viewport.change_layer(&mut d, &both, "Default").unwrap();
+        viewport
+            .layer_command(&mut d, &empty, &["delete", "Fixtures"])
+            .unwrap();
+        assert!(both.iter().all(|id| d.graph.nodes.contains_key(id)));
     }
 
     #[test]
