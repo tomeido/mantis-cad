@@ -29,6 +29,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 점을 지나는 보간 곡선 | `InterpCrv 0 0 0 2 4 0 5 1 1 8 3 0` | 입력한 XYZ 점을 순서대로 통과하는 NURBS |
 | 곡선 교차·절단 | `Intersect`, `Split`, `Trim 0.25` | 실제 3D 교차점과 겹침 구간 생성, 커터로 나누거나 지정 부분 제거 |
 | 곡선 오프셋 | `Offset -1 round` | 평면 곡선의 외곽을 벌리거나 안쪽으로 줄이기, 코너 연결 방식 선택 |
+| 곡선 영역 연산 | `CurveBoolean Union`, `CurveBoolean Pick 2 3 0` | 닫힌 평면 곡선의 합집합·교집합·차집합 또는 지정한 영역의 경계 생성 |
 | 코너 라운드·모따기 | `Fillet 1`, `Chamfer 1 2` | 직선·원호를 접선 원호로 연결하거나 두 직선을 모따기 |
 | 폴리라인 전체 코너 라운드 | `FilletCorners 0.5` | 폴리라인 또는 직선 복합 곡선의 코너에 같은 반지름 적용 |
 | 곡선 연장 | `Extend 2 both` | 열린 곡선의 시작점·끝점 또는 양쪽을 모델 단위 길이만큼 연장 |
@@ -178,6 +179,14 @@ XZ, YZ, XY에 해당하는 평면을 사용합니다.
 `list`는 저장된 이름을 표시하며, `update`와 `delete` 뒤에 이름을 입력하면 해당 평면을
 갱신하거나 삭제할 수 있습니다.
 [Rhino NamedCPlane 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/namedcplane.htm)
+
+같은 평면의 닫힌 곡선 2개 이상을 선택하고 `CurveBoolean Union` 또는
+`CurveBoolean Intersection`을 실행합니다. `CurveBoolean Difference`는 명령 창에서 고른
+기준 곡선의 영역에서 나머지를 뺍니다. `CurveBoolean Pick 2 3 0`은 세계 좌표
+`(2, 3, 0)`을 포함하는 연결 영역을 남깁니다. 결과는 원본이 유지된 상태에서 생성되는
+폴리라인입니다. 곡선의 샘플 수는 기본 128이며 명령 끝에 원하는 수를 지정할 수 있습니다.
+구멍이 있는 결과는 안팎 경계를 함께 선택해 `PlanarSrf`로 면을 만들 수 있습니다.
+[Rhino CurveBoolean 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/curveboolean.htm)
 
 `Zoom Selected`는 선택된 표시 형상을 뷰에 맞춥니다. `Zoom Extents`는 뷰에 보이는 형상
 전체에 맞추며 **F**도 같은 방식으로 동작합니다. `Zoom Factor 2`는 배율을 두 배로 높입니다.

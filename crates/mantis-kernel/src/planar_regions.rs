@@ -15,7 +15,7 @@ struct Ring {
     area: f64,
 }
 
-fn profile_plane(points: &[Vec3]) -> Option<(Plane, f64)> {
+pub(super) fn profile_plane(points: &[Vec3]) -> Option<(Plane, f64)> {
     let origin = points[0];
     let x = points
         .iter()
@@ -44,7 +44,7 @@ fn profile_plane(points: &[Vec3]) -> Option<(Plane, f64)> {
     ))
 }
 
-fn on_plane(points: &[Vec3], plane: &Plane, scale: f64) -> bool {
+pub(super) fn on_plane(points: &[Vec3], plane: &Plane, scale: f64) -> bool {
     let normal = plane.normal();
     points.iter().all(|&point| {
         let delta = point - plane.origin;
@@ -52,14 +52,14 @@ fn on_plane(points: &[Vec3], plane: &Plane, scale: f64) -> bool {
     })
 }
 
-fn edges(points: &[Point]) -> impl Iterator<Item = (Point, Point)> + '_ {
+pub(super) fn edges(points: &[Point]) -> impl Iterator<Item = (Point, Point)> + '_ {
     points
         .iter()
         .copied()
         .zip(points.iter().copied().cycle().skip(1))
 }
 
-fn cross(a: Point, b: Point, p: Point) -> f64 {
+pub(super) fn cross(a: Point, b: Point, p: Point) -> f64 {
     (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
 }
 
