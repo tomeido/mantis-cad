@@ -126,6 +126,12 @@ pub enum Draw {
         factor: f64,
         copy: bool,
     },
+    ScaleAlongAxis {
+        sources: BTreeSet<NodeId>,
+        center: Vec3,
+        axis: usize,
+        factor: f64,
+    },
     Mirror {
         sources: BTreeSet<NodeId>,
         start: Vec3,
@@ -156,6 +162,7 @@ impl Draw {
             Self::Translation { sources, .. }
             | Self::Rotation { sources, .. }
             | Self::Scale { sources, .. }
+            | Self::ScaleAlongAxis { sources, .. }
             | Self::Mirror { sources, .. }
             | Self::SetCoordinates { sources, .. } => Some(sources),
             _ => None,
@@ -216,6 +223,18 @@ impl Draw {
                 let copy_option = if copy { " copy" } else { "" };
                 format!(
                     "Scale {factor} {} {} {}{copy_option}",
+                    center.x, center.y, center.z
+                )
+            }
+            Self::ScaleAlongAxis {
+                center,
+                axis,
+                factor,
+                ..
+            } => {
+                let axis = ["x", "y", "z"][axis];
+                format!(
+                    "Scale1D {factor} {axis} {} {} {} CPlane",
                     center.x, center.y, center.z
                 )
             }

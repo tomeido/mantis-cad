@@ -1585,7 +1585,7 @@ impl ViewportPanel {
                     ui.toggle_value(&mut self.drawing_settings.show_move_handles, "Transform handles")
                 })
                 .inner
-                .on_hover_text("Drag an axis handle or the center to move. Drag the outer ring to rotate around the construction plane normal.");
+                .on_hover_text("Drag an inner handle to move, the ring to rotate, or an outer square to scale along its axis.");
             }
         });
         if let Some(name) = named_view {

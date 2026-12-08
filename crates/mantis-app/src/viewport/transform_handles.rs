@@ -10,12 +10,15 @@ const HANDLE_RADIUS: f32 = 9.0;
 const CENTER_SIZE: f32 = 12.0;
 const RING_RADIUS: f32 = 62.0;
 const RING_SEGMENTS: u32 = 48;
+const SCALE_HANDLE_DISTANCE: f32 = 84.0;
+const SCALE_HANDLE_SIZE: f32 = 11.0;
 
 #[derive(Clone, Copy)]
 struct Handle {
     axis: usize,
     direction: Vec3,
     tip: Pos2,
+    scale_tip: Option<Pos2>,
 }
 
 #[derive(Clone, Copy)]
@@ -49,6 +52,7 @@ impl MoveConstraint {
 enum Constraint {
     Move(MoveConstraint),
     Rotation(Plane),
+    Scale(Handle),
 }
 
 fn plane_offset(
@@ -128,10 +132,20 @@ impl Handles {
             .enumerate()
             .filter_map(|(axis, direction)| {
                 let vector = project.point(pivot + direction * probe)? - center;
-                (vector.length() >= 5.0).then(|| Handle {
+                if vector.length() < 5.0 {
+                    return None;
+                }
+                let screen_direction = vector.normalized();
+                let move_tip = center + screen_direction * HANDLE_LENGTH;
+                let scale_tip = center + screen_direction * SCALE_HANDLE_DISTANCE;
+                let scale_tip = axis_coordinate(project, scale_tip, pivot, direction)
+                    .filter(|distance| *distance > mantis_kernel::math::EPS)
+                    .map(|_| scale_tip);
+                Some(Handle {
                     axis,
                     direction,
-                    tip: center + vector.normalized() * HANDLE_LENGTH,
+                    tip: move_tip,
+                    scale_tip,
                 })
             })
             .collect();
@@ -164,6 +178,14 @@ impl Handles {
             .min_by(|(left, _), (right, _)| left.total_cmp(right))
             .map(|(_, handle)| Constraint::Move(MoveConstraint::Axis(handle)))
             .or_else(|| {
+                self.axes
+                    .iter()
+                    .filter_map(|handle| Some((handle.scale_tip?.distance(pointer), *handle)))
+                    .filter(|(distance, _)| *distance <= SCALE_HANDLE_SIZE * 0.75)
+                    .min_by(|(left, _), (right, _)| left.total_cmp(right))
+                    .map(|(_, handle)| Constraint::Scale(handle))
+            })
+            .or_else(|| {
                 self.ring
                     .as_ref()
                     .filter(|ring| ring.hit(pointer))
@@ -191,6 +213,18 @@ impl Handles {
             let color = colors[handle.axis];
             let emphasized = matches!(active, Some(Constraint::Move(MoveConstraint::Axis(hit))) if hit.axis == handle.axis);
             painter.line_segment([self.center, handle.tip], Stroke::new(1.6, color));
+            if let Some(scale_tip) = handle.scale_tip {
+                let length = egui::Vec2::splat(SCALE_HANDLE_SIZE);
+                let rect = Rect::from_center_size(scale_tip, length);
+                let scale_active =
+                    matches!(active, Some(Constraint::Scale(hit)) if hit.axis == handle.axis);
+                painter.line_segment(
+                    [handle.tip, scale_tip],
+                    Stroke::new(1.0, color.gamma_multiply(0.65)),
+                );
+                painter.rect_filled(rect, 2.0, if scale_active { color } else { background });
+                painter.rect_stroke(rect, 2.0, Stroke::new(1.5, color), StrokeKind::Inside);
+            }
             painter.circle(
                 handle.tip,
                 HANDLE_RADIUS,
@@ -265,6 +299,11 @@ enum Motion {
         previous: f64,
         radians: f64,
     },
+    Scale {
+        handle: Handle,
+        start: f64,
+        factor: f64,
+    },
 }
 
 impl Motion {
@@ -285,6 +324,14 @@ impl Motion {
                 start: constraint.offset(project, pointer, pivot)?,
                 displacement: Vec3::ZERO,
             }),
+            Constraint::Scale(handle) => {
+                let start = axis_coordinate(project, pointer, pivot, handle.direction)?;
+                (start > mantis_kernel::math::EPS).then_some(Self::Scale {
+                    handle,
+                    start,
+                    factor: 1.0,
+                })
+            }
         }
     }
 
@@ -307,6 +354,18 @@ impl Motion {
                 if let Some(value) = rotation_angle(project, pointer, pivot, *plane) {
                     *radians += signed_turn(value - *previous);
                     *previous = value;
+                }
+            }
+            Self::Scale {
+                handle,
+                start,
+                factor,
+            } => {
+                if let Some(value) = axis_coordinate(project, pointer, pivot, handle.direction)
+                    .map(|coordinate| coordinate / *start)
+                    .filter(|value| value.abs() <= 1e9)
+                {
+                    *factor = value;
                 }
             }
         }
@@ -335,6 +394,14 @@ impl Motion {
                     copy: false,
                 })
             }
+            Self::Scale { handle, factor, .. } if (factor - 1.0).abs() > epsilon => {
+                Some(Draw::ScaleAlongAxis {
+                    sources,
+                    center: pivot,
+                    axis: handle.axis,
+                    factor,
+                })
+            }
             _ => None,
         }
     }
@@ -343,13 +410,14 @@ impl Motion {
         match *self {
             Self::Move { constraint, .. } => Constraint::Move(constraint),
             Self::Rotate { plane, .. } => Constraint::Rotation(plane),
+            Self::Scale { handle, .. } => Constraint::Scale(handle),
         }
     }
 
     fn preview_pivot(&self, pivot: Vec3) -> Vec3 {
         match *self {
             Self::Move { displacement, .. } => pivot + displacement,
-            Self::Rotate { .. } => pivot,
+            Self::Rotate { .. } | Self::Scale { .. } => pivot,
         }
     }
 
@@ -361,6 +429,9 @@ impl Motion {
                 ..
             } => constraint.label(displacement),
             Self::Rotate { radians, .. } => format!("{:+.1}°", radians.to_degrees()),
+            Self::Scale { handle, factor, .. } => {
+                format!("{} ×{factor:.3}", ["X", "Y", "Z"][handle.axis])
+            }
         }
     }
 }
@@ -580,5 +651,43 @@ mod tests {
             .unwrap()
             .ring
             .is_none());
+    }
+
+    #[test]
+    fn square_handles_scale_along_the_local_axis_from_the_selection_pivot() {
+        let rect = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(500.0, 360.0));
+        let camera = Camera {
+            view: CameraView::Right,
+            ..Default::default()
+        };
+        let project = ViewportProjection::new(&camera, rect);
+        let pivot = Vec3::new(0.0, 2.0, 4.0);
+        let plane = Plane {
+            origin: Vec3::ZERO,
+            x_axis: Vec3::Y,
+            y_axis: Vec3::Z,
+        };
+        let handles = Handles::at(&project, pivot, plane).unwrap();
+        let axis = handles.axes.iter().find(|handle| handle.axis == 0).unwrap();
+        let start = axis.scale_tip.unwrap();
+        let constraint = handles.hit(start).unwrap();
+        assert!(matches!(constraint, Constraint::Scale(_)));
+        let mut motion = Motion::begin(constraint, &project, start, pivot).unwrap();
+        motion.update(&project, start + (start - handles.center), pivot);
+        let selected = BTreeSet::from([NodeId(1)]);
+        let action = motion.finish(selected.clone(), pivot).unwrap();
+        let Draw::ScaleAlongAxis {
+            sources,
+            center,
+            axis,
+            factor,
+        } = action
+        else {
+            panic!("expected a directional scale");
+        };
+        assert_eq!(sources, selected);
+        assert_eq!(center, pivot);
+        assert_eq!(axis, 0);
+        assert!((factor - 2.0).abs() < 1e-6);
     }
 }
