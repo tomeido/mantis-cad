@@ -89,6 +89,8 @@ const FROZEN_TYPE_NAMES: &[&str] = &[
     "polyline",
     "circle",
     "ellipse",
+    "circle_three_points",
+    "arc_three_points",
     "regular_polygon",
     "arc",
     "nurbs_curve",
@@ -172,7 +174,7 @@ fn registry_contains_all_frozen_type_names() {
         // Port specs must be constructible without panicking.
         let _ = (c.inputs(), c.outputs());
     }
-    assert_eq!(FROZEN_TYPE_NAMES.len(), 116);
+    assert_eq!(FROZEN_TYPE_NAMES.len(), 118);
     assert_eq!(reg.iter().count(), FROZEN_TYPE_NAMES.len());
 }
 

@@ -26,6 +26,26 @@ fn profile_plane(inputs: &[Value]) -> Result<Plane, String> {
     })
 }
 
+fn three_points() -> Vec<PortSpec> {
+    vec![
+        PortSpec::item("start", ValueKind::Vector),
+        PortSpec::item("through", ValueKind::Vector),
+        PortSpec::item("end", ValueKind::Vector),
+    ]
+}
+
+fn point_profile(
+    inputs: &[Value],
+    constructor: fn([Vec3; 3]) -> Result<Curve, String>,
+) -> Result<Vec<Value>, String> {
+    let points = [
+        util::vector(inputs, 0, "start")?,
+        util::vector(inputs, 1, "through")?,
+        util::vector(inputs, 2, "end")?,
+    ];
+    Ok(vec![Value::Curve(Arc::new(constructor(points)?))])
+}
+
 pub(crate) fn all() -> Vec<Arc<dyn Component>> {
     vec![
         Arc::new(FnComponent {
@@ -70,6 +90,22 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
                     closed,
                 }))])
             },
+        }),
+        Arc::new(FnComponent {
+            type_name: "circle_three_points",
+            label: "Circle 3 Points",
+            category: "Curve",
+            inputs: three_points,
+            outputs: || vec![PortSpec::item("curve", ValueKind::Curve)],
+            eval: |inputs, _| point_profile(inputs, Curve::circle_through),
+        }),
+        Arc::new(FnComponent {
+            type_name: "arc_three_points",
+            label: "Arc 3 Points",
+            category: "Curve",
+            inputs: three_points,
+            outputs: || vec![PortSpec::item("curve", ValueKind::Curve)],
+            eval: |inputs, _| point_profile(inputs, Curve::arc_through),
         }),
         Arc::new(FnComponent {
             type_name: "ellipse",

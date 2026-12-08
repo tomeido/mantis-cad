@@ -387,6 +387,44 @@ fn arc_to_nurbs(plane: &Plane, radius: f64, a0: f64, a1: f64) -> NurbsCurve {
     }
 }
 
+fn three_point_circle(points: [Vec3; 3]) -> Result<(Plane, f64), String> {
+    let [a, b, c] = points;
+    let u = b - a;
+    let v = c - a;
+    let scale = [u.x, u.y, u.z, v.x, v.y, v.z]
+        .into_iter()
+        .map(f64::abs)
+        .fold(0.0, f64::max);
+    if !u.is_finite() || !v.is_finite() || !scale.is_finite() || scale == 0.0 {
+        return Err("Provide three different finite circle points.".into());
+    }
+    let u = u / scale;
+    let v = v / scale;
+    let cross = u.cross(v);
+    let area = cross.length();
+    if area <= 1e-12 * u.length() * v.length() {
+        return Err("The three circle points must not be collinear.".into());
+    }
+    let normal = cross / area;
+    let offset = (v.cross(normal) * u.length_sq() + normal.cross(u) * v.length_sq()) / (2.0 * area);
+    let normalized_radius = offset.length();
+    let radius = normalized_radius * scale;
+    let center = a + offset * scale;
+    if !center.is_finite() || !radius.is_finite() || radius <= 0.0 {
+        return Err("The circle exceeds the supported model range.".into());
+    }
+    let x_axis = -offset / normalized_radius;
+    let y_axis = normal.cross(x_axis);
+    Ok((
+        Plane {
+            origin: center,
+            x_axis,
+            y_axis,
+        },
+        radius,
+    ))
+}
+
 /// True if a linear map is conformal on the given plane (its x/y axes stay
 /// orthogonal and equally scaled), returning the mapped orthonormal axes and
 /// scale factor.
@@ -786,12 +824,31 @@ impl Curve {
         }
     }
 
-    /// Transform the curve. Defining points are transformed directly.
-    /// Circles/arcs stay circles/arcs when the map is conformal in their
-    /// plane (rotation/translation/mirror/uniform scale); otherwise they are
-    /// converted to an exact rational-quadratic NURBS (the transform of a
-    /// circle under any affine map is an ellipse, represented exactly).
-    /// Perspective components of `m` are not supported (affine assumed).
+    /// Construct a circle through three noncollinear points.
+    pub fn circle_through(points: [Vec3; 3]) -> Result<Curve, String> {
+        let (plane, radius) = three_point_circle(points)?;
+        Ok(Curve::Circle { plane, radius })
+    }
+
+    /// Construct an arc that passes from start to end through its middle point.
+    pub fn arc_through(points: [Vec3; 3]) -> Result<Curve, String> {
+        let (plane, radius) = three_point_circle(points)?;
+        let end = (points[2] - plane.origin) / radius;
+        let end_angle = end
+            .dot(plane.y_axis)
+            .atan2(end.dot(plane.x_axis))
+            .rem_euclid(std::f64::consts::TAU);
+        if !end_angle.is_finite() || end_angle <= 0.0 || end_angle == std::f64::consts::TAU {
+            return Err("The arc endpoints are too close at this model precision.".into());
+        }
+        Ok(Curve::Arc {
+            plane,
+            radius,
+            start_angle: 0.0,
+            end_angle,
+        })
+    }
+
     /// Construct an exact quadratic rational ellipse in the given plane.
     pub fn ellipse(plane: &Plane, x_radius: f64, y_radius: f64) -> Curve {
         if x_radius == y_radius {
@@ -805,6 +862,12 @@ impl Curve {
         Curve::Nurbs(transform_nurbs(&circle, &transform))
     }
 
+    /// Transform the curve. Defining points are transformed directly.
+    /// Circles/arcs stay circles/arcs when the map is conformal in their
+    /// plane (rotation/translation/mirror/uniform scale); otherwise they are
+    /// converted to an exact rational-quadratic NURBS (the transform of a
+    /// circle under any affine map is an ellipse, represented exactly).
+    /// Perspective components of `m` are not supported (affine assumed).
     pub fn transformed(&self, m: &Mat4) -> Curve {
         match self {
             Curve::Line { a, b } => Curve::Line {
@@ -1335,6 +1398,36 @@ mod tests {
             }
             other => panic!("expected Polyline, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn three_points_define_a_tilted_circle_and_choose_the_long_arc() {
+        let plane = Plane::from_normal(Vec3::new(4.0, 5.0, 6.0), Vec3::new(1.0, 2.0, 3.0));
+        let points = [
+            plane.point_at(3.0, 0.0),
+            plane.point_at(-3.0, 0.0),
+            plane.point_at(0.0, 3.0),
+        ];
+        let Curve::Circle {
+            plane: circle,
+            radius,
+        } = Curve::circle_through(points).unwrap()
+        else {
+            panic!("expected circle");
+        };
+        assert!(circle.origin.distance(plane.origin) < 1e-12);
+        assert!((radius - 3.0).abs() < 1e-12);
+        let arc = Curve::arc_through(points).unwrap();
+        assert!(arc.point_at(0.0).distance(points[0]) < 1e-12);
+        assert!(arc.point_at(2.0 / 3.0).distance(points[1]) < 1e-12);
+        assert!(arc.point_at(1.0).distance(points[2]) < 1e-12);
+        assert!((arc.length() - 4.5 * std::f64::consts::PI).abs() < 1e-12);
+    }
+
+    #[test]
+    fn three_point_curves_reject_repeated_or_collinear_points() {
+        assert!(Curve::circle_through([Vec3::ZERO, Vec3::ZERO, Vec3::Y]).is_err());
+        assert!(Curve::arc_through([Vec3::ZERO, Vec3::X, Vec3::X * 2.0]).is_err());
     }
 
     #[test]
