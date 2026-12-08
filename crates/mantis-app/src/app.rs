@@ -172,6 +172,7 @@ impl MantisApp {
                 camera: CameraMetadataV1::default(),
                 construction_planes: Default::default(),
                 ortho: false,
+                drawing_settings: Default::default(),
             },
         };
         let catalog = WorkspaceCatalogV1 {
@@ -328,6 +329,7 @@ impl MantisApp {
         restore_camera(&mut self.viewport, &snapshot.view.camera);
         self.viewport.construction_planes = snapshot.view.construction_planes;
         self.viewport.ortho = snapshot.view.ortho;
+        self.viewport.drawing_settings = snapshot.view.drawing_settings;
         self.last_selection.clear();
         self.sync = sync;
         self.sync.public_key = self.doc.identity.public_hex();
@@ -403,6 +405,7 @@ impl MantisApp {
                 camera: self.viewport.camera.into(),
                 construction_planes: self.viewport.construction_planes.clone(),
                 ortho: self.viewport.ortho,
+                drawing_settings: self.viewport.drawing_settings,
             },
         }
     }
@@ -452,6 +455,7 @@ impl MantisApp {
                 camera: self.viewport.camera.into(),
                 construction_planes: self.viewport.construction_planes.clone(),
                 ortho: self.viewport.ortho,
+                drawing_settings: self.viewport.drawing_settings,
             },
         }
     }
@@ -527,6 +531,7 @@ impl MantisApp {
         restore_camera(&mut self.viewport, &snapshot.view.camera);
         self.viewport.construction_planes = snapshot.view.construction_planes;
         self.viewport.ortho = snapshot.view.ortho;
+        self.viewport.drawing_settings = snapshot.view.drawing_settings;
         self.last_selection.clear();
         if let Some(remote) = snapshot.remote {
             self.remote_attached = true;
@@ -580,6 +585,7 @@ impl MantisApp {
         self.viewport.camera = Default::default();
         self.viewport.construction_planes.clear();
         self.viewport.ortho = false;
+        self.viewport.drawing_settings = Default::default();
         self.viewport.cancel_drawing();
         self.show_chain = true;
         self.remote_attached = false;

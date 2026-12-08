@@ -63,6 +63,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 대칭 | `Mirror yz`, `Mirror 3Point 2 0 0 2 1 0 2 0 1` | 세계 평면 또는 세 점으로 정한 평면을 기준으로 대칭 |
 | 작업 평면 설정 | `CPlane 3Point 0 0 1 1 0 1 0 1 2` | 현재 뷰의 그리드를 세 점으로 설정 |
 | 직교 그리기 | `Ortho on`, `Ortho off` | 선과 폴리라인을 작업 평면의 축 방향으로 그리기 |
+| 그리드·각도 설정 | `Grid 0.5`, `OrthoAngle 30` | 그리드와 스냅 간격, 직교 모드의 각도 간격 설정 |
 | 작업 평면 투영 | `ProjectToCPlane`, `ProjectToCPlane xy` | 점·곡선·메시를 현재 작업 평면 또는 지정한 세계 평면에 직교 투영 |
 | 메시 투영 | `Project 0 0 -1` | 점과 곡선을 지정한 방향으로 대상 메시 면에 투영 |
 | 메시 최근접 투영 | `Pull 64` | 점과 곡선 표본을 대상 메시의 가장 가까운 위치로 이동 |
@@ -290,10 +291,16 @@ Y축 쪽의 점으로 사용해 현재 뷰의 작업 평면을 설정합니다. 
 길이의 중간점에 맞춥니다. `Curve centers`는 원·호·타원이나 닫힌 평면 폴리라인의
 중심 또는 윤곽 가까이에서 중심을 잡습니다. 폴리라인의 중심은 꼭짓점 좌표를 평균합니다.
 
-`Ortho` 버튼이나 `F8`을 누르면 선과 폴리라인의 다음 구간을 마지막 점에서 작업 평면의
-X축 또는 Y축 방향으로 제한합니다. `Shift`를 누르는 동안 직교 설정을 일시적으로 반대로
-적용합니다. 점·끝점·중간점·중심 스냅은 원래 좌표를 우선 사용합니다. 직교 설정은 현재
-기기의 작업공간에 저장됩니다. [Rhino Ortho](https://docs.mcneel.com/rhino/8/help/en-us/commands/ortho.htm)
+`Grid 0.5`는 그리드 선과 스냅의 간격을 모두 0.5로 바꿉니다.
+`Grid lines 2`와 `Grid snap 0.25`로 따로 설정할 수 있습니다. `F7`이나
+`Grid hide`·`Grid show`로 그리드를 숨기거나 다시 표시합니다.
+[Rhino Grid](https://docs.mcneel.com/rhino/8/help/en-us/documentproperties/grid.htm)
+
+`Ortho` 버튼이나 `F8`을 누르면 선과 폴리라인의 다음 구간을 마지막 점에서
+일정한 각도 간격으로 제한합니다. 기본값은 90도이며 `OrthoAngle 30`처럼 지정할 수
+있습니다. `Shift`를 누르는 동안 직교 모드가 일시적으로 반전되고, 점·끝점·중간점·중심
+스냅은 원래 좌표를 우선 사용합니다. 설정은 현재 기기의 작업공간에 저장됩니다.
+[Rhino Ortho](https://docs.mcneel.com/rhino/8/help/en-us/commands/ortho.htm)
 
 [Rhino Line](https://docs.mcneel.com/rhino/8/help/en-us/commands/line.htm) ·
 [Rhino Object snaps](https://docs.mcneel.com/rhino/8/help/en-us/user_interface/object_snaps.htm)
@@ -304,7 +311,7 @@ X축 또는 Y축 방향으로 제한합니다. `Shift`를 누르는 동안 직�
 
 ## Grasshopper식 노드
 
-**84종의 명령과 121종의 컴포넌트**를 제공합니다.
+**86종의 명령과 121종의 컴포넌트**를 제공합니다.
 캔버스 추가 메뉴에서 이름 또는 카테고리로 검색하고 출력 포트를 입력 포트에 연결합니다.
 
 | 새 컴포넌트 ID | 기능 |
