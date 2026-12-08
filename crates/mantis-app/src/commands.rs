@@ -67,8 +67,20 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "Join",
         component: "join_curves",
-        example: "Join 0.001",
-        help: "selected curves; join matching endpoints within the tolerance in model units",
+        example: "Join",
+        help: "Join selected meshes or connect selected curve endpoints. An optional tolerance applies to curves.",
+    },
+    CommandSpec {
+        name: "JoinCopy",
+        component: "join_curves",
+        example: "JoinCopy",
+        help: "Join selected meshes or curves and keep their original previews visible.",
+    },
+    CommandSpec {
+        name: "SplitDisjointMesh",
+        component: "split_disjoint_mesh",
+        example: "SplitDisjointMesh",
+        help: "Separate a mesh into edge-connected pieces. Optionally supply an edge tolerance.",
     },
     CommandSpec {
         name: "Explode",
@@ -1383,7 +1395,8 @@ fn execute_with_target(
         "Sphere" | "Pipe" | "Rotate" | "Scale" | "Divide" | "EvaluateCurve" => arity(&[1])?,
         "Rectangle" | "Cylinder" | "Cone" | "Torus" => arity(&[2])?,
         "ExtrudeCrv" => arity(&[1, 3])?,
-        "Revolve" | "BlendCurve" | "Join" | "SplitCurve" | "Split" | "Intersect" => arity(&[0, 1])?,
+        "Revolve" | "BlendCurve" | "Join" | "JoinCopy" | "SplitDisjointMesh" | "SplitCurve"
+        | "Split" | "Intersect" => arity(&[0, 1])?,
         "Trim" => arity(&[1, 2])?,
         "Sweep1" | "Sweep2" | "EdgeSrf" => arity(&[0, 1, 2])?,
         "Project" => arity(&[0, 3, 4])?,
@@ -1643,8 +1656,38 @@ fn execute_with_target(
     } else {
         None
     };
-    let curve_edit =
-        matches!(spec.name, "Join" | "Explode" | "SplitCurve" | "Offset") || by_cutter || intersect;
+    let joining = matches!(spec.name, "Join" | "JoinCopy");
+    let mesh_split = spec.name == "SplitDisjointMesh";
+    if joining || mesh_split {
+        doc.evaluate();
+    }
+    let first_output = |node| {
+        doc.last_eval
+            .outputs
+            .get(&node)
+            .and_then(|ports| ports.first())
+    };
+    let mesh_join = joining
+        && selected.iter().all(|&node| match first_output(node) {
+            Some(Value::Mesh(_)) => true,
+            Some(Value::List(items)) => {
+                !items.is_empty() && items.iter().all(|item| matches!(item, Value::Mesh(_)))
+            }
+            _ => false,
+        });
+    if mesh_join && !nums.is_empty() {
+        return Err("Use Join or JoinCopy without a tolerance to combine meshes.".into());
+    }
+    if mesh_split
+        && (selected.len() != 1 || !matches!(first_output(selected[0]), Some(Value::Mesh(_))))
+    {
+        return Err("Select one mesh for SplitDisjointMesh.".into());
+    }
+    let curve_join = joining && !mesh_join;
+    let curve_edit = curve_join
+        || matches!(spec.name, "Explode" | "SplitCurve" | "Offset")
+        || by_cutter
+        || intersect;
     let planar_regions = spec.name == "PlanarSrf" && selected.len() > 1;
     if spec.name == "PlanarSrf" {
         if selected.len() > 32 {
@@ -1663,14 +1706,16 @@ fn execute_with_target(
         vec![Some(target)]
     } else if binary {
         vec![Some(selected[0])]
-    } else if matches!(spec.name, "Loft" | "EdgeSrf") || curve_edit || planar_regions {
+    } else if matches!(spec.name, "Loft" | "EdgeSrf") || curve_edit || planar_regions || mesh_join {
         vec![Some(recipe.merge(&selected))]
     } else {
         selected.iter().copied().map(Some).collect()
     };
     let mut results = BTreeSet::new();
     for source in sources {
-        let component = if planar_regions {
+        let component = if mesh_join {
+            "join_meshes"
+        } else if planar_regions {
             "planar_srf_regions"
         } else {
             spec.component
@@ -1985,9 +2030,18 @@ fn execute_with_target(
                 }
                 recipe.vector(id, 1, &v, "direction");
             }
-            "Join" => {
+            "Join" | "JoinCopy" | "SplitDisjointMesh" => {
                 if let Some(tolerance) = nums.first() {
-                    recipe.number(id, 1, *tolerance, "join tolerance");
+                    recipe.number(
+                        id,
+                        1,
+                        *tolerance,
+                        if mesh_split {
+                            "edge tolerance"
+                        } else {
+                            "join tolerance"
+                        },
+                    );
                 }
             }
             "SubCrv" => {
@@ -2201,6 +2255,7 @@ fn execute_with_target(
         "ProjectToCPlane",
         "Reverse",
         "Join",
+        "SplitDisjointMesh",
         "Explode",
         "Rebuild",
         "SubCrv",
@@ -2230,7 +2285,7 @@ fn execute_with_target(
             return Err(format!("{}: {error}", spec.name));
         }
     }
-    let listed_result_count = if curve_edit || planar_regions {
+    let listed_result_count = if curve_edit || planar_regions || mesh_split {
         let result = *results.first().unwrap();
         let input_count = trial
             .edges
@@ -2257,7 +2312,7 @@ fn execute_with_target(
         if count == 0 && intersect {
             return Err("The selected curves do not intersect in 3-D.".into());
         }
-        if spec.name == "Join" && count >= input_count {
+        if curve_join && count >= input_count {
             return Err(
                 "No curve endpoints could be joined at this tolerance. Check for gaps or branches."
                     .into(),
@@ -2266,8 +2321,11 @@ fn execute_with_target(
         if spec.name == "Explode" && count <= input_count {
             return Err("Select a polyline or a joined curve with multiple segments.".into());
         }
+        if mesh_split && count < 2 {
+            return Err("The selected mesh has no disjoint pieces.".into());
+        }
         if count > 256 {
-            return Err("The command can select at most 256 result curves. Use the graph component for larger lists.".into());
+            return Err("The command can select at most 256 results. Use the graph component for larger lists.".into());
         }
         if count > 1 || planar_regions {
             recipe.param(result, "__preview", ParamValue::Bool(false));
@@ -2282,6 +2340,8 @@ fn execute_with_target(
                         index as f64,
                         if planar_regions {
                             "region index"
+                        } else if mesh_split {
+                            "piece index"
                         } else {
                             "segment index"
                         },
@@ -2305,6 +2365,8 @@ fn execute_with_target(
             "planar surface(s)"
         } else if intersect {
             "intersection object(s)"
+        } else if mesh_split {
+            "mesh part(s)"
         } else {
             "result curve(s)"
         };
@@ -2847,6 +2909,42 @@ mod tests {
         assert_eq!(d.graph, before);
     }
     #[test]
+    fn mesh_join_copy_and_split_preserve_sources_and_select_independent_results() {
+        let mut d = doc();
+        let a = run(&mut d, &BTreeSet::new(), "Box 1 1 1");
+        let b = run(&mut d, &BTreeSet::new(), "Box 2 2 2");
+        let b = run(&mut d, &b, "Move 5 0 0");
+        let selected: BTreeSet<_> = a.union(&b).copied().collect();
+        let initial = d.graph.clone();
+        assert!(execute(&mut d, &a, "SplitDisjointMesh").is_err());
+        assert!(execute(&mut d, &a, "Join").is_err());
+        assert_eq!(d.graph, initial);
+
+        let copy = run(&mut d, &selected, "JoinCopy");
+        assert!(selected.iter().all(|id| d.graph.nodes[id].preview()));
+        let mesh = first(&mut d, &copy).as_mesh().unwrap();
+        assert_eq!(mesh.triangle_count(), 24);
+        assert!((mesh.volume() - 9.).abs() < 1e-9);
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, initial);
+
+        let joined = run(&mut d, &selected, "Join");
+        assert!(selected.iter().all(|id| !d.graph.nodes[id].preview()));
+        let before_split = d.graph.clone();
+        let split = run(&mut d, &joined, "SplitDisjointMesh");
+        assert_eq!(split.len(), 2);
+        d.evaluate();
+        let volume: f64 = split
+            .iter()
+            .map(|id| d.last_eval.outputs[id][0].as_mesh().unwrap().volume())
+            .sum();
+        assert!((volume - 9.).abs() < 1e-9);
+        assert!(!d.graph.nodes[joined.first().unwrap()].preview());
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, before_split);
+    }
+
+    #[test]
     fn primitives_use_arguments_and_are_single_undo_steps() {
         let mut d = doc();
         let selected = run(&mut d, &BTreeSet::new(), "_Box 10,20,30");
@@ -3253,10 +3351,15 @@ mod tests {
                     let b = run(&mut d, &BTreeSet::new(), "Line 2 -1 0 2 1 0");
                     a.union(&b).copied().collect()
                 }
-                "Join" => {
+                "Join" | "JoinCopy" => {
                     let a = run(&mut d, &BTreeSet::new(), "Line 0 0 0 2 0 0");
                     let b = run(&mut d, &BTreeSet::new(), "Line 2 0 0 2 3 0");
                     a.union(&b).copied().collect()
+                }
+                "SplitDisjointMesh" => {
+                    let a = run(&mut d, &BTreeSet::new(), "Box 1 1 1");
+                    let b = run(&mut d, &a, "Copy 3 0 0");
+                    run(&mut d, &a.union(&b).copied().collect(), "Join")
                 }
                 "Fillet" | "Chamfer" => {
                     let a = run(&mut d, &BTreeSet::new(), "Line 5 0 0 0 0 0");

@@ -12,9 +12,11 @@ use crate::{Mesh, Plane, Vec3};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod edges;
+mod mesh_parts;
 mod offset;
 mod sections;
 pub use edges::{mesh_border, mesh_wireframe};
+pub use mesh_parts::{join_meshes, split_disjoint_mesh};
 pub use offset::offset_mesh;
 pub use sections::MeshSections;
 
@@ -489,6 +491,14 @@ fn check_self_intersections(
     Ok(())
 }
 
+fn component_root(parents: &mut [usize], mut id: usize) -> usize {
+    while parents[id] != id {
+        parents[id] = parents[parents[id]];
+        id = parents[id];
+    }
+    id
+}
+
 /// Each material boundary must face out of the material: disconnected outer
 /// shells point outwards, cavity shells inwards, islands inside cavities out.
 /// A positive *total* volume alone cannot establish this for multiple shells.
@@ -498,25 +508,18 @@ fn check_shell_winding(mesh: &Mesh, tolerance: f64, budget: &mut Budget) -> Resu
     if mesh.indices.is_empty() {
         return Ok(());
     }
-    fn root(parents: &mut [usize], mut id: usize) -> usize {
-        while parents[id] != id {
-            parents[id] = parents[parents[id]];
-            id = parents[id];
-        }
-        id
-    }
     let mut parents: Vec<usize> = (0..mesh.positions.len()).collect();
     for t in &mesh.indices {
-        let a = root(&mut parents, t[0] as usize);
+        let a = component_root(&mut parents, t[0] as usize);
         for &id in &t[1..] {
-            let b = root(&mut parents, id as usize);
+            let b = component_root(&mut parents, id as usize);
             parents[b] = a;
         }
     }
     let mut connected: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for (index, t) in mesh.indices.iter().enumerate() {
         connected
-            .entry(root(&mut parents, t[0] as usize))
+            .entry(component_root(&mut parents, t[0] as usize))
             .or_default()
             .push(index);
     }

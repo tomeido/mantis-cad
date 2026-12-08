@@ -51,6 +51,40 @@ fn curves(curves: Vec<Curve>) -> Vec<Value> {
 pub(crate) fn all() -> Vec<Arc<dyn Component>> {
     vec![
         Arc::new(FnComponent {
+            type_name: "join_meshes",
+            label: "Join Meshes",
+            category: "Surface",
+            inputs: || vec![PortSpec::list("meshes", ValueKind::Mesh)],
+            outputs: mesh_output,
+            eval: |inputs, _| {
+                let meshes: Vec<_> = util::list(inputs, 0, "meshes")?
+                    .iter()
+                    .map(|value| match value {
+                        Value::Mesh(mesh) => Ok(mesh.as_ref()),
+                        _ => Err("Join Meshes requires only meshes."),
+                    })
+                    .collect::<Result<_, _>>()?;
+                Ok(vec![Value::Mesh(Arc::new(solid::join_meshes(&meshes)?))])
+            },
+        }),
+        Arc::new(FnComponent {
+            type_name: "split_disjoint_mesh",
+            label: "Split Disjoint Mesh",
+            category: "Surface",
+            inputs: || vec![PortSpec::item("mesh", ValueKind::Mesh), tolerance()],
+            outputs: || vec![PortSpec::list("meshes", ValueKind::Mesh)],
+            eval: |inputs, _| {
+                let mesh = util::mesh(inputs, 0, "mesh")?;
+                let tolerance = util::finite(inputs, 1, "tolerance")?;
+                Ok(vec![Value::List(
+                    solid::split_disjoint_mesh(&mesh, tolerance)?
+                        .into_iter()
+                        .map(|mesh| Value::Mesh(Arc::new(mesh)))
+                        .collect(),
+                )])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "mesh_border",
             label: "Mesh Border",
             category: "Surface",
