@@ -4,11 +4,13 @@ import base64
 import copy
 import json
 import math
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import rhino3dm as rhino
 import common
@@ -53,6 +55,21 @@ class CompatibilityTests(unittest.TestCase):
         path = self.root / "source.3dm"
         self.assertTrue(document.Write(str(path), 8))
         return path
+
+    def test_atomic_export_flushes_a_writable_descriptor(self):
+        path = self.root / "model.3dm"
+        fsync = os.fsync
+
+        def flush(descriptor):
+            # A zero-byte write checks access without changing the file.
+            self.assertEqual(os.write(descriptor, b""), 0)
+            fsync(descriptor)
+
+        with patch.object(common.os, "fsync", side_effect=flush) as flushed:
+            common.atomic_export({"path": str(path)}, (".3dm",),
+                                 lambda temporary: temporary.write_bytes(b"geometry"))
+            flushed.assert_called_once()
+        self.assertEqual(path.read_bytes(), b"geometry")
 
     def test_exact_document_roundtrip(self):
         source = self.fixture()
