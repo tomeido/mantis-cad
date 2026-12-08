@@ -6,6 +6,7 @@
 
 mod construction_plane;
 mod drawing;
+mod named_views;
 mod snapping;
 
 use crate::state::Document;
@@ -13,6 +14,7 @@ pub use construction_plane::ConstructionPlanes;
 use drawing::{Drawing, Tool};
 use mantis_graph::{EvalOutput, Graph, NodeId, Value};
 use mantis_kernel::{BBox, Curve, Mat4, Mesh, Plane, Vec3};
+pub use named_views::NamedViewportViews;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
@@ -1150,6 +1152,7 @@ pub struct ViewportPanel {
     pub ortho: bool,
     pub drawing_settings: DrawingSettings,
     pub object_visibility: ObjectVisibility,
+    pub named_views: NamedViewportViews,
     drawing: Drawing,
     pub shared: Arc<Mutex<ViewportShared>>,
     pub stats: SceneStats,
@@ -1166,6 +1169,7 @@ impl ViewportPanel {
             ortho: false,
             drawing_settings: DrawingSettings::default(),
             object_visibility: ObjectVisibility::default(),
+            named_views: NamedViewportViews::default(),
             drawing: Drawing::default(),
             shared: ViewportShared::new(),
             stats: SceneStats::default(),
@@ -1285,12 +1289,21 @@ impl ViewportPanel {
             });
         }
         let previous_view = self.camera.view;
+        let mut named_view = None;
         ui.horizontal_wrapped(|ui| {
             egui::ComboBox::from_id_salt("viewport_orientation")
                 .selected_text(self.camera.view.label())
                 .show_ui(ui, |ui| {
                     for view in CameraView::ALL {
                         ui.selectable_value(&mut self.camera.view, view, view.label());
+                    }
+                    if !self.named_views.is_empty() {
+                        ui.separator();
+                        for (name, matches) in self.named_views.menu_entries(self.camera, &self.construction_planes) {
+                            if ui.selectable_label(matches, name).clicked() {
+                                named_view = Some(name.to_owned());
+                            }
+                        }
                     }
                 })
                 .response
@@ -1316,7 +1329,9 @@ impl ViewportPanel {
                 ui.weak("Mesh preview").on_hover_text(ZEBRA_HELP);
             }
         });
-        if previous_view != self.camera.view {
+        if let Some(name) = named_view {
+            let _ = self.named_view_command(&["restore", &name]);
+        } else if previous_view != self.camera.view {
             self.drawing.cancel();
         }
         let plane = self.construction_plane();

@@ -4,7 +4,9 @@
 //! ledger. Signing material deliberately lives in device settings instead of
 //! the portable workspace value.
 
-use crate::viewport::{Camera, CameraView, ConstructionPlanes, DrawingSettings, ObjectVisibility};
+use crate::viewport::{
+    Camera, CameraView, ConstructionPlanes, DrawingSettings, NamedViewportViews, ObjectVisibility,
+};
 use mantis_chain::Chain;
 use mantis_graph::{GraphOp, NodeId};
 use mantis_kernel::Vec3;
@@ -101,7 +103,7 @@ impl From<&CameraMetadataV1> for Camera {
 }
 
 impl CameraMetadataV1 {
-    fn validate(&self) -> Result<(), String> {
+    pub(crate) fn validate(&self) -> Result<(), String> {
         if self.target.iter().any(|value| !value.is_finite())
             || !self.distance.is_finite()
             || !(0.05..=400.0).contains(&self.distance)
@@ -113,6 +115,26 @@ impl CameraMetadataV1 {
         }
         Ok(())
     }
+}
+
+pub(crate) fn validate_construction_plane(plane: &mantis_kernel::Plane) -> Result<(), String> {
+    if !plane.origin.is_finite()
+        || plane
+            .origin
+            .x
+            .abs()
+            .max(plane.origin.y.abs())
+            .max(plane.origin.z.abs())
+            > 1.0e9
+        || !plane.x_axis.is_finite()
+        || !plane.y_axis.is_finite()
+        || (plane.x_axis.length_sq() - 1.0).abs() > 1e-9
+        || (plane.y_axis.length_sq() - 1.0).abs() > 1e-9
+        || plane.x_axis.dot(plane.y_axis).abs() > 1e-9
+    {
+        return Err("Workspace contains an invalid construction plane.".into());
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -133,6 +155,8 @@ pub struct ViewMetadataV1 {
     pub drawing_settings: DrawingSettings,
     #[serde(default, skip_serializing_if = "ObjectVisibility::is_empty")]
     pub object_visibility: ObjectVisibility,
+    #[serde(default, skip_serializing_if = "NamedViewportViews::is_empty")]
+    pub named_views: NamedViewportViews,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -171,23 +195,9 @@ impl WorkspaceSnapshotV1 {
         self.view.camera.validate()?;
         self.view.drawing_settings.validate()?;
         for plane in self.view.construction_planes.values() {
-            if !plane.origin.is_finite()
-                || plane
-                    .origin
-                    .x
-                    .abs()
-                    .max(plane.origin.y.abs())
-                    .max(plane.origin.z.abs())
-                    > 1.0e9
-                || !plane.x_axis.is_finite()
-                || !plane.y_axis.is_finite()
-                || (plane.x_axis.length_sq() - 1.0).abs() > 1e-9
-                || (plane.y_axis.length_sq() - 1.0).abs() > 1e-9
-                || plane.x_axis.dot(plane.y_axis).abs() > 1e-9
-            {
-                return Err("Workspace contains an invalid construction plane.".into());
-            }
+            validate_construction_plane(plane)?;
         }
+        self.view.named_views.validate()?;
         Ok(())
     }
 
