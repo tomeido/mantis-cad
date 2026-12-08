@@ -588,6 +588,10 @@ const VIEW_COMMANDS: &[CommandSpec] = &[
         help: "Show or hide the viewport handles for moving, rotating, and scaling selected geometry.",
     },
     CommandSpec {
+        name: "SetDisplayMode", component: "", example: "SetDisplayMode Wireframe",
+        help: "Switch the viewport between Shaded, Wireframe, and Zebra.",
+    },
+    CommandSpec {
         name: "Group", component: "", example: "Group Assembly",
         help: "Group the selected objects or groups. The name is optional.",
     },
@@ -901,6 +905,12 @@ impl CommandPalette {
                     }),
                 Ok((spec, options)) if spec.name == "Gumball" => viewport
                     .set_transform_handles(&options)
+                    .map(|message| CommandResult {
+                        selection: selection.clone(),
+                        message,
+                    }),
+                Ok((spec, options)) if spec.name == "SetDisplayMode" => viewport
+                    .display_command(doc.display_graph(), selection, &options)
                     .map(|message| CommandResult {
                         selection: selection.clone(),
                         message,

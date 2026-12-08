@@ -175,6 +175,7 @@ impl MantisApp {
                 current_layer: None,
                 ortho: false,
                 drawing_settings: Default::default(),
+                surface_display: Default::default(),
                 object_visibility: Default::default(),
                 named_views: Default::default(),
                 named_selections: Default::default(),
@@ -337,6 +338,7 @@ impl MantisApp {
         self.viewport.current_layer = snapshot.view.current_layer;
         self.viewport.ortho = snapshot.view.ortho;
         self.viewport.drawing_settings = snapshot.view.drawing_settings;
+        self.viewport.surface_display = snapshot.view.surface_display;
         self.viewport.object_visibility = snapshot.view.object_visibility;
         self.viewport.named_views = snapshot.view.named_views;
         self.viewport.named_selections = snapshot.view.named_selections;
@@ -419,6 +421,7 @@ impl MantisApp {
                 current_layer: self.viewport.current_layer,
                 ortho: self.viewport.ortho,
                 drawing_settings: self.viewport.drawing_settings,
+                surface_display: self.viewport.surface_display,
                 object_visibility: self.viewport.object_visibility.clone(),
                 named_views: self.viewport.named_views.clone(),
                 named_selections: self.viewport.named_selections.clone(),
@@ -474,6 +477,7 @@ impl MantisApp {
                 current_layer: self.viewport.current_layer,
                 ortho: self.viewport.ortho,
                 drawing_settings: self.viewport.drawing_settings,
+                surface_display: self.viewport.surface_display,
                 object_visibility: self.viewport.object_visibility.clone(),
                 named_views: self.viewport.named_views.clone(),
                 named_selections: self.viewport.named_selections.clone(),
@@ -555,6 +559,7 @@ impl MantisApp {
         self.viewport.current_layer = snapshot.view.current_layer;
         self.viewport.ortho = snapshot.view.ortho;
         self.viewport.drawing_settings = snapshot.view.drawing_settings;
+        self.viewport.surface_display = snapshot.view.surface_display;
         self.viewport.object_visibility = snapshot.view.object_visibility;
         self.viewport.named_views = snapshot.view.named_views;
         self.viewport.named_selections = snapshot.view.named_selections;

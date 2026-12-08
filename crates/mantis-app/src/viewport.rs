@@ -104,11 +104,23 @@ const ZFAR: f64 = 500.0;
 const CURVE_SEGS: usize = 96;
 
 /// Surface inspection is a display setting; it never changes the document.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum SurfaceDisplay {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SurfaceDisplay {
     #[default]
     Shaded,
+    Wireframe,
     Zebra,
+}
+
+impl SurfaceDisplay {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Shaded => "Shaded",
+            Self::Wireframe => "Wireframe",
+            Self::Zebra => "Zebra",
+        }
+    }
 }
 
 const ZEBRA_HELP: &str = "Inspect reflected stripes on the preview mesh. Orbit to inspect different directions; adjust density for broad or local changes. Tessellation and vertex normals affect the result. This preview does not certify analytic G1/G2 or Class-A surface continuity.";
@@ -436,6 +448,7 @@ pub fn pick_scene(
     camera: &Camera,
     rect: egui::Rect,
     pointer: egui::Pos2,
+    display: SurfaceDisplay,
 ) -> Option<NodeId> {
     if !rect.contains(pointer) || rect.width() <= 0.0 || rect.height() <= 0.0 {
         return None;
@@ -456,6 +469,18 @@ pub fn pick_scene(
     };
     for item in items.iter().filter(|item| !item.locked) {
         match &item.geom {
+            SceneGeom::Mesh(mesh) if display == SurfaceDisplay::Wireframe => {
+                for (a, b) in mesh_edges(mesh) {
+                    if let Some(point) = screen_segment_hit(
+                        &project,
+                        pointer,
+                        mesh.positions[a as usize],
+                        mesh.positions[b as usize],
+                    ) {
+                        hit(point, item.node);
+                    }
+                }
+            }
             SceneGeom::Mesh(mesh) => {
                 for [a, b, c] in &mesh.indices {
                     let (Some(a), Some(b), Some(c)) = (
@@ -490,32 +515,54 @@ pub fn pick_scene(
                     }
                 }
                 for pair in points.windows(2) {
-                    let Some(pair) = clip_segment_depth(pair[0], pair[1], eye, forward) else {
-                        continue;
-                    };
-                    let (Some(a), Some(b)) = (project.point(pair[0]), project.point(pair[1]))
-                    else {
-                        continue;
-                    };
-                    let edge = b - a;
-                    let t = screen_segment_fraction(pointer, a, edge);
-                    if (a + edge * t).distance(pointer) <= 6.0 {
-                        // Perspective-correct interpolation keeps a steep curve
-                        // behind a surface from winning the depth comparison.
-                        let weight = if project.perspective {
-                            let da = (pair[0] - eye).dot(forward);
-                            let db = (pair[1] - eye).dot(forward);
-                            (t as f64 / db) / ((1.0 - t as f64) / da + t as f64 / db)
-                        } else {
-                            t as f64
-                        };
-                        hit(pair[0] + (pair[1] - pair[0]) * weight, item.node);
+                    if let Some(point) = screen_segment_hit(&project, pointer, pair[0], pair[1]) {
+                        hit(point, item.node);
                     }
                 }
             }
         }
     }
     nearest.map(|(_, node)| node)
+}
+
+fn mesh_edges(mesh: &Mesh) -> impl Iterator<Item = (u32, u32)> + '_ {
+    mesh.indices
+        .iter()
+        .copied()
+        .filter(|triangle| {
+            triangle
+                .iter()
+                .all(|&index| (index as usize) < mesh.positions.len())
+        })
+        .flat_map(|[a, b, c]| [(a, b), (b, c), (c, a)])
+        .filter(|&(a, b)| a != b)
+        .map(|(a, b)| (a.min(b), a.max(b)))
+}
+
+fn screen_segment_hit(
+    project: &ViewportProjection,
+    pointer: egui::Pos2,
+    start: Vec3,
+    end: Vec3,
+) -> Option<Vec3> {
+    let [start, end] = clip_segment_depth(start, end, project.eye, project.forward)?;
+    let a = project.point(start)?;
+    let b = project.point(end)?;
+    let edge = b - a;
+    let t = screen_segment_fraction(pointer, a, edge);
+    if (a + edge * t).distance(pointer) > 6.0 {
+        return None;
+    }
+    let t = f64::from(t);
+    // Perspective-correct interpolation keeps features at the right depth.
+    let weight = if project.perspective {
+        let da = project.depth(start);
+        let db = project.depth(end);
+        (t / db) / ((1.0 - t) / da + t / db)
+    } else {
+        t
+    };
+    Some(start + (end - start) * weight)
 }
 
 fn screen_segment_fraction(pointer: egui::Pos2, start: egui::Pos2, edge: egui::Vec2) -> f32 {
@@ -726,6 +773,24 @@ impl CpuBatch {
             }
         }
     }
+    fn append_mesh_wires(&mut self, mesh: &Mesh) {
+        let mut edges: Vec<_> = mesh_edges(mesh)
+            .filter(|&(a, b)| {
+                mesh.positions[a as usize].is_finite() && mesh.positions[b as usize].is_finite()
+            })
+            .collect();
+        if edges.is_empty() {
+            return;
+        }
+        edges.sort_unstable();
+        edges.dedup();
+        let base = self.vertex_count() as u32;
+        for &point in &mesh.positions {
+            self.push_vertex(point, Vec3::ZERO);
+        }
+        self.indices
+            .extend(edges.into_iter().flat_map(|(a, b)| [base + a, base + b]));
+    }
     fn append_strip_as_lines(&mut self, pts: &[Vec3], closed: bool) {
         if pts.len() < 2 {
             return;
@@ -786,15 +851,23 @@ fn layer_batch<'a>(
 pub fn build_batches(
     items: &[SceneItem],
     selection: &BTreeSet<NodeId>,
+    display: SurfaceDisplay,
     layer_color: impl Fn(NodeId) -> Option<[u8; 3]>,
 ) -> (Vec<CpuBatch>, SceneStats) {
-    let mut mesh_n = CpuBatch::new(BatchMode::Triangles, MESH_COLOR, true);
-    let mut mesh_s = CpuBatch::new(BatchMode::Triangles, SELECTED_COLOR, true);
+    let wireframe = display == SurfaceDisplay::Wireframe;
+    let mesh_mode = if wireframe {
+        BatchMode::Lines
+    } else {
+        BatchMode::Triangles
+    };
+    let mut mesh_n = CpuBatch::new(mesh_mode, MESH_COLOR, !wireframe);
+    let mut mesh_s = CpuBatch::new(mesh_mode, SELECTED_COLOR, !wireframe);
     let mut curve_n = CpuBatch::new(BatchMode::Lines, CURVE_COLOR, false);
     let mut curve_s = CpuBatch::new(BatchMode::Lines, SELECTED_COLOR, false);
     let mut pts_n = CpuBatch::new(BatchMode::Points, POINT_COLOR, false);
     let mut pts_s = CpuBatch::new(BatchMode::Points, SELECTED_COLOR, false);
     let mut colored = BTreeMap::new();
+    let mut colored_meshes = BTreeMap::new();
 
     let mut stats = SceneStats {
         triangles: 0,
@@ -816,7 +889,13 @@ pub fn build_batches(
                 stats.vertices += m.vertex_count();
                 stats.bbox = stats.bbox.union(m.bbox());
                 let batch = if sel { &mut mesh_s } else { &mut mesh_n };
-                layer_batch(batch, &mut colored, color).append_mesh(m);
+                // Meshes use indexed batches, including when both meshes and curves draw lines.
+                let batch = layer_batch(batch, &mut colored_meshes, color);
+                if wireframe {
+                    batch.append_mesh_wires(m);
+                } else {
+                    batch.append_mesh(m);
+                }
             }
             SceneGeom::Curve(c) => {
                 // A line is already exact with two endpoints. This also keeps
@@ -845,6 +924,7 @@ pub fn build_batches(
 
     let batches = [mesh_n, mesh_s, curve_n, curve_s, pts_n, pts_s]
         .into_iter()
+        .chain(colored_meshes.into_values())
         .chain(colored.into_values())
         .filter(|b| !b.vertices.is_empty())
         .collect();
@@ -1232,7 +1312,7 @@ pub struct ViewportPanel {
     selection_bbox: BBox,
     pub shared: Arc<Mutex<ViewportShared>>,
     pub stats: SceneStats,
-    surface_display: SurfaceDisplay,
+    pub surface_display: SurfaceDisplay,
     stripe_density: f32,
     last_aspect: f64,
     scene: Vec<SceneItem>,
@@ -1271,17 +1351,52 @@ impl ViewportPanel {
         if let Some(edges) = &mut self.edge_overlay {
             edges.refresh(&items);
         }
-        let (batches, stats) = build_batches(&items, selection, |id| {
+        self.selection_bbox = selection_bounds(&items, selection);
+        self.drawing.refresh_snaps(&items);
+        self.scene = items;
+        self.refresh_batches(graph, selection);
+    }
+
+    fn refresh_batches(&mut self, graph: &Graph, selection: &BTreeSet<NodeId>) {
+        let (batches, stats) = build_batches(&self.scene, selection, self.surface_display, |id| {
             let layer = layers::membership(graph, graph.nodes.get(&id)?)?;
             layers::color(graph, layer)
         });
         self.stats = stats;
-        self.selection_bbox = selection_bounds(&items, selection);
-        self.drawing.refresh_snaps(&items);
-        self.scene = items;
         if let Ok(mut s) = self.shared.lock() {
             s.pending = Some(batches);
         }
+    }
+
+    fn set_surface_display(
+        &mut self,
+        graph: &Graph,
+        selection: &BTreeSet<NodeId>,
+        display: SurfaceDisplay,
+    ) {
+        let previous = std::mem::replace(&mut self.surface_display, display);
+        if (previous == SurfaceDisplay::Wireframe) != (display == SurfaceDisplay::Wireframe) {
+            self.refresh_batches(graph, selection);
+        }
+    }
+
+    pub fn display_command(
+        &mut self,
+        graph: &Graph,
+        selection: &BTreeSet<NodeId>,
+        options: &[&str],
+    ) -> Result<String, String> {
+        let [mode] = options else {
+            return Err("Use SetDisplayMode Shaded, Wireframe, or Zebra.".into());
+        };
+        let display = match mode.to_ascii_lowercase().as_str() {
+            "shaded" => SurfaceDisplay::Shaded,
+            "wireframe" => SurfaceDisplay::Wireframe,
+            "zebra" => SurfaceDisplay::Zebra,
+            _ => return Err("Use SetDisplayMode Shaded, Wireframe, or Zebra.".into()),
+        };
+        self.set_surface_display(graph, selection, display);
+        Ok(format!("Display mode set to {}.", display.label()))
     }
 
     pub fn change_object_visibility(
@@ -1490,6 +1605,7 @@ impl ViewportPanel {
         let mut named_construction_plane = None;
         let mut named_selection = None;
         let mut layer_visibility = None;
+        let mut surface_display = self.surface_display;
         ui.horizontal_wrapped(|ui| {
             egui::ComboBox::from_id_salt("viewport_orientation")
                 .selected_text(self.camera.view.label())
@@ -1517,8 +1633,10 @@ impl ViewportPanel {
                     ));
             }
             ui.separator();
-            ui.selectable_value(&mut self.surface_display, SurfaceDisplay::Shaded, "Shaded");
-            ui.selectable_value(&mut self.surface_display, SurfaceDisplay::Zebra, "Zebra")
+            ui.selectable_value(&mut surface_display, SurfaceDisplay::Shaded, "Shaded");
+            ui.selectable_value(&mut surface_display, SurfaceDisplay::Wireframe, "Wireframe")
+                .on_hover_text("Show model wires and select meshes by their visible edges");
+            ui.selectable_value(&mut surface_display, SurfaceDisplay::Zebra, "Zebra")
                 .on_hover_text(ZEBRA_HELP);
             if !self.named_construction_planes.is_empty() {
                 let current = self.construction_plane();
@@ -1537,7 +1655,7 @@ impl ViewportPanel {
                 ui.weak("Custom CPlane")
                     .on_hover_text("CPlane reset restores the default grid for this view.");
             }
-            if self.surface_display == SurfaceDisplay::Zebra {
+            if surface_display == SurfaceDisplay::Zebra {
                 ui.add(egui::Slider::new(&mut self.stripe_density, 4.0..=40.0).text("Density"));
                 ui.weak("Mesh preview").on_hover_text(ZEBRA_HELP);
             }
@@ -1588,6 +1706,9 @@ impl ViewportPanel {
                 .on_hover_text("Drag an inner handle to move, the ring to rotate, or an outer square to scale along its axis.");
             }
         });
+        if surface_display != self.surface_display {
+            self.set_surface_display(graph, selection, surface_display);
+        }
         if let Some(name) = named_view {
             let _ = self.named_view_command(&["restore", &name]);
         } else if previous_view != self.camera.view {
@@ -1669,7 +1790,13 @@ impl ViewportPanel {
                     };
                 } else if !response.double_clicked() {
                     event = Some(ViewportEvent::Select {
-                        node: pick_scene(&self.scene, &self.camera, rect, pointer),
+                        node: pick_scene(
+                            &self.scene,
+                            &self.camera,
+                            rect,
+                            pointer,
+                            self.surface_display,
+                        ),
                         additive: shift,
                     });
                 }
@@ -2147,9 +2274,15 @@ mod tests {
             geom: SceneGeom::Point(point),
         };
         let mut points = [background, foreground];
-        assert_eq!(pick_scene(&points, &camera, rect, pointer), Some(nid(2)));
+        assert_eq!(
+            pick_scene(&points, &camera, rect, pointer, SurfaceDisplay::Shaded),
+            Some(nid(2))
+        );
         points[1].locked = true;
-        assert_eq!(pick_scene(&points, &camera, rect, pointer), Some(nid(1)));
+        assert_eq!(
+            pick_scene(&points, &camera, rect, pointer, SurfaceDisplay::Shaded),
+            Some(nid(1))
+        );
         let plane = SceneItem {
             locked: false,
             node: nid(3),
@@ -2163,7 +2296,10 @@ mod tests {
                 normals: Vec::new(),
             })),
         };
-        assert_eq!(pick_scene(&[plane], &camera, rect, pointer), Some(nid(3)));
+        assert_eq!(
+            pick_scene(&[plane], &camera, rect, pointer, SurfaceDisplay::Shaded),
+            Some(nid(3))
+        );
     }
 
     #[test]
@@ -2198,17 +2334,35 @@ mod tests {
             },
         ];
         assert_eq!(
-            pick_scene(&items, &camera, rect, rect.center()),
+            pick_scene(&items, &camera, rect, rect.center(), SurfaceDisplay::Shaded),
             Some(nid(2))
         );
-        assert_eq!(pick_scene(&items, &camera, rect, rect.left_top()), None);
+        assert_eq!(
+            pick_scene(
+                &items,
+                &camera,
+                rect,
+                rect.left_top(),
+                SurfaceDisplay::Shaded
+            ),
+            None
+        );
         // A surface behind the eye must never be selected.
         let behind = [SceneItem {
             locked: false,
             node: nid(4),
             geom: SceneGeom::Mesh(mesh(11.0)),
         }];
-        assert_eq!(pick_scene(&behind, &camera, rect, rect.center()), None);
+        assert_eq!(
+            pick_scene(
+                &behind,
+                &camera,
+                rect,
+                rect.center(),
+                SurfaceDisplay::Shaded
+            ),
+            None
+        );
     }
 
     #[test]
@@ -2225,11 +2379,23 @@ mod tests {
         for distance in [5.0, 100.0] {
             camera.distance = distance;
             assert_eq!(
-                pick_scene(&items, &camera, rect, rect.center() + egui::vec2(0.0, 5.0)),
+                pick_scene(
+                    &items,
+                    &camera,
+                    rect,
+                    rect.center() + egui::vec2(0.0, 5.0),
+                    SurfaceDisplay::Shaded
+                ),
                 Some(nid(1))
             );
             assert_eq!(
-                pick_scene(&items, &camera, rect, rect.center() + egui::vec2(0.0, 12.0)),
+                pick_scene(
+                    &items,
+                    &camera,
+                    rect,
+                    rect.center() + egui::vec2(0.0, 12.0),
+                    SurfaceDisplay::Shaded
+                ),
                 None
             );
             let points = [SceneItem {
@@ -2238,11 +2404,23 @@ mod tests {
                 geom: SceneGeom::Point(Vec3::ZERO),
             }];
             assert_eq!(
-                pick_scene(&points, &camera, rect, rect.center() + egui::vec2(6.0, 0.0)),
+                pick_scene(
+                    &points,
+                    &camera,
+                    rect,
+                    rect.center() + egui::vec2(6.0, 0.0),
+                    SurfaceDisplay::Shaded
+                ),
                 Some(nid(2))
             );
             assert_eq!(
-                pick_scene(&points, &camera, rect, rect.center() + egui::vec2(8.0, 0.0)),
+                pick_scene(
+                    &points,
+                    &camera,
+                    rect,
+                    rect.center() + egui::vec2(8.0, 0.0),
+                    SurfaceDisplay::Shaded
+                ),
                 None
             );
         }
@@ -2261,7 +2439,7 @@ mod tests {
                 geom: SceneGeom::Curve(Arc::new(Curve::Line { a, b })),
             }];
             assert_eq!(
-                pick_scene(&items, &camera, rect, rect.center()),
+                pick_scene(&items, &camera, rect, rect.center(), SurfaceDisplay::Shaded),
                 Some(nid(1))
             );
         }
@@ -2385,7 +2563,7 @@ mod tests {
             },
         ];
         let sel: BTreeSet<NodeId> = [nid(2)].into_iter().collect();
-        let (batches, stats) = build_batches(&items, &sel, |_| None);
+        let (batches, stats) = build_batches(&items, &sel, SurfaceDisplay::Shaded, |_| None);
         assert_eq!(stats.triangles, 24);
         // one normal mesh batch, one selected mesh batch, one selected point batch
         assert_eq!(batches.len(), 3);
@@ -2402,6 +2580,67 @@ mod tests {
                 assert!((i as usize) < b.vertex_count());
             }
         }
+    }
+
+    #[test]
+    fn wireframe_draws_unique_mesh_edges_and_keeps_curve_picking() {
+        let mesh = Mesh {
+            positions: vec![
+                Vec3::new(-4.0, -4.0, 0.0),
+                Vec3::new(4.0, -4.0, 0.0),
+                Vec3::new(4.0, 4.0, 0.0),
+                Vec3::new(-4.0, 4.0, 0.0),
+            ],
+            indices: vec![[0, 1, 2], [0, 2, 3]],
+            normals: Vec::new(),
+        };
+        let items = [
+            SceneItem {
+                locked: false,
+                node: nid(1),
+                geom: SceneGeom::Mesh(Arc::new(mesh)),
+            },
+            SceneItem {
+                locked: false,
+                node: nid(2),
+                geom: SceneGeom::Curve(Arc::new(Curve::Line {
+                    a: Vec3::new(-3.0, 2.0, -1.0),
+                    b: Vec3::new(-1.0, 2.0, -1.0),
+                })),
+            },
+        ];
+        let mode = SurfaceDisplay::Wireframe;
+        let (batches, stats) =
+            build_batches(&items, &BTreeSet::new(), mode, |_| Some([0, 180, 120]));
+        assert_eq!(stats.triangles, 2);
+        assert_eq!(batches.len(), 2);
+        assert!(batches
+            .iter()
+            .all(|batch| batch.mode == BatchMode::Lines && !batch.shaded));
+        let wires = batches
+            .iter()
+            .find(|batch| !batch.indices.is_empty())
+            .unwrap();
+        assert_eq!(wires.indices, [0, 1, 0, 2, 0, 3, 1, 2, 2, 3]);
+        assert_eq!(wires.vertex_count(), 4);
+
+        let (mut camera, rect) = picking_camera();
+        camera.view = CameraView::Top;
+        let project = ViewportProjection::new(&camera, rect);
+        let pointer = project.point(Vec3::new(-2.0, 2.0, -1.0)).unwrap();
+        assert_eq!(
+            pick_scene(&items, &camera, rect, pointer, mode),
+            Some(nid(2))
+        );
+        assert_eq!(
+            pick_scene(&items, &camera, rect, pointer, SurfaceDisplay::Shaded),
+            Some(nid(1))
+        );
+        let pointer = project.point(Vec3::new(-4.0, 0.0, 0.0)).unwrap();
+        assert_eq!(
+            pick_scene(&items, &camera, rect, pointer, mode),
+            Some(nid(1))
+        );
     }
 
     #[test]
@@ -2442,9 +2681,12 @@ mod tests {
             .layer_command(&mut doc, &empty, &["color", "Fixtures", "#8040FF"])
             .unwrap();
         let color = [128.0 / 255.0, 64.0 / 255.0, 1.0, 1.0];
-        let (batches, _) = build_batches(&items, &BTreeSet::from([nid(2)]), |_| {
-            layers::color(&doc.graph, layer)
-        });
+        let (batches, _) = build_batches(
+            &items,
+            &BTreeSet::from([nid(2)]),
+            SurfaceDisplay::Shaded,
+            |_| layers::color(&doc.graph, layer),
+        );
         assert_eq!(batches.len(), 2);
         assert!(batches
             .iter()
@@ -2515,7 +2757,8 @@ mod tests {
                 })),
             })
             .collect();
-        let (batches, stats) = build_batches(&items, &BTreeSet::new(), |_| None);
+        let (batches, stats) =
+            build_batches(&items, &BTreeSet::new(), SurfaceDisplay::Shaded, |_| None);
         assert_eq!(batches.len(), 1);
         let batch = &batches[0];
         assert_eq!(batch.mode, BatchMode::Lines);
@@ -2540,7 +2783,8 @@ mod tests {
             node: nid(1),
             geom: SceneGeom::Curve(circle),
         }];
-        let (batches, _) = build_batches(&items, &BTreeSet::new(), |_| None);
+        let (batches, _) =
+            build_batches(&items, &BTreeSet::new(), SurfaceDisplay::Shaded, |_| None);
         assert_eq!(batches.len(), 1);
         let b = &batches[0];
         assert_eq!(b.mode, BatchMode::Lines);
