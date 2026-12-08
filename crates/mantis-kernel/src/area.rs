@@ -156,7 +156,7 @@ fn polygon_properties(points: &[Vec3]) -> Result<(f64, Vec3), String> {
     check_properties(twice_area.abs() * 0.5 * scale * scale, centroid)
 }
 
-fn boundary_crosses(points: &[[f64; 2]]) -> bool {
+pub(crate) fn boundary_crosses(points: &[[f64; 2]]) -> bool {
     let count = points.len();
     let mut edges: Vec<_> = (0..count)
         .map(|i| {

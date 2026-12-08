@@ -296,7 +296,7 @@ const COMMANDS: &[CommandSpec] = &[
         name: "PlanarSrf",
         component: "planar_srf",
         example: "PlanarSrf",
-        help: "selected closed planar curve(s) to mesh",
+        help: "Fill selected closed planar boundaries. Inner loops become holes. Optional curve segments, 3 to 2048.",
     },
     CommandSpec {
         name: "Move",
@@ -1180,6 +1180,7 @@ fn execute_with_target(
         "Project" => arity(&[0, 3, 4])?,
         "Pull" => arity(&[0, 1])?,
         "OffsetMesh" => arity(&[1, 2, 3])?,
+        "PlanarSrf" => arity(&[0, 1])?,
         "Cap" => arity(&[0, 1])?,
         "Fillet" => arity(&[1, 2])?,
         "FilletCorners" => arity(&[1])?,
@@ -1425,20 +1426,37 @@ fn execute_with_target(
     };
     let curve_edit =
         matches!(spec.name, "Join" | "Explode" | "SplitCurve" | "Offset") || by_cutter || intersect;
+    let planar_regions = spec.name == "PlanarSrf" && selected.len() > 1;
+    if spec.name == "PlanarSrf" {
+        if selected.len() > 32 {
+            return Err("Select up to 32 closed planar boundaries.".into());
+        }
+        if nums
+            .first()
+            .is_some_and(|n| n.fract() != 0.0 || !(3.0..=2048.0).contains(n))
+        {
+            return Err("PlanarSrf segments must be a whole number from 3 to 2048.".into());
+        }
+    }
     let sources: Vec<Option<NodeId>> = if creation {
         vec![None]
     } else if let Some(target) = target {
         vec![Some(target)]
     } else if binary {
         vec![Some(selected[0])]
-    } else if matches!(spec.name, "Loft" | "EdgeSrf") || curve_edit {
+    } else if matches!(spec.name, "Loft" | "EdgeSrf") || curve_edit || planar_regions {
         vec![Some(recipe.merge(&selected))]
     } else {
         selected.iter().copied().map(Some).collect()
     };
     let mut results = BTreeSet::new();
     for source in sources {
-        let id = recipe.add(spec.component);
+        let component = if planar_regions {
+            "planar_srf_regions"
+        } else {
+            spec.component
+        };
+        let id = recipe.add(component);
         results.insert(id);
         if let Some(source) = source {
             recipe.wire(source, id, 0);
@@ -1465,6 +1483,11 @@ fn execute_with_target(
                 };
                 if let Some(&samples) = input {
                     recipe.number(id, port, samples, "projection samples");
+                }
+            }
+            "PlanarSrf" => {
+                if let Some(&segments) = nums.first() {
+                    recipe.number(id, 1, segments, "segments");
                 }
             }
             "EdgeSrf" => {
@@ -1937,7 +1960,7 @@ fn execute_with_target(
             return Err(format!("{}: {error}", spec.name));
         }
     }
-    let curve_edit_count = if curve_edit {
+    let listed_result_count = if curve_edit || planar_regions {
         let result = *results.first().unwrap();
         let input_count = trial
             .edges
@@ -1958,7 +1981,7 @@ fn execute_with_target(
             .get(&result)
             .and_then(|ports| ports.first())
         else {
-            return Err("The curve operation did not return a list.".into());
+            return Err("The operation did not return a list.".into());
         };
         let count = output.len();
         if count == 0 && intersect {
@@ -1976,14 +1999,23 @@ fn execute_with_target(
         if count > 256 {
             return Err("The command can select at most 256 result curves. Use the graph component for larger lists.".into());
         }
-        if count > 1 {
+        if count > 1 || planar_regions {
             recipe.param(result, "__preview", ParamValue::Bool(false));
             results.clear();
             for index in 0..count {
                 let item = recipe.add("list_item");
                 recipe.wire(result, item, 0);
                 if index > 0 {
-                    recipe.number(item, 1, index as f64, "segment index");
+                    recipe.number(
+                        item,
+                        1,
+                        index as f64,
+                        if planar_regions {
+                            "region index"
+                        } else {
+                            "segment index"
+                        },
+                    );
                 }
                 results.insert(item);
             }
@@ -1998,8 +2030,10 @@ fn execute_with_target(
         .filter_map(|id| evaluated.outputs.get(id))
         .flat_map(|values| values.iter().map(Value::describe))
         .collect();
-    let message = if let Some(count) = curve_edit_count {
-        let label = if intersect {
+    let message = if let Some(count) = listed_result_count {
+        let label = if planar_regions {
+            "planar surface(s)"
+        } else if intersect {
             "intersection object(s)"
         } else {
             "result curve(s)"
@@ -2116,6 +2150,30 @@ mod tests {
         let original = d.graph.clone();
         assert!(execute(&mut d, &BTreeSet::new(), "InterpCrv 1 1 1 1 1 1").is_err());
         assert_eq!(d.graph, original);
+    }
+
+    #[test]
+    fn planar_surface_uses_nested_selected_boundaries_as_holes() {
+        let mut d = doc();
+        let outer = run(&mut d, &BTreeSet::new(), "Rectangle 10 8");
+        let inner = run(
+            &mut d,
+            &BTreeSet::new(),
+            "Polyline closed 2 2 0 5 2 0 5 6 0 2 6 0",
+        );
+        let selected = outer.union(&inner).copied().collect();
+        let result = run(&mut d, &selected, "PlanarSrf 64");
+        assert_eq!(result.len(), 1);
+        let mesh = first(&mut d, &result).as_mesh().unwrap();
+        assert!((mesh.area() - 68.0).abs() < 1e-9);
+        assert!(d
+            .graph
+            .nodes
+            .values()
+            .any(|node| node.type_name == "planar_srf_regions"));
+        assert!(!d.graph.nodes[outer.first().unwrap()]
+            .params
+            .contains_key("__preview"));
     }
 
     #[test]

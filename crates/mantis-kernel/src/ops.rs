@@ -8,6 +8,10 @@ use crate::curve::Curve;
 use crate::math::{BBox, Mat4, Plane, Vec3, EPS};
 use crate::mesh::Mesh;
 
+#[path = "planar_regions.rs"]
+mod regions;
+pub use regions::planar_regions;
+
 /// Profile points for sweep-style ops. Polylines contribute their exact
 /// vertices (so rectangles extrude with sharp corners instead of being
 /// resampled); every other curve is tessellated to `segments`.

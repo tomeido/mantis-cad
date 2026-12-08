@@ -254,11 +254,7 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
                     PortSpec::list("points", ValueKind::Vector),
                     PortSpec::item_default("degree", ValueKind::Number, Value::Number(3.0)),
                     PortSpec::item_default("closed", ValueKind::Bool, Value::Bool(false)),
-                    PortSpec::item_default(
-                        "knots (0 uniform, 1 chord, 2 sqrt chord)",
-                        ValueKind::Number,
-                        Value::Number(1.0),
-                    ),
+                    PortSpec::item_default("knot spacing", ValueKind::Number, Value::Number(1.0)),
                 ]
             },
             outputs: || vec![PortSpec::item("curve", ValueKind::Curve)],
