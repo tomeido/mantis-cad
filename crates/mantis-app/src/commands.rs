@@ -269,6 +269,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Slice selected meshes at regular intervals along x, y, or z. Default axis is z.",
     },
     CommandSpec {
+        name: "OffsetMesh",
+        component: "offset_mesh",
+        example: "OffsetMesh 1 1",
+        help: "Offset selected meshes along vertex normals. Enter signed distance, optional solid flag (0/1), and tolerance.",
+    },
+    CommandSpec {
         name: "Cap",
         component: "cap_planar_holes",
         example: "Cap",
@@ -1018,6 +1024,7 @@ fn execute_with_target(
         "Sweep1" | "Sweep2" | "EdgeSrf" => arity(&[0, 1, 2])?,
         "Project" => arity(&[0, 3, 4])?,
         "Pull" => arity(&[0, 1])?,
+        "OffsetMesh" => arity(&[1, 2, 3])?,
         "Cap" => arity(&[0, 1])?,
         "Fillet" => arity(&[1, 2])?,
         "FilletCorners" => arity(&[1])?,
@@ -1100,6 +1107,9 @@ fn execute_with_target(
     }
     if spec.name == "Scale" && nums[0] == 0.0 {
         return Err("Scale factor must be nonzero.".into());
+    }
+    if spec.name == "OffsetMesh" && nums.get(1).is_some_and(|flag| *flag != 0.0 && *flag != 1.0) {
+        return Err("OffsetMesh solid flag must be 0 or 1.".into());
     }
     if spec.name == "Revolve"
         && nums
@@ -1302,6 +1312,18 @@ fn execute_with_target(
                     recipe.number(id, 1, tolerance, "cap tolerance");
                 }
                 recipe.param(source.unwrap(), "__preview", ParamValue::Bool(false));
+            }
+            "OffsetMesh" => {
+                recipe.number(id, 1, nums[0], "offset distance");
+                if nums.get(1) == Some(&1.0) {
+                    let toggle = recipe.add("bool_toggle");
+                    recipe.param(toggle, "value", ParamValue::Bool(true));
+                    recipe.wire(toggle, id, 2);
+                    recipe.param(source.unwrap(), "__preview", ParamValue::Bool(false));
+                }
+                if let Some(&tolerance) = nums.get(2) {
+                    recipe.number(id, 3, tolerance, "offset tolerance");
+                }
             }
             "Extend" => {
                 recipe.number(id, 1, nums[0], "extension length");
@@ -2303,7 +2325,7 @@ mod tests {
                     run(&mut d, &BTreeSet::new(), "Box 1 2 3")
                 }
                 "Revolve" => run(&mut d, &BTreeSet::new(), "Line 5 0 0 5 0 10"),
-                "DupBorder" => {
+                "DupBorder" | "OffsetMesh" => {
                     let profile = run(&mut d, &BTreeSet::new(), "Rectangle 4 3");
                     run(&mut d, &profile, "PlanarSrf")
                 }

@@ -46,6 +46,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 단일 레일 스윕 | `Sweep1 32` | 레일을 따라 하나 이상의 단면을 이동하고 단면 사이를 연결 |
 | 이중 레일 스윕 | `Sweep2 32` | 두 레일을 경계로 삼아 하나 이상의 단면을 연결 |
 | 평면 개구부 막기 | `Cap` | 메시의 분리된 평면 경계에 삼각형 면을 추가해 닫힌 메시 생성 |
+| 메시 오프셋 | `OffsetMesh 0.5`, `OffsetMesh 0.5 1` | 꼭짓점 법선 방향으로 메시를 이동하거나 경계에 옆면을 붙여 솔리드 생성 |
 | 메시 경계 복제 | `DupBorder` | 열린 메시의 테두리를 편집 가능한 폴리라인으로 복제 |
 | 와이어프레임 추출 | `ExtractWireframe`, `ExtractWireframe all` | 메시 테두리와 꺾인 모서리, 또는 모든 삼각형 에지를 직선으로 복제 |
 | 메시 단면 | `Section 1 z` | Z 좌표 1에서 메시와 평면의 교차 폴리라인 생성 |
@@ -160,6 +161,12 @@ Loft의 단면 순서는 노드 위치의 위→아래, 같은 높이에서는 �
 겹치지 않는 평면 루프여야 합니다. `Cap 0.001`로 모델 단위 공차를 지정할 수 있으며,
 결과 메시에서 캡과 기존 면은 경계 정점을 공유합니다.
 
+`OffsetMesh 0.5`는 선택한 메시의 공유 꼭짓점을 정리하고 각 꼭짓점을 법선 방향으로
+0.5만큼 이동합니다. 음수를 입력하면 반대 방향으로 이동합니다. `OffsetMesh 0.5 1`은
+열린 경계에 옆면을 붙여 원본 면과 오프셋 면을 닫힌 메시로 연결합니다.
+세 번째 인수로 정점 용접 공차를 지정합니다. 솔리드 생성은 자체 교차와 뒤집힘이 없는
+결과만 허용하며, 입력 메시당 최대 4,096개 삼각형을 처리합니다.
+
 `ProjectToCPlane xy`는 형상을 세계 XY 평면에 내립니다. 예를 들어 `Point 2 3 4`의
 투영점은 `2 3 0`입니다. 명령에서 `xz`와 `yz`도 선택할 수 있고, 그래프의 평면
 입력에는 원점에서 떨어진 평면이나 기울어진 평면을 연결할 수 있습니다. 기울어진 원은
@@ -261,7 +268,7 @@ CATIA식 모델 탐색·주요 치수 편집과 Alias식 제브라·곡선 품�
 
 ## Grasshopper식 노드
 
-**78종의 명령과 118종의 컴포넌트**를 제공합니다.
+**79종의 명령과 119종의 컴포넌트**를 제공합니다.
 캔버스 추가 메뉴에서 이름 또는 카테고리로 검색하고 출력 포트를 입력 포트에 연결합니다.
 
 | 새 컴포넌트 ID | 기능 |
@@ -272,6 +279,7 @@ CATIA식 모델 탐색·주요 치수 편집과 Alias식 제브라·곡선 품�
 | `rectangle` | 평면·너비·높이로 닫힌 사각형 곡선 생성 |
 | `end_points` | 곡선의 시작점·끝점 출력 |
 | `offset_curve` | 평면에서 부호 있는 거리와 코너 방식으로 곡선 복제 |
+| `offset_mesh` | 부호 있는 거리만큼 메시 꼭짓점을 법선 방향으로 이동하고 선택적으로 옆면 생성 |
 | `intersect_curves` | 곡선 쌍의 교차점과 겹치는 구간 출력 |
 | `split_with_cutters` | 대상 곡선을 다른 곡선과의 교차점에서 분할 |
 | `trim_with_cutters` | 대상 곡선의 매개변수로 선택한 구간 제거 |
@@ -338,6 +346,7 @@ Sweep1은 단면의 방향을 레일을 따라 운반해 메시를 만듭니다.
 [Chamfer](https://docs.mcneel.com/rhino/8/help/en-us/commands/chamfer.htm),
 [Extend](https://docs.mcneel.com/rhino/8/help/en-us/commands/extend.htm),
 [Cap](https://docs.mcneel.com/rhino/8/help/en-us/commands/cap.htm),
+[OffsetMesh](https://docs.mcneel.com/rhino/8/help/en-us/commands/offsetmesh.htm),
 [Contour·Section](https://docs.mcneel.com/rhino/8/help/en-us/commands/contour.htm),
 [DupBorder](https://docs.mcneel.com/rhino/8/help/en-us/commands/dupborder.htm),
 [ExtractWireframe](https://docs.mcneel.com/rhino/8/help/en-us/commands/extractwireframe.htm),

@@ -126,6 +126,29 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         Arc::new(FnComponent {
+            type_name: "offset_mesh",
+            label: "Offset Mesh",
+            category: "Surface",
+            inputs: || {
+                vec![
+                    PortSpec::item("mesh", ValueKind::Mesh),
+                    PortSpec::item_default("distance", ValueKind::Number, Value::Number(1.0)),
+                    PortSpec::item_default("solid", ValueKind::Bool, Value::Bool(false)),
+                    tolerance(),
+                ]
+            },
+            outputs: mesh_output,
+            eval: |inputs, _| {
+                let mesh = util::mesh(inputs, 0, "mesh")?;
+                let distance = util::finite(inputs, 1, "distance")?;
+                let solid = util::boolean(inputs, 2, "solid")?;
+                let tolerance = util::finite(inputs, 3, "tolerance")?;
+                Ok(vec![Value::Mesh(Arc::new(solid::offset_mesh(
+                    &mesh, distance, solid, tolerance,
+                )?))])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "cap_planar_holes",
             label: "Cap Planar Holes",
             category: "Surface",

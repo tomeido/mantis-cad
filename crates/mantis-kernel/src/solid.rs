@@ -12,8 +12,10 @@ use crate::{Mesh, Plane, Vec3};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod edges;
+mod offset;
 mod sections;
 pub use edges::{mesh_border, mesh_wireframe};
+pub use offset::offset_mesh;
 pub use sections::MeshSections;
 
 pub const MAX_SOLID_TRIANGLES: usize = 4096;
@@ -176,7 +178,10 @@ fn checked_mesh(
     Ok(output)
 }
 
-fn cap_edges(triangles: &[[u32; 3]]) -> Result<BTreeMap<u32, u32>, String> {
+fn reverse_boundary_edges(
+    triangles: &[[u32; 3]],
+    operation: &str,
+) -> Result<BTreeMap<u32, u32>, String> {
     let mut uses: BTreeMap<(u32, u32), (usize, i32)> = BTreeMap::new();
     for &[a, b, c] in triangles {
         for (from, to) in [(a, b), (b, c), (c, a)] {
@@ -193,14 +198,17 @@ fn cap_edges(triangles: &[[u32; 3]]) -> Result<BTreeMap<u32, u32>, String> {
             (2, 0) => continue,
             (1, 1) => (b, a),
             (1, -1) => (a, b),
-            _ => return Err("Cap requires consistently oriented manifold mesh faces.".into()),
+            _ => {
+                return Err(format!(
+                    "{operation} requires consistently oriented manifold mesh faces."
+                ))
+            }
         };
         if next.insert(from, to).is_some() || !incoming.insert(to) {
-            return Err("Cap requires separate loops along the mesh boundary.".into());
+            return Err(format!(
+                "{operation} requires separate loops along the mesh boundary."
+            ));
         }
-    }
-    if next.is_empty() {
-        return Err("The mesh has no open boundary to cap.".into());
     }
     Ok(next)
 }
@@ -210,7 +218,10 @@ fn cap_edges(triangles: &[[u32; 3]]) -> Result<BTreeMap<u32, u32>, String> {
 pub fn cap_planar_holes(mesh: &Mesh, tolerance: f64) -> Result<Mesh, String> {
     tolerance_valid(tolerance)?;
     let mut output = welded_mesh(mesh, tolerance, false, MAX_SOLID_TRIANGLES)?;
-    let mut next = cap_edges(&output.indices)?;
+    let mut next = reverse_boundary_edges(&output.indices, "Cap")?;
+    if next.is_empty() {
+        return Err("The mesh has no open boundary to cap.".into());
+    }
     while let Some((&start, _)) = next.first_key_value() {
         let mut ring = Vec::new();
         let mut vertex = start;
