@@ -1,7 +1,7 @@
-use super::{SceneGeom, SceneItem, ViewportProjection};
+use super::snapping::{self, Snap, SnapTarget, SNAP_DISTANCE};
+use super::{SceneItem, ViewportProjection};
 use mantis_kernel::{Plane, Vec3};
 
-const SNAP_DISTANCE: f32 = 9.0;
 const MAX_PROFILE_POINTS: usize = 100;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -13,14 +13,6 @@ pub(super) enum Tool {
     Polyline,
     Rectangle,
     Circle,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum Snap {
-    #[default]
-    Off,
-    Grid,
-    Endpoints,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -68,12 +60,13 @@ impl Draw {
 pub(super) struct Drawing {
     pub tool: Tool,
     snap: Snap,
+    snap_targets: Vec<SnapTarget>,
     points: Vec<Vec3>,
 }
 
 impl Drawing {
-    pub fn toolbar(&mut self, ui: &mut egui::Ui) {
-        let previous = self.tool;
+    pub fn toolbar(&mut self, ui: &mut egui::Ui, items: &[SceneItem]) {
+        let previous_tool = self.tool;
         let selected = match self.tool {
             Tool::Select => "Select",
             Tool::Point => "Point",
@@ -94,14 +87,20 @@ impl Drawing {
             })
             .response
             .on_hover_text("Viewport tool");
-        if self.tool != previous {
+        if self.tool != previous_tool {
             self.points.clear();
+            if self.tool == Tool::Select {
+                self.snap_targets.clear();
+            }
         }
         if self.tool != Tool::Select {
+            let previous_snap = self.snap;
             let selected = match self.snap {
                 Snap::Off => "Snap off",
                 Snap::Grid => "Snap to grid",
                 Snap::Endpoints => "Snap to endpoints",
+                Snap::Midpoints => "Snap to midpoints",
+                Snap::Centers => "Snap to centers",
             };
             egui::ComboBox::from_id_salt("viewport_snap")
                 .selected_text(selected)
@@ -113,7 +112,18 @@ impl Drawing {
                         Snap::Endpoints,
                         "Points and curve endpoints",
                     );
+                    ui.selectable_value(&mut self.snap, Snap::Midpoints, "Curve midpoints");
+                    ui.selectable_value(&mut self.snap, Snap::Centers, "Curve centers");
                 });
+            if self.snap != previous_snap || previous_tool == Tool::Select {
+                self.refresh_snaps(items);
+            }
+        }
+    }
+
+    pub fn refresh_snaps(&mut self, items: &[SceneItem]) {
+        if self.tool != Tool::Select {
+            self.snap_targets = snapping::targets(self.snap, items);
         }
     }
 
@@ -137,6 +147,7 @@ impl Drawing {
     pub fn cancel(&mut self) {
         self.tool = Tool::Select;
         self.points.clear();
+        self.snap_targets.clear();
     }
 
     pub fn finish_polyline(&mut self) -> Option<Draw> {
@@ -210,7 +221,6 @@ impl Drawing {
         &self,
         plane: &Plane,
         project: &ViewportProjection,
-        items: &[SceneItem],
         pointer: egui::Pos2,
     ) -> Option<(Vec3, bool)> {
         if self.tool == Tool::Polyline && self.points.len() >= 3 {
@@ -222,12 +232,7 @@ impl Drawing {
                 return Some((first, true));
             }
         }
-        let endpoint = if self.snap == Snap::Endpoints {
-            nearest_endpoint(project, items, pointer)
-        } else {
-            None
-        };
-        if let Some(point) = endpoint {
+        if let Some(point) = snapping::nearest(project, &self.snap_targets, pointer) {
             return Some((point, true));
         }
         let point = point_on_grid(plane, project, pointer)?;
@@ -344,43 +349,10 @@ fn point_on_grid(plane: &Plane, project: &ViewportProjection, pointer: egui::Pos
     (distance > 0.0).then_some(point)
 }
 
-fn nearest_endpoint(
-    project: &ViewportProjection,
-    items: &[SceneItem],
-    pointer: egui::Pos2,
-) -> Option<Vec3> {
-    let mut best: Option<(f32, f64, Vec3)> = None;
-    let mut consider = |point: Vec3| {
-        if let Some(screen) = project.point(point) {
-            let distance = screen.distance(pointer);
-            let depth = project.depth(point);
-            if distance <= SNAP_DISTANCE
-                && best.is_none_or(|(previous, previous_depth, _)| {
-                    distance < previous - 0.1
-                        || ((distance - previous).abs() <= 0.1 && depth < previous_depth)
-                })
-            {
-                best = Some((distance, depth, point));
-            }
-        }
-    };
-    for item in items {
-        match &item.geom {
-            SceneGeom::Point(point) => consider(*point),
-            SceneGeom::Curve(curve) if !curve.is_closed() => {
-                consider(curve.point_at(0.0));
-                consider(curve.point_at(1.0));
-            }
-            _ => {}
-        }
-    }
-    best.map(|(_, _, point)| point)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::viewport::{construction_plane::default_plane, Camera, CameraView};
+    use crate::viewport::{construction_plane::default_plane, Camera, CameraView, SceneGeom};
     use mantis_graph::NodeId;
 
     #[test]
@@ -451,21 +423,21 @@ mod tests {
         let mut drawing = Drawing {
             tool: Tool::Point,
             snap: Snap::Endpoints,
-            points: Vec::new(),
+            ..Drawing::default()
         };
+        drawing.refresh_snaps(&items);
         assert_eq!(
-            drawing.candidate(&plane, &project, &items, pointer),
+            drawing.candidate(&plane, &project, pointer),
             Some((point, true))
         );
         drawing.snap = Snap::Grid;
+        drawing.refresh_snaps(&items);
         assert_eq!(
-            drawing.candidate(&plane, &project, &items, pointer),
+            drawing.candidate(&plane, &project, pointer),
             Some((Vec3::new(1.0, 0.0, 3.0), true))
         );
         drawing.snap = Snap::Off;
-        let (free, snapped) = drawing
-            .candidate(&plane, &project, &items, pointer)
-            .unwrap();
+        let (free, snapped) = drawing.candidate(&plane, &project, pointer).unwrap();
         assert!(!snapped);
         assert!(free.distance(Vec3::new(point.x, 0.0, point.z)) < 1e-6);
     }
@@ -491,7 +463,7 @@ mod tests {
             ..Drawing::default()
         };
         assert_eq!(
-            drawing.candidate(&plane, &project, &[], pointer),
+            drawing.candidate(&plane, &project, pointer),
             Some((plane.point_at(1.0, 3.0), true))
         );
     }

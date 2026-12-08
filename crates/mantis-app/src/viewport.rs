@@ -6,6 +6,7 @@
 
 mod construction_plane;
 mod drawing;
+mod snapping;
 
 use crate::state::Document;
 pub use construction_plane::ConstructionPlanes;
@@ -418,11 +419,7 @@ pub fn pick_scene(
                         continue;
                     };
                     let edge = b - a;
-                    let t = if edge.length_sq() > 1e-12 {
-                        ((pointer - a).dot(edge) / edge.length_sq()).clamp(0.0, 1.0)
-                    } else {
-                        0.0
-                    };
+                    let t = screen_segment_fraction(pointer, a, edge);
                     if (a + edge * t).distance(pointer) <= 6.0 {
                         // Perspective-correct interpolation keeps a steep curve
                         // behind a surface from winning the depth comparison.
@@ -440,6 +437,15 @@ pub fn pick_scene(
         }
     }
     nearest.map(|(_, node)| node)
+}
+
+fn screen_segment_fraction(pointer: egui::Pos2, start: egui::Pos2, edge: egui::Vec2) -> f32 {
+    let length = edge.length_sq();
+    if length > 1e-12 {
+        ((pointer - start).dot(edge) / length).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
 }
 
 fn clip_segment_depth(a: Vec3, b: Vec3, eye: Vec3, forward: Vec3) -> Option<[Vec3; 2]> {
@@ -1113,6 +1119,7 @@ impl ViewportPanel {
         let items = collect_scene(doc.display_graph(), &doc.last_eval);
         let (batches, stats) = build_batches(&items, selection);
         self.stats = stats;
+        self.drawing.refresh_snaps(&items);
         self.scene = items;
         if let Ok(mut s) = self.shared.lock() {
             s.pending = Some(batches);
@@ -1132,7 +1139,7 @@ impl ViewportPanel {
                 })
                 .response
                 .on_hover_text("Viewport direction");
-            self.drawing.toolbar(ui);
+            self.drawing.toolbar(ui, &self.scene);
             ui.separator();
             ui.selectable_value(&mut self.surface_display, SurfaceDisplay::Shaded, "Shaded");
             ui.selectable_value(&mut self.surface_display, SurfaceDisplay::Zebra, "Zebra")
@@ -1174,10 +1181,7 @@ impl ViewportPanel {
         if event.is_none() && response.clicked_by(egui::PointerButton::Primary) {
             if let Some(pointer) = response.interact_pointer_pos() {
                 if drawing {
-                    event = match self
-                        .drawing
-                        .candidate(&plane, &project, &self.scene, pointer)
-                    {
+                    event = match self.drawing.candidate(&plane, &project, pointer) {
                         Some((point, _)) => match self.drawing.place(point, &plane) {
                             Ok(action) => action.map(ViewportEvent::Draw),
                             Err(error) => Some(ViewportEvent::InvalidDraw(error)),
@@ -1292,10 +1296,10 @@ impl ViewportPanel {
         );
         if self.drawing.tool != Tool::Select {
             let project = ViewportProjection::new(&self.camera, rect);
-            if let Some(candidate) = response.hover_pos().and_then(|pointer| {
-                self.drawing
-                    .candidate(&plane, &project, &self.scene, pointer)
-            }) {
+            if let Some(candidate) = response
+                .hover_pos()
+                .and_then(|pointer| self.drawing.candidate(&plane, &project, pointer))
+            {
                 self.drawing.preview(&painter, &project, candidate, &plane);
             }
         }

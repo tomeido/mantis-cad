@@ -273,8 +273,12 @@ Y축 쪽의 점으로 사용해 현재 뷰의 작업 평면을 설정합니다. 
 `Snap to endpoints`는 보이는 점이나 열린 곡선의 끝점에 맞춥니다. `Esc`로 취소할 수
 있고 결과는 일반 명령과 같은 편집 및 실행 취소를 지원합니다.
 
+`Curve midpoints`는 곡선 또는 폴리라인·복합 곡선의 각 구간에 커서를 가까이 두면
+길이의 중간점에 맞춥니다. `Curve centers`는 원·호·타원이나 닫힌 평면 폴리라인의
+중심 또는 윤곽 가까이에서 중심을 잡습니다. 폴리라인의 중심은 꼭짓점 좌표를 평균합니다.
+
 [Rhino Line](https://docs.mcneel.com/rhino/8/help/en-us/commands/line.htm) ·
-[Rhino Object snaps](https://docs.mcneel.com/rhino/mac/help/en-us/commands/osnap.htm)
+[Rhino Object snaps](https://docs.mcneel.com/rhino/8/help/en-us/user_interface/object_snaps.htm)
 
 명령창에서도 `Polyline closed` 다음에 꼭짓점 좌표를 입력해 닫힌 폴리라인을
 만들 수 있습니다. `Circle 2 -2 5 1 0 1 0`은 중심 `(-2, 5, 1)`, 법선 `(0, 1, 0)`,
