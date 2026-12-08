@@ -111,6 +111,30 @@ class CompatibilityTests(unittest.TestCase):
         self.assertTrue(destination.Visible)
         self.assertEqual(target.Attributes.GetUserString("fixture"), "한글 metadata")
 
+    def test_import_reports_layer_colors_and_ancestor_visibility(self):
+        document = rhino.File3dm()
+        parent = rhino.Layer()
+        parent.Name, parent.Visible = "Assembly", False
+        parent_index = document.Layers.Add(parent)
+        child = rhino.Layer()
+        child.Name, child.Color = "Fasteners", (87, 112, 160, 255)
+        child.ParentLayerId = document.Layers.FindIndex(parent_index).Id
+        attributes = rhino.ObjectAttributes()
+        attributes.LayerIndex = document.Layers.Add(child)
+        document.Objects.AddPoint(rhino.Point3d(1, 2, 3), attributes)
+        source = self.root / "layered.3dm"
+        self.assertTrue(document.Write(str(source), 8))
+
+        imported = bridge.import_3dm({"path": str(source)})
+        self.assertEqual(imported["objects"][0]["layer"], "Assembly::Fasteners")
+        self.assertEqual(
+            imported["document"]["model_layer_styles"]["Assembly::Fasteners"],
+            {"color": [87, 112, 160], "visible": False},
+        )
+        output = self.root / "unchanged.3dm"
+        self.assertTrue(bridge.export_3dm(dict(imported, path=str(output)))["preserved_document"])
+        self.assertEqual(source.read_bytes(), output.read_bytes())
+
     def test_individual_source_retains_attributes_and_regenerates_edits(self):
         imported = bridge.import_3dm({"path": str(self.fixture())})
         imported["document"].pop("source_3dm_base64")

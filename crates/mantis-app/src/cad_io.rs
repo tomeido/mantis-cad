@@ -1,6 +1,8 @@
 //! Native CAD exchange and optional exact B-rep engine. Workers never mutate
 //! the document: a successful response is validated and inserted as one edit.
 
+mod model_layers;
+
 use crate::viewport::layers;
 use crate::{grasshopper, state::Document, util::new_node_id};
 use mantis_graph::{geometry::GeometryRecord, Graph, GraphOp, NodeId, ParamValue, Value};
@@ -466,7 +468,7 @@ enum ExportPayload {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct ExportLayer {
     color: Option<[u8; 3]>,
     visible: bool,
@@ -733,6 +735,11 @@ fn collect_geometry_records(
             serde_json::from_str(text).map_err(|e| format!("Invalid CAD document metadata: {e}"))
         })
         .transpose()?;
+    let imported_styles = if layer_styles.is_some() {
+        model_layers::styles(document.as_ref())?
+    } else {
+        BTreeMap::new()
+    };
     for node in nodes {
         if let Some(error) = doc.last_eval.errors.get(&node.id) {
             if selected.is_some() {
@@ -761,11 +768,18 @@ fn collect_geometry_records(
         {
             if node.params.contains_key(layers::LAYER_MEMBERSHIP) {
                 let label = if let Some(layer) = layers::membership(graph, node) {
-                    let label = layers::name(&graph.nodes[&layer]);
-                    let style = ExportLayer {
-                        color: layers::color(graph, layer),
-                        visible: layers::visible(graph, layer),
-                    };
+                    let mut label = layers::name(&graph.nodes[&layer]);
+                    let style = model_layers::layer_style(graph, layer);
+                    if imported.is_some() && model_layers::original_assignment(node, layer, &label)
+                    {
+                        let source_name = &objects[start].layer;
+                        if let Some(original) = imported_styles.get(source_name) {
+                            if original == &style {
+                                continue;
+                            }
+                            label.clone_from(source_name);
+                        }
+                    }
                     if styles
                         .get(&label)
                         .is_some_and(|existing| existing != &style)
@@ -915,6 +929,7 @@ fn insert_records(
     if records.len() > 10_000 {
         return Err("Import exceeds 10,000 objects.".into());
     }
+    let layer_styles = model_layers::styles(document.as_ref())?;
     let metadata = document
         .map(|d| serde_json::to_string(&d))
         .transpose()
@@ -931,6 +946,7 @@ fn insert_records(
     let mut ops = Vec::new();
     let mut selection = BTreeSet::new();
     let mut total = metadata.as_ref().map_or(0, String::len);
+    let layer_bindings = model_layers::import(&doc.graph, &layer_styles, &mut ops, left);
     // One ordinary metadata panel retains original document tables and bytes.
     // Geometry nodes refer to it, so thousands of objects share one source.
     let metadata_id = metadata.map(|metadata| {
@@ -988,6 +1004,9 @@ fn insert_records(
                 key: "__cad_document_node".into(),
                 value: ParamValue::Text(metadata_id.to_hex()),
             });
+        }
+        if let Some(layer) = layer_bindings.get(&record.layer) {
+            layer.attach(id, &mut ops);
         }
     }
     for id in hide {
@@ -1186,6 +1205,64 @@ mod tests {
         };
         assert_eq!(objects, [source]);
         assert!(layers.is_empty());
+    }
+
+    #[test]
+    fn rhino_import_creates_model_layers_and_keeps_the_unchanged_archive_path() {
+        use crate::viewport::ViewportPanel;
+        let mut d = doc();
+        let mut viewport = ViewportPanel::new();
+        let empty = BTreeSet::new();
+        viewport
+            .layer_command(&mut d, &empty, &["add", "Assembly::Fasteners"])
+            .unwrap();
+        let old_layer_graph = d.graph.clone();
+        let mut source = record();
+        source.layer = "Assembly::Fasteners".into();
+        let metadata = json!({
+            "units": 2,
+            "model_layer_styles": {
+                "Assembly::Fasteners": { "color": [87, 112, 160], "visible": false }
+            }
+        });
+        let imported =
+            insert_records(&mut d, vec![source.clone()], Some(metadata.clone()), &[]).unwrap();
+        let object = &d.graph.nodes[imported.first().unwrap()];
+        let layer = layers::membership(&d.graph, object).unwrap();
+        assert_eq!(
+            layers::name(&d.graph.nodes[&layer]),
+            "Assembly::Fasteners (2)"
+        );
+        assert_eq!(layers::color(&d.graph, layer), Some([87, 112, 160]));
+        assert!(!layers::visible(&d.graph, layer));
+        let ExportPayload::Geometry {
+            objects,
+            document,
+            layers: styles,
+        } = prepare_geometry_export(&mut d, None, true).unwrap()
+        else {
+            panic!("expected a geometry export");
+        };
+        assert_eq!(objects, vec![source.clone()]);
+        assert_eq!(document, Some(metadata));
+        assert!(styles.is_empty());
+
+        viewport
+            .set_layer_visibility(&mut d, &empty, layer, true)
+            .unwrap();
+        let ExportPayload::Geometry {
+            objects,
+            layers: styles,
+            ..
+        } = prepare_geometry_export(&mut d, None, true).unwrap()
+        else {
+            panic!("expected a geometry export");
+        };
+        assert_eq!(objects, vec![source]);
+        assert!(styles["Assembly::Fasteners"].visible);
+        d.undo_pending().unwrap();
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, old_layer_graph);
     }
 
     #[test]
