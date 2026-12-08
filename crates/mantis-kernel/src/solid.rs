@@ -11,7 +11,9 @@
 use crate::{Mesh, Plane, Vec3};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod edges;
 mod sections;
+pub use edges::{mesh_border, mesh_wireframe};
 pub use sections::MeshSections;
 
 pub const MAX_SOLID_TRIANGLES: usize = 4096;

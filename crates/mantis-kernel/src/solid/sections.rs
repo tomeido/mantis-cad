@@ -4,7 +4,7 @@ use super::{tolerance_valid, welded_mesh};
 use crate::{Curve, Mesh, Plane, Vec3};
 use std::collections::{BTreeMap, BTreeSet};
 
-const MAX_TRIANGLES: usize = 8192;
+pub(super) const MAX_TRIANGLES: usize = 8192;
 const MAX_CONTOURS: usize = 64;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -106,32 +106,7 @@ impl MeshSections {
             point - normal * (point - plane.origin).dot(normal)
         };
         segments.retain(|&(a, b)| position(a).distance(position(b)) > self.tolerance);
-        let mut adjacency = BTreeMap::<Cut, Vec<Cut>>::new();
-        for &(a, b) in &segments {
-            adjacency.entry(a).or_default().push(b);
-            adjacency.entry(b).or_default().push(a);
-        }
-        let mut paths = Vec::new();
-        for (&start, neighbors) in &adjacency {
-            if neighbors.len() == 2 {
-                continue;
-            }
-            for &next in neighbors {
-                if segments.contains(&ordered(start, next)) {
-                    paths.push(walk(start, next, &adjacency, &mut segments));
-                }
-            }
-        }
-        while let Some(&(start, next)) = segments.first() {
-            paths.push(walk(start, next, &adjacency, &mut segments));
-        }
-        Ok(paths
-            .into_iter()
-            .map(|(path, closed)| Curve::Polyline {
-                points: path.into_iter().map(position).collect(),
-                closed,
-            })
-            .collect())
+        Ok(trace_curves(segments, position))
     }
 
     /// Intersect parallel planes separated by spacing, anchored at the
@@ -172,12 +147,44 @@ impl MeshSections {
     }
 }
 
-fn walk(
-    start: Cut,
-    next: Cut,
-    adjacency: &BTreeMap<Cut, Vec<Cut>>,
-    segments: &mut BTreeSet<Segment>,
-) -> (Vec<Cut>, bool) {
+pub(super) fn trace_curves<K: Copy + Ord>(
+    mut segments: BTreeSet<(K, K)>,
+    position: impl Fn(K) -> Vec3,
+) -> Vec<Curve> {
+    let mut adjacency = BTreeMap::<K, Vec<K>>::new();
+    for &(a, b) in &segments {
+        adjacency.entry(a).or_default().push(b);
+        adjacency.entry(b).or_default().push(a);
+    }
+    let mut paths = Vec::new();
+    for (&start, neighbors) in &adjacency {
+        if neighbors.len() == 2 {
+            continue;
+        }
+        for &next in neighbors {
+            if segments.contains(&ordered(start, next)) {
+                paths.push(walk(start, next, &adjacency, &mut segments));
+            }
+        }
+    }
+    while let Some(&(start, next)) = segments.first() {
+        paths.push(walk(start, next, &adjacency, &mut segments));
+    }
+    paths
+        .into_iter()
+        .map(|(path, closed)| Curve::Polyline {
+            points: path.into_iter().map(&position).collect(),
+            closed,
+        })
+        .collect()
+}
+
+fn walk<K: Copy + Ord>(
+    start: K,
+    next: K,
+    adjacency: &BTreeMap<K, Vec<K>>,
+    segments: &mut BTreeSet<(K, K)>,
+) -> (Vec<K>, bool) {
     let mut path = vec![start];
     let (mut previous, mut current) = (start, next);
     loop {

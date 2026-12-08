@@ -43,6 +43,8 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 단일 레일 스윕 | `Sweep1 32` | 레일을 따라 하나 이상의 단면을 이동하고 단면 사이를 연결 |
 | 이중 레일 스윕 | `Sweep2 32` | 두 레일을 경계로 삼아 하나 이상의 단면을 연결 |
 | 평면 개구부 막기 | `Cap` | 메시의 분리된 평면 경계에 삼각형 면을 추가해 닫힌 메시 생성 |
+| 메시 경계 복제 | `DupBorder` | 열린 메시의 테두리를 편집 가능한 폴리라인으로 복제 |
+| 와이어프레임 추출 | `ExtractWireframe`, `ExtractWireframe all` | 메시 테두리와 꺾인 모서리, 또는 모든 삼각형 에지를 직선으로 복제 |
 | 메시 단면 | `Section 1 z` | Z 좌표 1에서 메시와 평면의 교차 폴리라인 생성 |
 | 등간격 단면 | `Contour 1 z` | Z축을 따라 간격 1로 교차 폴리라인 생성 |
 | 파이프 | `Pipe 0.5` | 선택한 경로 곡선, 관반지름 |
@@ -192,6 +194,11 @@ Loft의 단면 순서는 노드 위치의 위→아래, 같은 높이에서는 �
 기본 모드는 크기를 유지하며, `3d`를 추가하면 각 세트의 첫 두 점 사이 길이에 맞춰
 균일 배율을 적용합니다. 두 명령 모두 `copy`를 추가하면 원본을 함께 표시합니다.
 
+`DupBorder`는 인접한 면이 하나인 메시 에지를 이어 외곽선과 개구부를 복제합니다.
+`ExtractWireframe`은 경계와 꺾인 모서리를 각각 직선으로 꺼냅니다. 면 사이 각도가 1도
+미만인 내부 에지는 기본값에서 생략하며, `all`을 추가하면 삼각분할 대각선도 포함됩니다.
+두 명령 모두 원본 메시를 남기며 삼각형 8,192개까지 처리합니다.
+
 **OBJ…**에서 현재 미리보기가 켜진 메시들을 하나의 OBJ로 저장할 수 있습니다.
 설치형 앱은 새 파일 경로를 입력하고 **Save OBJ**, 웹 앱은 **Download OBJ**를 누릅니다.
 곡선과 점은 OBJ 내보내기에 포함되지 않으므로 먼저 돌출·파이프·평면으로 만드세요.
@@ -209,7 +216,7 @@ CATIA식 모델 탐색·주요 치수 편집과 Alias식 제브라·곡선 품�
 
 ## Grasshopper식 노드
 
-**68종의 명령과 109종의 컴포넌트**를 제공합니다.
+**70종의 명령과 111종의 컴포넌트**를 제공합니다.
 0.2.0에는 메시 Boolean 3종, 평면 Trim/Split, CAD Geometry, Stored List를 추가했습니다.
 캔버스 추가 메뉴에서 이름 또는 카테고리로 검색하고 출력 포트를 입력 포트에 연결합니다.
 
@@ -284,6 +291,8 @@ Sweep1은 단면의 방향을 레일을 따라 운반해 메시를 만듭니다.
 [Extend](https://docs.mcneel.com/rhino/8/help/en-us/commands/extend.htm),
 [Cap](https://docs.mcneel.com/rhino/8/help/en-us/commands/cap.htm),
 [Contour·Section](https://docs.mcneel.com/rhino/8/help/en-us/commands/contour.htm),
+[DupBorder](https://docs.mcneel.com/rhino/8/help/en-us/commands/dupborder.htm),
+[ExtractWireframe](https://docs.mcneel.com/rhino/8/help/en-us/commands/extractwireframe.htm),
 [ProjectToCPlane](https://docs.mcneel.com/rhino/8mac/help/en-us/commands/projecttocplane.htm),
 [Project](https://docs.mcneel.com/rhino/8mac/help/en-us/commands/project.htm),
 [Pull](https://docs.mcneel.com/rhino/8/help/en-us/commands/pull.htm),
