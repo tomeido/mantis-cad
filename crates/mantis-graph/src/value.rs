@@ -1,6 +1,6 @@
 //! Values flowing along wires, and node parameter values.
 
-use mantis_kernel::{Curve, Mesh, Plane, Vec3};
+use mantis_kernel::{BBox, Curve, Mat4, Mesh, Plane, Vec3};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -93,6 +93,39 @@ impl Value {
             _ => None,
         }
     }
+
+    /// Bounds of geometry in world coordinates or in a supplied coordinate frame.
+    pub fn geometry_bounds(&self, coordinates: Option<&Mat4>) -> Result<BBox, String> {
+        let point_in_frame = |point| coordinates.map_or(point, |m| m.transform_point(point));
+        let bounds = match self {
+            Value::Vector(point) => BBox::from_points([&point_in_frame(*point)]),
+            Value::Plane(plane) => BBox::from_points([&point_in_frame(plane.origin)]),
+            Value::Curve(curve) => match coordinates {
+                Some(matrix) => curve.transformed(matrix).bbox(),
+                None => curve.bbox(),
+            },
+            Value::Mesh(mesh) => match coordinates {
+                Some(_) => {
+                    let mut bounds = BBox::EMPTY;
+                    for point in &mesh.positions {
+                        bounds.include(point_in_frame(*point));
+                    }
+                    bounds
+                }
+                None => mesh.bbox(),
+            },
+            Value::List(values) => {
+                let mut bounds = BBox::EMPTY;
+                for value in values {
+                    bounds = bounds.union(value.geometry_bounds(coordinates)?);
+                }
+                bounds
+            }
+            other => return Err(format!("bbox: unsupported input {}", other.describe())),
+        };
+        Ok(bounds)
+    }
+
     /// One-line human description ("Mesh (482 v, 960 f)", "3.14", ...).
     pub fn describe(&self) -> String {
         match self {
