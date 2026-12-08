@@ -452,7 +452,13 @@ const COMMANDS: &[CommandSpec] = &[
         name: "Area",
         component: "area",
         example: "Area",
-        help: "selected mesh(es): surface area (use PlanarSrf for closed curves)",
+        help: "Measure the area of selected meshes or closed planar curves.",
+    },
+    CommandSpec {
+        name: "AreaCentroid",
+        component: "area_centroid",
+        example: "AreaCentroid",
+        help: "Place a point at the area centroid of each selected mesh or closed planar curve.",
     },
     CommandSpec {
         name: "Volume",
@@ -2408,6 +2414,24 @@ mod tests {
         assert_eq!(
             first(&mut d, &result.selection).as_vector(),
             Some(mantis_kernel::Vec3::new(1.0, 2.0, 2.0))
+        );
+    }
+
+    #[test]
+    fn closed_profiles_report_area_and_create_a_centroid_point() {
+        let mut d = doc();
+        let ellipse = run(&mut d, &BTreeSet::new(), "Ellipse 5 3 1 2 4");
+        let area = run(&mut d, &ellipse, "Area");
+        let centroid = run(&mut d, &ellipse, "AreaCentroid");
+        assert!(
+            (first(&mut d, &area).as_number().unwrap() - 15.0 * std::f64::consts::PI).abs() < 1e-12
+        );
+        assert!(
+            first(&mut d, &centroid)
+                .as_vector()
+                .unwrap()
+                .distance(mantis_kernel::Vec3::new(1.0, 2.0, 4.0))
+                < 1e-12
         );
     }
 

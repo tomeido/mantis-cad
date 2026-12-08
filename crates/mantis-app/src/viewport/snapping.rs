@@ -1,7 +1,7 @@
 use super::{
     clip_segment_depth, screen_segment_fraction, SceneGeom, SceneItem, ViewportProjection,
 };
-use mantis_kernel::{Curve, NurbsCurve, Vec3};
+use mantis_kernel::{Curve, Vec3};
 
 pub(super) const SNAP_DISTANCE: f32 = 9.0;
 
@@ -83,7 +83,7 @@ fn curve_center(curve: &Curve) -> Option<Vec3> {
         Curve::Circle { plane, radius } | Curve::Arc { plane, radius, .. } if *radius > 0.0 => {
             Some(plane.origin)
         }
-        Curve::Nurbs(spline) => ellipse_center(spline),
+        Curve::Nurbs(spline) => spline.exact_ellipse_axes().map(|(center, _, _)| center),
         Curve::Polyline { points, .. } if curve.is_closed() => polyline_center(points),
         _ => None,
     }
@@ -124,55 +124,6 @@ fn polyline_center(mut points: &[Vec3]) -> Option<Vec3> {
         sum = sum + offset;
     }
     Some(origin + sum / points.len() as f64)
-}
-
-// Exact ellipses produced by the kernel are four rational quadratic arcs.
-fn ellipse_center(spline: &NurbsCurve) -> Option<Vec3> {
-    let [p0, p1, p2, p3, p4, p5, p6, p7, p8] = spline.control_points.as_slice() else {
-        return None;
-    };
-    let knots = spline.knots.as_slice();
-    let weights = spline.weights.as_slice();
-    if spline.degree != 2 || knots.len() != 12 || weights.len() != 9 {
-        return None;
-    }
-    let interval = knots[11] - knots[0];
-    if interval <= 0.0 || !interval.is_finite() {
-        return None;
-    }
-    let expected_knots = [0., 0., 0., 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1., 1., 1.];
-    if knots
-        .iter()
-        .zip(expected_knots)
-        .any(|(knot, unit)| !knot.is_finite() || ((knot - knots[0]) / interval - unit).abs() > 1e-9)
-        || weights[0] <= 0.0
-        || weights.iter().enumerate().any(|(i, weight)| {
-            let expected = if i % 2 == 0 {
-                1.0
-            } else {
-                std::f64::consts::FRAC_1_SQRT_2
-            };
-            !weight.is_finite() || (weight / weights[0] - expected).abs() > 1e-9
-        })
-    {
-        return None;
-    }
-    let center = p0.lerp(*p4, 0.5);
-    let x = *p0 - center;
-    let y = *p2 - center;
-    let scale = x.length() + y.length();
-    if !scale.is_finite() || x.normalized().cross(y.normalized()).length() < 1e-9 {
-        return None;
-    }
-    let positions = [p1, p3, p5, p6, p7, p8];
-    let expected = [x + y, -x + y, -x - y, -y, x - y, x];
-    positions
-        .iter()
-        .zip(expected)
-        .all(|(point, offset)| {
-            point.is_finite() && (**point - center).distance(offset) <= scale * 1e-8
-        })
-        .then_some(center)
 }
 
 pub(super) fn nearest(

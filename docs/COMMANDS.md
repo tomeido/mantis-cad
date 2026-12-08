@@ -72,7 +72,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 연결 검사 | `CurveContinuity 0.001 0.5 0.001` | 곡선 두 개, 간격·각도(도)·곡률 공차 |
 | 접선 블렌드 | `BlendCurve 1` | 곡선 두 개, 접선 핸들 배율 |
 | 끝점·방향 | `EndPoints`, `Reverse` | 선택한 곡선 |
-| 측정 | `Length`, `Area`, `Volume`, `BoundingBox` | 길이는 곡선, 면적·체적은 메시 |
+| 측정 | `Length`, `Area`, `AreaCentroid`, `Volume`, `BoundingBox` | 닫힌 평면 곡선이나 메시의 면적·면적 중심, 곡선 길이와 메시 체적 |
 | 수열·범위·난수 | `Series 0 1 10`, `Range 0 1 10`, `Random 0 10 10 1` | 시작·간격/끝·개수/분할수, 난수는 마지막 인자가 seed |
 
 형상 작업은 **3D 형상 또는 노드 에디터의 출력 노드를 선택한 후** 실행합니다.
@@ -125,6 +125,11 @@ Copy는 원본 미리보기도 유지합니다. 실패한 명령은 일부 노�
 `Rebuild 12 3 1`은 열린 곡선의 양 끝 접선 방향도 유지합니다. 차수는 1–11이며
 제어점 수는 차수보다 커야 하고 최대 100개입니다. 그래프의 편차 출력은 같은
 매개변수에서 표본을 비교한 최대 거리입니다.
+
+`Area`는 닫힌 평면 곡선이 둘러싼 면적과 메시의 삼각형 표면적을 계산합니다.
+`AreaCentroid`는 선택한 형상마다 면적 중심에 점을 만들고, 그래프에서 면적도 출력합니다.
+원·정확한 타원·직선 윤곽은 해석적으로 계산하고, 그 밖의 곡선 구간은 표본으로 근사합니다.
+곡선 윤곽은 스스로 교차하지 않는 단일 루프여야 합니다.
 
 `Fillet`과 `Chamfer`는 같은 평면에 놓인 두 직선 사이의 코너를 편집합니다.
 예를 들어 `Line 5 0 0 0 0 0`과 `Line 0 5 0 0 0 0`을 선택하면
@@ -292,7 +297,7 @@ X축 또는 Y축 방향으로 제한합니다. `Shift`를 누르는 동안 직�
 
 ## Grasshopper식 노드
 
-**82종의 명령과 120종의 컴포넌트**를 제공합니다.
+**83종의 명령과 121종의 컴포넌트**를 제공합니다.
 캔버스 추가 메뉴에서 이름 또는 카테고리로 검색하고 출력 포트를 입력 포트에 연결합니다.
 
 | 새 컴포넌트 ID | 기능 |
@@ -305,6 +310,7 @@ X축 또는 Y축 방향으로 제한합니다. `Shift`를 누르는 동안 직�
 | `offset_curve` | 평면에서 부호 있는 거리와 코너 방식으로 곡선 복제 |
 | `offset_mesh` | 부호 있는 거리만큼 메시 꼭짓점을 법선 방향으로 이동하고 선택적으로 옆면 생성 |
 | `rebuild_curve` | 제어점 수·차수를 지정한 NURBS 근사 곡선과 표본 편차 출력 |
+| `area_centroid` | 메시 또는 닫힌 평면 곡선의 면적 중심과 면적 출력 |
 | `intersect_curves` | 곡선 쌍의 교차점과 겹치는 구간 출력 |
 | `split_with_cutters` | 대상 곡선을 다른 곡선과의 교차점에서 분할 |
 | `trim_with_cutters` | 대상 곡선의 매개변수로 선택한 구간 제거 |
@@ -373,6 +379,8 @@ Sweep1은 단면의 방향을 레일을 따라 운반해 메시를 만듭니다.
 [Cap](https://docs.mcneel.com/rhino/8/help/en-us/commands/cap.htm),
 [OffsetMesh](https://docs.mcneel.com/rhino/8/help/en-us/commands/offsetmesh.htm),
 [Rebuild](https://docs.mcneel.com/rhino/8/help/en-us/commands/rebuild.htm),
+[Area](https://docs.mcneel.com/rhino/8/help/en-us/commands/area.htm),
+[AreaCentroid](https://docs.mcneel.com/rhino/8/help/en-us/commands/areacentroid.htm),
 [Contour·Section](https://docs.mcneel.com/rhino/8/help/en-us/commands/contour.htm),
 [DupBorder](https://docs.mcneel.com/rhino/8/help/en-us/commands/dupborder.htm),
 [ExtractWireframe](https://docs.mcneel.com/rhino/8/help/en-us/commands/extractwireframe.htm),

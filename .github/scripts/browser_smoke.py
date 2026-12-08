@@ -506,6 +506,7 @@ def exercise_joined_profile(base_url: str, session_id: str, timeout: float) -> d
         ("Arc3Pt 1 0 0 0 1 0 -1 0 0", "arc_three_points", 1),
         ("Circle3Pt 1 0 0 0 1 0 -1 0 0", "circle_three_points", 1),
         ("Ellipse 5 3", "ellipse", 1),
+        ("AreaCentroid", "area_centroid", 1),
         ("Polygon 6 5 circumscribed", "regular_polygon", 1),
         ("Distance 0 0 0 3 4 0", "distance", 1),
         ("Angle 0 0 0 1 0 0 0 0 0 0 1 0", "angle_between_lines", 1),
