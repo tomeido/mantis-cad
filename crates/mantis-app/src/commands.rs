@@ -486,12 +486,20 @@ const COMMANDS: &[CommandSpec] = &[
     },
 ];
 
-const VIEW_COMMANDS: &[CommandSpec] = &[CommandSpec {
-    name: "CPlane",
-    component: "viewport_construction_plane",
-    example: "CPlane 3Point 0 0 1 1 0 1 0 1 2",
-    help: "Set the current view's grid with three XYZ points. Use CPlane origin x y z to move it or CPlane reset to restore it.",
-}];
+const VIEW_COMMANDS: &[CommandSpec] = &[
+    CommandSpec {
+        name: "CPlane",
+        component: "viewport_construction_plane",
+        example: "CPlane 3Point 0 0 1 1 0 1 0 1 2",
+        help: "Set the current view's grid with three XYZ points. Use CPlane origin x y z to move it or CPlane reset to restore it.",
+    },
+    CommandSpec {
+        name: "Ortho",
+        component: "set_ortho",
+        example: "Ortho on",
+        help: "Align new line and polyline segments to the construction plane axes. Enter on, off, or toggle.",
+    },
+];
 
 #[derive(Default)]
 pub struct CommandPalette {
@@ -548,7 +556,7 @@ impl CommandPalette {
                     if std::mem::take(&mut self.focus) { response.request_focus(); }
                     run |= (response.has_focus() || response.lost_focus())
                         && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    let view_command = parse(&self.input).is_ok_and(|(spec, _)| spec.name == "CPlane");
+                    let view_command = parse(&self.input).is_ok_and(|(spec, _)| VIEW_COMMANDS.iter().any(|view| view.name == spec.name));
                     run |= ui.add_enabled(doc.editable() || view_command, egui::Button::new("Run")).clicked();
                 });
                 if !doc.editable() { ui.colored_label(egui::Color32::LIGHT_RED, "History is read-only. Return to the latest block to edit the model."); }
@@ -635,6 +643,17 @@ impl CommandPalette {
                         selection: selection.clone(),
                         message: "Construction plane updated.".into(),
                     }),
+                Ok((spec, options)) if spec.name == "Ortho" => {
+                    viewport.set_ortho(&options).map(|()| CommandResult {
+                        selection: selection.clone(),
+                        message: if viewport.ortho {
+                            "Ortho on"
+                        } else {
+                            "Ortho off"
+                        }
+                        .into(),
+                    })
+                }
                 Ok(_) => execute_with_target(
                     doc,
                     selection,

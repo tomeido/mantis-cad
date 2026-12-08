@@ -127,6 +127,8 @@ pub struct ViewMetadataV1 {
     pub camera: CameraMetadataV1,
     #[serde(default, skip_serializing_if = "ConstructionPlanes::is_empty")]
     pub construction_planes: ConstructionPlanes,
+    #[serde(default)]
+    pub ortho: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

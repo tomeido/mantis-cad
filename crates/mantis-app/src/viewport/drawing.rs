@@ -15,6 +15,12 @@ pub(super) enum Tool {
     Circle,
 }
 
+impl Tool {
+    pub fn draws_segments(self) -> bool {
+        matches!(self, Self::Line | Self::Polyline)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Draw {
     Point(Vec3),
@@ -222,6 +228,7 @@ impl Drawing {
         plane: &Plane,
         project: &ViewportProjection,
         pointer: egui::Pos2,
+        ortho: bool,
     ) -> Option<(Vec3, bool)> {
         if self.tool == Tool::Polyline && self.points.len() >= 3 {
             let first = self.points[0];
@@ -235,15 +242,29 @@ impl Drawing {
         if let Some(point) = snapping::nearest(project, &self.snap_targets, pointer) {
             return Some((point, true));
         }
-        let point = point_on_grid(plane, project, pointer)?;
-        if self.snap == Snap::Grid {
+        let mut point = point_on_grid(plane, project, pointer)?;
+        let grid = self.snap == Snap::Grid;
+        if grid {
             let local = point - plane.origin;
             let u = local.dot(plane.x_axis).round();
             let v = local.dot(plane.y_axis).round();
-            Some((plane.point_at(u, v), true))
-        } else {
-            Some((point, false))
+            point = plane.point_at(u, v);
         }
+        if let Some(&anchor) = self
+            .points
+            .last()
+            .filter(|_| ortho && self.tool.draws_segments())
+        {
+            let local = point - anchor;
+            let u = local.dot(plane.x_axis);
+            let v = local.dot(plane.y_axis);
+            point = if u.abs() >= v.abs() {
+                anchor + plane.x_axis * u
+            } else {
+                anchor + plane.y_axis * v
+            };
+        }
+        Some((point, grid))
     }
 
     pub fn preview(
@@ -427,17 +448,17 @@ mod tests {
         };
         drawing.refresh_snaps(&items);
         assert_eq!(
-            drawing.candidate(&plane, &project, pointer),
+            drawing.candidate(&plane, &project, pointer, false),
             Some((point, true))
         );
         drawing.snap = Snap::Grid;
         drawing.refresh_snaps(&items);
         assert_eq!(
-            drawing.candidate(&plane, &project, pointer),
+            drawing.candidate(&plane, &project, pointer, false),
             Some((Vec3::new(1.0, 0.0, 3.0), true))
         );
         drawing.snap = Snap::Off;
-        let (free, snapped) = drawing.candidate(&plane, &project, pointer).unwrap();
+        let (free, snapped) = drawing.candidate(&plane, &project, pointer, false).unwrap();
         assert!(!snapped);
         assert!(free.distance(Vec3::new(point.x, 0.0, point.z)) < 1e-6);
     }
@@ -463,8 +484,48 @@ mod tests {
             ..Drawing::default()
         };
         assert_eq!(
-            drawing.candidate(&plane, &project, pointer),
+            drawing.candidate(&plane, &project, pointer, false),
             Some((plane.point_at(1.0, 3.0), true))
+        );
+    }
+
+    #[test]
+    fn ortho_uses_the_latest_segment_endpoint_and_preserves_object_snaps() {
+        let camera = Camera {
+            view: CameraView::Top,
+            ..Camera::default()
+        };
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let project = ViewportProjection::new(&camera, rect);
+        let plane = Plane {
+            origin: Vec3::new(0.25, 0.5, 2.0),
+            x_axis: Vec3::X,
+            y_axis: Vec3::new(0.0, 1.0, 1.0).normalized(),
+        };
+        let mut drawing = Drawing {
+            tool: Tool::Polyline,
+            snap: Snap::Grid,
+            points: vec![plane.origin, plane.point_at(1.0, 1.0)],
+            ..Drawing::default()
+        };
+        let target = plane.point_at(4.0, 2.0);
+        let pointer = project.point(target).unwrap();
+        let (aligned, snapped) = drawing.candidate(&plane, &project, pointer, true).unwrap();
+        assert!(snapped);
+        assert!(aligned.distance(plane.point_at(4.0, 1.0)) < 1e-12);
+        assert_eq!(
+            drawing.candidate(&plane, &project, pointer, false),
+            Some((target, true))
+        );
+
+        drawing.snap = Snap::Endpoints;
+        drawing.refresh_snaps(&[SceneItem {
+            node: NodeId(9),
+            geom: SceneGeom::Point(target),
+        }]);
+        assert_eq!(
+            drawing.candidate(&plane, &project, pointer, true),
+            Some((target, true))
         );
     }
 }
