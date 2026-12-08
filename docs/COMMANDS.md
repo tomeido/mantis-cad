@@ -26,6 +26,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 선 | `Line 0 0 0 10 0 0` | 시작점과 끝점 |
 | 폴리라인 | `Polyline 0 0 0 10 0 0 10 10 0` | 2~100개의 XYZ 점, 열린 곡선 |
 | NURBS 곡선 | `Curve 0 0 0 5 5 0 10 0 0` | 제어점, 보간점이 아님 |
+| 곡선 구간 추출·분할 | `SubCrv 0.2 0.8`, `SplitCurve 0.5` | 선택 곡선의 0~1 매개변수로 구간을 남기거나 두 토막으로 분할 |
 | 곡선 연결·분해 | `Join 0.001`, `Explode` | 선택 곡선의 끝점 연결 또는 폴리라인·복합 곡선의 세그먼트 분리 |
 | 원·호 | `Circle 5`, `Arc 5 0 180` | 원점의 XY 평면, 반지름·각도 |
 | 사각형 | `Rectangle 10 20` | 원점에서 양의 X/Y 방향, 너비·높이 |
@@ -67,6 +68,11 @@ Copy는 원본 미리보기도 유지합니다. 실패한 명령은 일부 노�
 바뀌면 **Join Curves** 또는 **Explode Curves**의 전체 출력에서 필요한 항목을 다시 연결합니다.
 명령 하나에서 최대 256개 결과를 만들 수 있습니다.
 
+`SubCrv`는 시작·끝 매개변수 사이의 형상을 남깁니다. `SplitCurve`는 내부
+매개변수에서 나눈 두 구간을 각각 선택할 수 있게 만듭니다. 둘 다 원본 노드를
+숨기고 입력 연결을 유지합니다. 원·호의 해석적 형상과 NURBS의 유리 형상은
+보존됩니다. 복합 곡선은 구간을 자른 뒤 세그먼트별 매개변수를 다시 배정합니다.
+
 Loft의 단면 순서는 노드 위치의 위→아래, 같은 높이에서는 왼쪽→오른쪽입니다.
 예를 들어 `Circle 2` → `Copy 0 0 5`로 두 단면을 만들고 두 출력 노드를 함께 선택한 뒤
 `Loft`를 실행합니다. 필요하면 단면 노드 위치 또는 곡선 방향을 조정합니다.
@@ -92,7 +98,7 @@ CATIA식 모델 탐색·주요 치수 편집과 Alias식 제브라·곡선 품�
 
 ## Grasshopper식 노드
 
-**45종의 명령과 88종의 컴포넌트**를 제공합니다.
+**47종의 명령과 90종의 컴포넌트**를 제공합니다.
 0.2.0에는 메시 Boolean 3종, 평면 Trim/Split, CAD Geometry, Stored List를 추가했습니다.
 캔버스 추가 메뉴에서 이름 또는 카테고리로 검색하고 출력 포트를 입력 포트에 연결합니다.
 
@@ -103,6 +109,8 @@ CATIA식 모델 탐색·주요 치수 편집과 Alias식 제브라·곡선 품�
 | `blend_curve` | 두 곡선의 끝→시작을 잇는 3차 접선 블렌드 |
 | `rectangle` | 평면·너비·높이로 닫힌 사각형 곡선 생성 |
 | `end_points` | 곡선의 시작점·끝점 출력 |
+| `subcurve` | 0~1 매개변수의 지정 구간 추출 |
+| `split_curve` | 지정 매개변수의 앞뒤 구간을 목록으로 출력 |
 | `join_curves` | 공차 안에서 끝점을 연결하고 나머지 곡선을 함께 출력 |
 | `explode_curves` | 편집 가능한 세그먼트 목록 출력 |
 | `reverse_curve` | 곡선 종류를 유지하면서 방향 반전 |
@@ -154,7 +162,8 @@ Loft는 단면 사이를 연결한 메시이며 Rhino의 모든 로프트 옵션
 [Loft](https://docs.mcneel.com/rhino/8/help/en-us/commands/loft.htm),
 [Array](https://docs.mcneel.com/rhino/8/help/en-us/commands/array.htm),
 [Join](https://docs.mcneel.com/rhino/8/help/en-us/commands/joincopy.htm),
-[Explode](https://docs.mcneel.com/rhino/8/help/en-us/commands/explode.htm)를 참고했습니다.
+[Explode](https://docs.mcneel.com/rhino/8/help/en-us/commands/explode.htm),
+[Split](https://docs.mcneel.com/rhino/8/help/en-us/commands/split.htm)을 참고했습니다.
 리스트 처리 방식은
 [Grasshopper 데이터 구조 가이드](https://developer.rhino3d.com/guides/grasshopper/gh-algorithms-and-data-structures/data-structures/)
 및 [Data Trees 설명](https://developer.rhino3d.com/en/guides/grasshopper/the-why-and-how-of-data-trees/)을

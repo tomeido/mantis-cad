@@ -71,6 +71,18 @@ const COMMANDS: &[CommandSpec] = &[
         help: "selected polylines or joined curves; make their parts separately selectable",
     },
     CommandSpec {
+        name: "SubCrv",
+        component: "subcurve",
+        example: "SubCrv 0.2 0.8",
+        help: "selected curves; keep the interval between two normalized parameters",
+    },
+    CommandSpec {
+        name: "SplitCurve",
+        component: "split_curve",
+        example: "SplitCurve 0.5",
+        help: "selected curves; split between 0 and 1 and select both pieces",
+    },
+    CommandSpec {
         name: "Circle",
         component: "circle",
         example: "Circle 5",
@@ -606,6 +618,7 @@ pub fn execute(
     match spec.name {
         "Point" | "Box" | "Arc" | "Move" | "Copy" | "Series" | "Range" => arity(&[3])?,
         "Line" => arity(&[6])?,
+        "SubCrv" => arity(&[2])?,
         "MeshTrimPlane" => arity(&[6, 7])?,
         "MeshSplitPlane" => arity(&[6])?,
         "Circle" | "Sphere" | "Pipe" | "Rotate" | "Scale" | "Divide" | "EvaluateCurve" => {
@@ -613,7 +626,7 @@ pub fn execute(
         }
         "Rectangle" | "Cylinder" | "Cone" | "Torus" => arity(&[2])?,
         "ExtrudeCrv" => arity(&[1, 3])?,
-        "Revolve" | "BlendCurve" | "Join" => arity(&[0, 1])?,
+        "Revolve" | "BlendCurve" | "Join" | "SplitCurve" => arity(&[0, 1])?,
         "CurvatureComb" => arity(&[0, 1, 2])?,
         "CurveContinuity" => arity(&[0, 3])?,
         "ArrayLinear" | "Random" => arity(&[4])?,
@@ -751,7 +764,7 @@ pub fn execute(
             return Err("Keep-positive must be 0 or 1.".into());
         }
     }
-    let curve_edit = matches!(spec.name, "Join" | "Explode");
+    let curve_edit = matches!(spec.name, "Join" | "Explode" | "SplitCurve");
     let sources: Vec<Option<NodeId>> = if creation {
         vec![None]
     } else if binary {
@@ -843,6 +856,15 @@ pub fn execute(
                     recipe.number(id, 1, *tolerance, "join tolerance");
                 }
             }
+            "SubCrv" => {
+                recipe.number(id, 1, nums[0], "start parameter");
+                recipe.number(id, 2, nums[1], "end parameter");
+            }
+            "SplitCurve" => {
+                if let Some(parameter) = nums.first() {
+                    recipe.number(id, 1, *parameter, "split parameter");
+                }
+            }
             "Revolve" => {
                 if let Some(n) = nums.first() {
                     recipe.number(id, 3, n.to_radians(), "angle radians");
@@ -910,6 +932,8 @@ pub fn execute(
         "Reverse",
         "Join",
         "Explode",
+        "SubCrv",
+        "SplitCurve",
         "ArrayLinear",
         "ArrayPolar",
         "MeshBooleanUnion",
@@ -1147,6 +1171,32 @@ mod tests {
         assert_eq!(d.graph, before_extrude);
         d.undo_pending().unwrap();
         assert_eq!(d.graph, before_join);
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, original);
+    }
+
+    #[test]
+    fn split_line_selects_both_pieces_and_trims_as_one_edit_per_command() {
+        let mut d = doc();
+        let line = run(&mut d, &BTreeSet::new(), "Line 0 0 0 8 0 0");
+        let original = d.graph.clone();
+        assert!(execute(&mut d, &line, "SplitCurve 1").is_err());
+        assert_eq!(d.graph, original);
+        let split = run(&mut d, &line, "SplitCurve 0.25");
+        assert_eq!(split.len(), 2);
+        d.evaluate();
+        let mut lengths: Vec<_> = split
+            .iter()
+            .map(|id| d.last_eval.outputs[id][0].as_curve().unwrap().length())
+            .collect();
+        lengths.sort_by(f64::total_cmp);
+        assert_eq!(lengths, [2.0, 6.0]);
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, original);
+        let trimmed = run(&mut d, &line, "SubCrv 0.25 0.75");
+        let curve = first(&mut d, &trimmed).as_curve().unwrap();
+        assert_eq!(curve.point_at(0.0), Vec3::X * 2.0);
+        assert_eq!(curve.point_at(1.0), Vec3::X * 6.0);
         d.undo_pending().unwrap();
         assert_eq!(d.graph, original);
     }
