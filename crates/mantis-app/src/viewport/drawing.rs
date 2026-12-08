@@ -1,7 +1,7 @@
 use super::snapping::{self, Snap, SnapTarget, SNAP_DISTANCE};
 use super::{selection_bounds, DrawingSettings, SceneItem, ViewportProjection};
 use mantis_graph::NodeId;
-use mantis_kernel::{Curve, KnotSpacing, Plane, Vec3};
+use mantis_kernel::{Curve, KnotSpacing, Mat4, Plane, Vec3};
 use std::collections::BTreeSet;
 
 const MAX_PROFILE_POINTS: usize = 100;
@@ -18,15 +18,16 @@ pub(super) enum Tool {
     InterpCrv,
     Move,
     Copy,
+    Rotate,
 }
 
 impl Tool {
     pub fn draws_segments(self) -> bool {
-        self == Self::Line || self.accepts_point_sequence() || self.translates_objects()
+        self == Self::Line || self.accepts_point_sequence() || self.transforms_objects()
     }
 
-    pub fn translates_objects(self) -> bool {
-        matches!(self, Self::Move | Self::Copy)
+    pub fn transforms_objects(self) -> bool {
+        matches!(self, Self::Move | Self::Copy | Self::Rotate)
     }
 
     pub fn accepts_point_sequence(self) -> bool {
@@ -45,6 +46,13 @@ pub enum Draw {
         displacement: Vec3,
         copy: bool,
     },
+    Rotation {
+        sources: BTreeSet<NodeId>,
+        center: Vec3,
+        normal: Vec3,
+        radians: f64,
+        copy: bool,
+    },
     Circle {
         center: Vec3,
         normal: Vec3,
@@ -59,7 +67,7 @@ impl Draw {
 
     pub fn sources(&self) -> Option<&BTreeSet<NodeId>> {
         match self {
-            Self::Translation { sources, .. } => Some(sources),
+            Self::Translation { sources, .. } | Self::Rotation { sources, .. } => Some(sources),
             _ => None,
         }
     }
@@ -89,6 +97,26 @@ impl Draw {
                 let Vec3 { x, y, z } = displacement;
                 format!("{command} {x} {y} {z}")
             }
+            Self::Rotation {
+                center,
+                normal,
+                radians,
+                copy,
+                ..
+            } => {
+                let tip = center + normal;
+                let copy_option = if copy { " copy" } else { "" };
+                format!(
+                    "Rotate3D {} {} {} {} {} {} {}{copy_option}",
+                    center.x,
+                    center.y,
+                    center.z,
+                    tip.x,
+                    tip.y,
+                    tip.z,
+                    radians.to_degrees()
+                )
+            }
             Self::Circle {
                 center,
                 normal,
@@ -107,7 +135,8 @@ pub(super) struct Drawing {
     snap: Snap,
     snap_targets: Vec<SnapTarget>,
     points: Vec<Vec3>,
-    translation_sources: BTreeSet<NodeId>,
+    transform_sources: BTreeSet<NodeId>,
+    rotate_copy: bool,
 }
 
 impl Drawing {
@@ -118,10 +147,10 @@ impl Drawing {
         selection: &BTreeSet<NodeId>,
         editable: bool,
     ) {
-        if self.tool.translates_objects() && !editable {
+        if self.tool.transforms_objects() && !editable {
             self.cancel();
         }
-        let can_translate = editable && items.iter().any(|item| selection.contains(&item.node));
+        let can_transform = editable && items.iter().any(|item| selection.contains(&item.node));
         let previous_tool = self.tool;
         let selected = match self.tool {
             Tool::Select => "Select",
@@ -133,6 +162,7 @@ impl Drawing {
             Tool::InterpCrv => "InterpCrv",
             Tool::Move => "Move",
             Tool::Copy => "Copy",
+            Tool::Rotate => "Rotate",
         };
         egui::ComboBox::from_id_salt("viewport_tool")
             .selected_text(selected)
@@ -144,18 +174,19 @@ impl Drawing {
                 ui.selectable_value(&mut self.tool, Tool::Rectangle, "Rectangle");
                 ui.selectable_value(&mut self.tool, Tool::Circle, "Circle");
                 ui.selectable_value(&mut self.tool, Tool::InterpCrv, "InterpCrv");
-                ui.add_enabled_ui(can_translate, |ui| {
+                ui.add_enabled_ui(can_transform, |ui| {
                     ui.selectable_value(&mut self.tool, Tool::Move, "Move");
                     ui.selectable_value(&mut self.tool, Tool::Copy, "Copy");
+                    ui.selectable_value(&mut self.tool, Tool::Rotate, "Rotate");
                 });
             })
             .response
             .on_hover_text("Viewport tool");
         if self.tool != previous_tool {
             self.points.clear();
-            self.translation_sources.clear();
-            if self.tool.translates_objects() {
-                self.translation_sources.extend(
+            self.transform_sources.clear();
+            if self.tool.transforms_objects() {
+                self.transform_sources.extend(
                     items
                         .iter()
                         .map(|item| item.node)
@@ -192,6 +223,10 @@ impl Drawing {
                 self.refresh_snaps(items);
             }
         }
+        if self.tool == Tool::Rotate {
+            ui.checkbox(&mut self.rotate_copy, "Copy")
+                .on_hover_text("Keep the original objects after rotation");
+        }
     }
 
     pub fn refresh_snaps(&mut self, items: &[SceneItem]) {
@@ -222,6 +257,13 @@ impl Drawing {
             }
             (Tool::Move, false) => "Click the destination · Esc cancel",
             (Tool::Copy, false) => "Click destinations · Enter finish · Esc cancel",
+            (Tool::Rotate, true) => {
+                "Click the rotation center · Enter use selection center · Esc cancel"
+            }
+            (Tool::Rotate, false) if self.points.len() == 1 => {
+                "Click the starting direction · Esc cancel"
+            }
+            (Tool::Rotate, false) => "Click the ending direction · Esc cancel",
             (Tool::Select, _) => "",
         }
     }
@@ -230,17 +272,17 @@ impl Drawing {
         self.tool = Tool::Select;
         self.points.clear();
         self.snap_targets.clear();
-        self.translation_sources.clear();
+        self.transform_sources.clear();
     }
 
-    pub fn accept_translation(&mut self, scene: &[SceneItem]) -> Result<(), &'static str> {
+    pub fn accept_transform(&mut self, scene: &[SceneItem]) -> Result<(), &'static str> {
         if !self.points.is_empty() {
             if self.tool == Tool::Copy {
                 self.cancel();
             }
             return Ok(());
         }
-        let bounds = selection_bounds(scene, &self.translation_sources);
+        let bounds = selection_bounds(scene, &self.transform_sources);
         if bounds.is_empty() || !bounds.center().is_finite() {
             return Err("The selected objects have no usable center. Click a base point.");
         }
@@ -287,7 +329,7 @@ impl Drawing {
                 }
                 let copy = self.tool == Tool::Copy;
                 let action = Draw::Translation {
-                    sources: self.translation_sources.clone(),
+                    sources: self.transform_sources.clone(),
                     displacement,
                     copy,
                 };
@@ -295,6 +337,29 @@ impl Drawing {
                     return Ok(Some(action));
                 }
                 action
+            }
+            (Tool::Rotate, Some(center)) => {
+                let normal = plane.normal();
+                let endpoint = planar_offset(center, point, normal);
+                if !endpoint.is_finite() || endpoint.length() < 1e-9 {
+                    return Err("Choose a direction away from the rotation center.");
+                }
+                let Some(&reference) = self.points.get(1) else {
+                    self.points.push(point);
+                    return Ok(None);
+                };
+                let initial = planar_offset(center, reference, normal);
+                let radians = rotation_angle(initial, endpoint, normal);
+                if !radians.is_finite() || radians.abs() < 1e-9 {
+                    return Err("Choose an ending direction that changes the angle.");
+                }
+                Draw::Rotation {
+                    sources: self.transform_sources.clone(),
+                    center,
+                    normal,
+                    radians,
+                    copy: self.rotate_copy,
+                }
             }
             (Tool::Polyline | Tool::InterpCrv, Some(start)) => {
                 if self.points.len() >= 3 && point.distance(start) < 1e-9 {
@@ -372,11 +437,12 @@ impl Drawing {
             let v = (local.dot(plane.y_axis) / spacing).round() * spacing;
             point = plane.point_at(u, v);
         }
-        if let Some(&anchor) = self
-            .points
-            .last()
-            .filter(|_| ortho && self.tool.draws_segments())
-        {
+        let anchor = if self.tool == Tool::Rotate {
+            self.points.first()
+        } else {
+            self.points.last()
+        };
+        if let Some(&anchor) = anchor.filter(|_| ortho && self.tool.draws_segments()) {
             let local = point - anchor;
             let u = local.dot(plane.x_axis);
             let v = local.dot(plane.y_axis);
@@ -407,6 +473,37 @@ impl Drawing {
         let stroke = egui::Stroke::new(1.4, color);
         let start = self.points.first().copied();
         let points: Vec<Vec3> = match (self.tool, start) {
+            (Tool::Rotate, Some(center)) => {
+                let normal = plane.normal();
+                let endpoint = planar_offset(center, point, normal);
+                if let Some(&reference) = self.points.get(1) {
+                    let reference = planar_offset(center, reference, normal);
+                    let angle = rotation_angle(reference, endpoint, normal);
+                    if let Some(label_position) = project.point(center + endpoint) {
+                        painter.text(
+                            label_position + egui::vec2(10.0, -10.0),
+                            egui::Align2::LEFT_BOTTOM,
+                            format!("{:.1}°", angle.to_degrees()),
+                            egui::FontId::proportional(13.0),
+                            color,
+                        );
+                    }
+                    std::iter::once(center)
+                        .chain((0..=24).map(|i| {
+                            center
+                                + Mat4::rotation_axis(
+                                    Vec3::ZERO,
+                                    normal,
+                                    angle * f64::from(i) / 24.0,
+                                )
+                                .transform_vector(reference)
+                        }))
+                        .chain([center])
+                        .collect()
+                } else {
+                    vec![center, center + endpoint]
+                }
+            }
             (Tool::Rectangle, Some(first)) => rectangle(first, point, plane)
                 .map(|corners| corners.into_iter().chain([first]).collect())
                 .unwrap_or_default(),
@@ -512,8 +609,18 @@ fn rectangle(start: Vec3, opposite: Vec3, plane: &Plane) -> Option<[Vec3; 4]> {
 }
 
 fn circle_radius(center: Vec3, point: Vec3, normal: Vec3) -> f64 {
+    planar_offset(center, point, normal).length()
+}
+
+fn planar_offset(center: Vec3, point: Vec3, normal: Vec3) -> Vec3 {
     let delta = point - center;
-    (delta - normal * delta.dot(normal)).length()
+    delta - normal * delta.dot(normal)
+}
+
+fn rotation_angle(start: Vec3, end: Vec3, normal: Vec3) -> f64 {
+    let start = start.normalized();
+    let end = end.normalized();
+    normal.dot(start.cross(end)).atan2(start.dot(end))
 }
 
 fn point_on_grid(plane: &Plane, project: &ViewportProjection, pointer: egui::Pos2) -> Option<Vec3> {
@@ -604,7 +711,7 @@ mod tests {
         let sources = BTreeSet::from([NodeId(1), NodeId(2)]);
         let mut drawing = Drawing {
             tool: Tool::Move,
-            translation_sources: sources.clone(),
+            transform_sources: sources.clone(),
             ..Drawing::default()
         };
         let scene = [
@@ -621,7 +728,7 @@ mod tests {
                 geom: SceneGeom::Point(Vec3::new(50.0, 50.0, 0.0)),
             },
         ];
-        drawing.accept_translation(&scene).unwrap();
+        drawing.accept_transform(&scene).unwrap();
         assert_eq!(drawing.points, [Vec3::new(1.0, 2.0, 0.0)]);
         let action = drawing
             .place(Vec3::new(4.0, 1.0, 0.0), &Plane::world_xy())
@@ -638,7 +745,7 @@ mod tests {
         let sources = BTreeSet::from([NodeId(4)]);
         let mut drawing = Drawing {
             tool: Tool::Copy,
-            translation_sources: sources.clone(),
+            transform_sources: sources.clone(),
             ..Drawing::default()
         };
         let plane = Plane::world_xy();
@@ -653,7 +760,35 @@ mod tests {
             assert!(action.preserves_selection());
             assert_eq!(action.command(), command);
         }
-        drawing.accept_translation(&[]).unwrap();
+        drawing.accept_transform(&[]).unwrap();
+        assert_eq!(drawing.tool, Tool::Select);
+    }
+
+    #[test]
+    fn viewport_rotate_uses_the_active_plane_normal_and_builds_a_copy() {
+        let sources = BTreeSet::from([NodeId(4)]);
+        let center = Vec3::new(3.0, 4.0, 5.0);
+        let plane = Plane {
+            origin: center,
+            x_axis: Vec3::Y,
+            y_axis: Vec3::Z,
+        };
+        let mut drawing = Drawing {
+            tool: Tool::Rotate,
+            transform_sources: sources.clone(),
+            rotate_copy: true,
+            ..Default::default()
+        };
+        assert_eq!(drawing.place(center, &plane).unwrap(), None);
+        assert!(drawing.place(center + Vec3::X, &plane).is_err());
+        assert_eq!(
+            drawing.place(center + Vec3::Y + Vec3::X, &plane).unwrap(),
+            None
+        );
+        assert!(drawing.place(center + Vec3::Y * 2.0, &plane).is_err());
+        let action = drawing.place(center + Vec3::Z, &plane).unwrap().unwrap();
+        assert_eq!(action.sources(), Some(&sources));
+        assert_eq!(action.command(), "Rotate3D 3 4 5 4 4 5 90 copy");
         assert_eq!(drawing.tool, Tool::Select);
     }
 

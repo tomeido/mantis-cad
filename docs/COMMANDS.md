@@ -102,6 +102,12 @@ Copy는 원본 미리보기도 유지합니다. 실패한 명령은 일부 노�
 [Rhino Move 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/move.htm),
 [Rhino Copy 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/copy.htm)
 
+뷰포트의 **Rotate** 도구는 활성 작업 평면에 수직인 축을 기준으로 선택 형상을 회전합니다.
+회전 중심을 클릭하거나 Enter로 선택 영역의 중심을 사용한 뒤, 시작 방향과 끝 방향을
+클릭합니다. 현재 각도가 화면에 표시됩니다. **Copy**를 켜면 원본도 표시됩니다.
+명령 창의 `Rotate 45`는 월드 Z축과 원점을 기준으로 회전합니다.
+[Rhino Rotate 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/rotate.htm)
+
 `InterpCrv`는 입력점 2~100개를 지나는 NURBS 곡선을 만듭니다. 기본 차수는 3이며
 `degree 5`로 바꿀 수 있습니다. 기본 매개변수 간격은 점 사이 거리를 사용하는 `knots chord`입니다.
 `knots uniform`은 일정한 간격을, `knots sqrtchrd`는 거리의 제곱근을 사용합니다.
