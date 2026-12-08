@@ -22,7 +22,7 @@ use mantis_kernel::{BBox, Curve, Mat4, Mesh, Plane, Vec3};
 pub use named_selections::NamedSelections;
 pub use named_views::NamedViewportViews;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -641,7 +641,7 @@ pub fn scene_byte_size(items: &[SceneItem]) -> usize {
 // ---------------------------------------------------------------------------
 
 /// Primitive mode of a batch, mapped to GL constants at draw time.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum BatchMode {
     Triangles,
     Lines,
@@ -748,11 +748,32 @@ impl Default for SceneStats {
     }
 }
 
+fn layer_batch<'a>(
+    standard: &'a mut CpuBatch,
+    colored: &'a mut BTreeMap<(BatchMode, [u8; 3]), CpuBatch>,
+    color: Option<[u8; 3]>,
+) -> &'a mut CpuBatch {
+    let Some([r, g, b]) = color else {
+        return standard;
+    };
+    colored
+        .entry((standard.mode, [r, g, b]))
+        .or_insert_with(|| {
+            let channel = |value| f32::from(value) / 255.0;
+            CpuBatch::new(
+                standard.mode,
+                [channel(r), channel(g), channel(b), 1.0],
+                standard.shaded,
+            )
+        })
+}
+
 /// Turn scene items into GPU-ready batches; selected nodes' geometry gets the
 /// highlight color.
 pub fn build_batches(
     items: &[SceneItem],
     selection: &BTreeSet<NodeId>,
+    layer_color: impl Fn(NodeId) -> Option<[u8; 3]>,
 ) -> (Vec<CpuBatch>, SceneStats) {
     let mut mesh_n = CpuBatch::new(BatchMode::Triangles, MESH_COLOR, true);
     let mut mesh_s = CpuBatch::new(BatchMode::Triangles, SELECTED_COLOR, true);
@@ -760,6 +781,7 @@ pub fn build_batches(
     let mut curve_s = CpuBatch::new(BatchMode::Lines, SELECTED_COLOR, false);
     let mut pts_n = CpuBatch::new(BatchMode::Points, POINT_COLOR, false);
     let mut pts_s = CpuBatch::new(BatchMode::Points, SELECTED_COLOR, false);
+    let mut colored = BTreeMap::new();
 
     let mut stats = SceneStats {
         triangles: 0,
@@ -770,12 +792,14 @@ pub fn build_batches(
 
     for item in items {
         let sel = selection.contains(&item.node);
+        let color = if sel { None } else { layer_color(item.node) };
         match &item.geom {
             SceneGeom::Mesh(m) => {
                 stats.triangles += m.triangle_count();
                 stats.vertices += m.vertex_count();
                 stats.bbox = stats.bbox.union(m.bbox());
-                if sel { &mut mesh_s } else { &mut mesh_n }.append_mesh(m);
+                let batch = if sel { &mut mesh_s } else { &mut mesh_n };
+                layer_batch(batch, &mut colored, color).append_mesh(m);
             }
             SceneGeom::Curve(c) => {
                 // A line is already exact with two endpoints. This also keeps
@@ -788,13 +812,15 @@ pub fn build_batches(
                 stats.vertices += pts.len();
                 stats.bbox = stats.bbox.union(BBox::from_points(&pts));
                 let closed = c.is_closed();
-                if sel { &mut curve_s } else { &mut curve_n }.append_strip_as_lines(&pts, closed);
+                let batch = if sel { &mut curve_s } else { &mut curve_n };
+                layer_batch(batch, &mut colored, color).append_strip_as_lines(&pts, closed);
             }
             SceneGeom::Point(p) => {
                 if p.is_finite() {
                     stats.vertices += 1;
                     stats.bbox.include(*p);
-                    if sel { &mut pts_s } else { &mut pts_n }.push_vertex(*p, Vec3::ZERO);
+                    let batch = if sel { &mut pts_s } else { &mut pts_n };
+                    layer_batch(batch, &mut colored, color).push_vertex(*p, Vec3::ZERO);
                 }
             }
         }
@@ -802,6 +828,7 @@ pub fn build_batches(
 
     let batches = [mesh_n, mesh_s, curve_n, curve_s, pts_n, pts_s]
         .into_iter()
+        .chain(colored.into_values())
         .filter(|b| !b.vertices.is_empty())
         .collect();
     (batches, stats)
@@ -1218,11 +1245,15 @@ impl ViewportPanel {
     /// Rebuild GPU batches from the current document state (call only when
     /// the scene actually changed).
     pub fn rebuild_scene(&mut self, doc: &Document, selection: &BTreeSet<NodeId>) {
-        let items = collect_scene(doc.display_graph(), &doc.last_eval, &self.object_visibility);
+        let graph = doc.display_graph();
+        let items = collect_scene(graph, &doc.last_eval, &self.object_visibility);
         if let Some(edges) = &mut self.edge_overlay {
             edges.refresh(&items);
         }
-        let (batches, stats) = build_batches(&items, selection);
+        let (batches, stats) = build_batches(&items, selection, |id| {
+            let layer = layers::membership(graph, graph.nodes.get(&id)?)?;
+            layers::color(graph, layer)
+        });
         self.stats = stats;
         self.drawing.refresh_snaps(&items);
         self.scene = items;
@@ -1506,6 +1537,11 @@ impl ViewportPanel {
                                         .on_hover_text("Toggle layer visibility").changed()
                                     {
                                         layer_visibility = Some((id, visible));
+                                    }
+                                    if let Some([r, g, b]) = layers::color(graph, id) {
+                                        let (rect, response) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+                                        ui.painter().rect_filled(rect, 2.0, egui::Color32::from_rgb(r, g, b));
+                                        response.on_hover_text(format!("#{r:02X}{g:02X}{b:02X}"));
                                     }
                                     if ui.add_enabled_ui(visible, |ui| {
                                         ui.selectable_label(current == Some(id), name)
@@ -2260,7 +2296,7 @@ mod tests {
             },
         ];
         let sel: BTreeSet<NodeId> = [nid(2)].into_iter().collect();
-        let (batches, stats) = build_batches(&items, &sel);
+        let (batches, stats) = build_batches(&items, &sel, |_| None);
         assert_eq!(stats.triangles, 24);
         // one normal mesh batch, one selected mesh batch, one selected point batch
         assert_eq!(batches.len(), 3);
@@ -2277,6 +2313,59 @@ mod tests {
                 assert!((i as usize) < b.vertex_count());
             }
         }
+    }
+
+    #[test]
+    fn layer_colors_batch_geometry_and_preserve_selection_highlights() {
+        let identity =
+            mantis_chain::Identity::from_secret_hex("layer tests", &"19".repeat(32)).unwrap();
+        let mut doc = Document::new(identity);
+        let mut viewport = ViewportPanel::new();
+        let empty = BTreeSet::new();
+        viewport
+            .layer_command(&mut doc, &empty, &["add", "Fixtures"])
+            .unwrap();
+        viewport
+            .layer_command(&mut doc, &empty, &["current", "Fixtures"])
+            .unwrap();
+        let layer = viewport.active_layer(&doc.graph).unwrap();
+        let items = [
+            SceneItem {
+                node: nid(1),
+                geom: SceneGeom::Point(Vec3::ZERO),
+            },
+            SceneItem {
+                node: nid(2),
+                geom: SceneGeom::Point(Vec3::X),
+            },
+            SceneItem {
+                node: nid(3),
+                geom: SceneGeom::Point(Vec3::Y),
+            },
+        ];
+        assert!(viewport
+            .layer_command(&mut doc, &empty, &["color", "Fixtures", "#short"])
+            .is_err());
+        viewport
+            .layer_command(&mut doc, &empty, &["color", "Fixtures", "#8040FF"])
+            .unwrap();
+        let color = [128.0 / 255.0, 64.0 / 255.0, 1.0, 1.0];
+        let (batches, _) = build_batches(&items, &BTreeSet::from([nid(2)]), |_| {
+            layers::color(&doc.graph, layer)
+        });
+        assert_eq!(batches.len(), 2);
+        assert!(batches
+            .iter()
+            .any(|batch| batch.color == color && batch.vertex_count() == 2));
+        assert!(batches
+            .iter()
+            .any(|batch| batch.color == SELECTED_COLOR && batch.vertex_count() == 1));
+        viewport
+            .layer_command(&mut doc, &empty, &["color", "Fixtures", "default"])
+            .unwrap();
+        assert!(layers::color(&doc.graph, layer).is_none());
+        doc.undo_pending().unwrap();
+        assert_eq!(layers::color(&doc.graph, layer), Some([128, 64, 255]));
     }
 
     #[test]
@@ -2333,7 +2422,7 @@ mod tests {
                 })),
             })
             .collect();
-        let (batches, stats) = build_batches(&items, &BTreeSet::new());
+        let (batches, stats) = build_batches(&items, &BTreeSet::new(), |_| None);
         assert_eq!(batches.len(), 1);
         let batch = &batches[0];
         assert_eq!(batch.mode, BatchMode::Lines);
@@ -2357,7 +2446,7 @@ mod tests {
             node: nid(1),
             geom: SceneGeom::Curve(circle),
         }];
-        let (batches, _) = build_batches(&items, &BTreeSet::new());
+        let (batches, _) = build_batches(&items, &BTreeSet::new(), |_| None);
         assert_eq!(batches.len(), 1);
         let b = &batches[0];
         assert_eq!(b.mode, BatchMode::Lines);

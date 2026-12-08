@@ -7,7 +7,10 @@ use std::collections::BTreeSet;
 pub(crate) const LAYER_COMPONENT: &str = "model_layer";
 pub(crate) const LAYER_MEMBERSHIP: &str = "__layer";
 const LAYER_HIDDEN: &str = "__layer_hidden";
+const LAYER_COLOR: &str = "__layer_color";
 const DEFAULT_LAYER: &str = "Default";
+const LAYER_HELP: &str =
+    "Use Layer add, current, show, hide, select, color, rename, or delete with a name.";
 
 fn is_definition(node: &Node) -> bool {
     node.type_name == LAYER_COMPONENT
@@ -35,6 +38,25 @@ pub(super) fn visible(graph: &Graph, layer: NodeId) -> bool {
         .and_then(|definition| definition.params.get(LAYER_HIDDEN))
         .and_then(ParamValue::as_bool)
         .unwrap_or(false)
+}
+
+fn parse_color(value: &str) -> Option<[u8; 3]> {
+    let digits = value.strip_prefix('#')?;
+    if digits.len() != 6 || !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let rgb = u32::from_str_radix(digits, 16).ok()?.to_be_bytes();
+    Some([rgb[1], rgb[2], rgb[3]])
+}
+
+pub(super) fn color(graph: &Graph, layer: NodeId) -> Option<[u8; 3]> {
+    let value = graph
+        .nodes
+        .get(&layer)?
+        .params
+        .get(LAYER_COLOR)?
+        .as_text()?;
+    parse_color(value)
 }
 
 pub(super) fn entries(graph: &Graph) -> Vec<(NodeId, String)> {
@@ -224,111 +246,133 @@ impl ViewportPanel {
         }
         let Some((action, words)) = args.split_first().filter(|(_, words)| !words.is_empty())
         else {
-            return Err(
-                "Use Layer add, current, show, hide, select, rename, or delete with a name.".into(),
-            );
+            return Err(LAYER_HELP.into());
         };
         let requested = words.join(" ");
-        let message =
-            match action.to_ascii_lowercase().as_str() {
-                "add" | "new" => {
-                    check_new_name(&doc.graph, &requested, None)?;
-                    let id = new_node_id();
-                    let x = doc
-                        .graph
-                        .nodes
-                        .values()
-                        .map(|node| node.pos.0 + 240.0)
-                        .fold(0.0_f32, f32::max);
-                    doc.apply_ops(vec![
-                        GraphOp::AddNode {
-                            id,
-                            type_name: LAYER_COMPONENT.into(),
-                            pos: (x, 0.0),
-                        },
-                        GraphOp::SetParam {
-                            id,
-                            key: "label".into(),
-                            value: ParamValue::Text(requested.clone()),
-                        },
-                    ])?;
-                    format!("Created layer ‘{requested}’.")
-                }
-                "current" => {
-                    let layer = lookup(doc.display_graph(), &requested)?;
-                    if layer.is_some_and(|id| !visible(doc.display_graph(), id)) {
-                        return Err("Show the layer before making it current.".into());
-                    }
-                    self.current_layer = layer;
-                    format!("Current layer is ‘{requested}’.")
-                }
-                "show" | "hide" => {
-                    let layer = lookup(doc.display_graph(), &requested)?
-                        .ok_or("The default layer is always visible.")?;
-                    return self.set_layer_visibility(
-                        doc,
-                        selection,
-                        layer,
-                        action.eq_ignore_ascii_case("show"),
-                    );
-                }
-                "select" => {
-                    let layer = lookup(doc.display_graph(), &requested)?;
-                    doc.evaluate();
-                    let graph = doc.display_graph();
-                    let selected: BTreeSet<_> =
-                        collect_scene(graph, &doc.last_eval, &self.object_visibility)
-                            .into_iter()
-                            .map(|item| item.node)
-                            .filter(|node| membership(graph, &graph.nodes[node]) == layer)
-                            .collect();
-                    let count = selected.len();
-                    return Ok((
-                        selected,
-                        format!("Selected {count} visible object(s) on ‘{requested}’."),
-                    ));
-                }
-                "rename" => {
-                    let split = words
-                        .iter()
-                        .position(|word| *word == "|")
-                        .ok_or("Use Layer rename Old name | New name.")?;
-                    let old_name = words[..split].join(" ");
-                    let new_name = words[split + 1..].join(" ");
-                    let id = lookup(&doc.graph, &old_name)?
-                        .ok_or("The default layer cannot be renamed.")?;
-                    check_new_name(&doc.graph, &new_name, Some(id))?;
-                    doc.apply_op(GraphOp::SetParam {
+        let message = match action.to_ascii_lowercase().as_str() {
+            "add" | "new" => {
+                check_new_name(&doc.graph, &requested, None)?;
+                let id = new_node_id();
+                let x = doc
+                    .graph
+                    .nodes
+                    .values()
+                    .map(|node| node.pos.0 + 240.0)
+                    .fold(0.0_f32, f32::max);
+                doc.apply_ops(vec![
+                    GraphOp::AddNode {
+                        id,
+                        type_name: LAYER_COMPONENT.into(),
+                        pos: (x, 0.0),
+                    },
+                    GraphOp::SetParam {
                         id,
                         key: "label".into(),
-                        value: ParamValue::Text(new_name.clone()),
+                        value: ParamValue::Text(requested.clone()),
+                    },
+                ])?;
+                format!("Created layer ‘{requested}’.")
+            }
+            "current" => {
+                let layer = lookup(doc.display_graph(), &requested)?;
+                if layer.is_some_and(|id| !visible(doc.display_graph(), id)) {
+                    return Err("Show the layer before making it current.".into());
+                }
+                self.current_layer = layer;
+                format!("Current layer is ‘{requested}’.")
+            }
+            "show" | "hide" => {
+                let layer = lookup(doc.display_graph(), &requested)?
+                    .ok_or("The default layer is always visible.")?;
+                return self.set_layer_visibility(
+                    doc,
+                    selection,
+                    layer,
+                    action.eq_ignore_ascii_case("show"),
+                );
+            }
+            "select" => {
+                let layer = lookup(doc.display_graph(), &requested)?;
+                doc.evaluate();
+                let graph = doc.display_graph();
+                let selected: BTreeSet<_> =
+                    collect_scene(graph, &doc.last_eval, &self.object_visibility)
+                        .into_iter()
+                        .map(|item| item.node)
+                        .filter(|node| membership(graph, &graph.nodes[node]) == layer)
+                        .collect();
+                let count = selected.len();
+                return Ok((
+                    selected,
+                    format!("Selected {count} visible object(s) on ‘{requested}’."),
+                ));
+            }
+            "color" => {
+                let (value, name) = words
+                    .split_last()
+                    .filter(|(_, name)| !name.is_empty())
+                    .ok_or("Use Layer color Name #RRGGBB or Layer color Name default.")?;
+                let requested = name.join(" ");
+                let id = lookup(&doc.graph, &requested)?.ok_or("Choose a named layer.")?;
+                let value = if value.eq_ignore_ascii_case("default") {
+                    String::new()
+                } else if parse_color(value).is_some() {
+                    value.to_ascii_lowercase()
+                } else {
+                    return Err("Use a hexadecimal color in the form #RRGGBB, or default.".into());
+                };
+                let current = doc.graph.nodes[&id]
+                    .params
+                    .get(LAYER_COLOR)
+                    .and_then(ParamValue::as_text)
+                    .unwrap_or_default();
+                if current != value {
+                    doc.apply_op(GraphOp::SetParam {
+                        id,
+                        key: LAYER_COLOR.into(),
+                        value: ParamValue::Text(value),
                     })?;
-                    format!("Renamed layer ‘{new_name}’.")
                 }
-                "delete" => {
-                    let id = lookup(&doc.graph, &requested)?
-                        .ok_or("The default layer cannot be deleted.")?;
-                    if doc
-                        .graph
-                        .nodes
-                        .values()
-                        .any(|node| membership(&doc.graph, node) == Some(id))
-                    {
-                        return Err("Move the layer’s objects before deleting it.".into());
-                    }
-                    doc.apply_op(GraphOp::RemoveNode { id })?;
-                    if self.current_layer == Some(id) {
-                        self.current_layer = None;
-                    }
-                    let mut selection = selection.clone();
-                    selection.remove(&id);
-                    return Ok((selection, format!("Deleted layer ‘{requested}’.")));
+                format!("Updated the color of layer ‘{requested}’.")
+            }
+            "rename" => {
+                let split = words
+                    .iter()
+                    .position(|word| *word == "|")
+                    .ok_or("Use Layer rename Old name | New name.")?;
+                let old_name = words[..split].join(" ");
+                let new_name = words[split + 1..].join(" ");
+                let id =
+                    lookup(&doc.graph, &old_name)?.ok_or("The default layer cannot be renamed.")?;
+                check_new_name(&doc.graph, &new_name, Some(id))?;
+                doc.apply_op(GraphOp::SetParam {
+                    id,
+                    key: "label".into(),
+                    value: ParamValue::Text(new_name.clone()),
+                })?;
+                format!("Renamed layer ‘{new_name}’.")
+            }
+            "delete" => {
+                let id = lookup(&doc.graph, &requested)?
+                    .ok_or("The default layer cannot be deleted.")?;
+                if doc
+                    .graph
+                    .nodes
+                    .values()
+                    .any(|node| membership(&doc.graph, node) == Some(id))
+                {
+                    return Err("Move the layer’s objects before deleting it.".into());
                 }
-                _ => return Err(
-                    "Use Layer add, current, show, hide, select, rename, or delete with a name."
-                        .into(),
-                ),
-            };
+                doc.apply_op(GraphOp::RemoveNode { id })?;
+                if self.current_layer == Some(id) {
+                    self.current_layer = None;
+                }
+                let mut selection = selection.clone();
+                selection.remove(&id);
+                return Ok((selection, format!("Deleted layer ‘{requested}’.")));
+            }
+            _ => return Err(LAYER_HELP.into()),
+        };
         Ok((selection.clone(), message))
     }
 }
