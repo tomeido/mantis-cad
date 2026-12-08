@@ -4,7 +4,7 @@
 //! ledger. Signing material deliberately lives in device settings instead of
 //! the portable workspace value.
 
-use crate::viewport::{Camera, CameraView, ConstructionPlanes, DrawingSettings};
+use crate::viewport::{Camera, CameraView, ConstructionPlanes, DrawingSettings, ObjectVisibility};
 use mantis_chain::Chain;
 use mantis_graph::{GraphOp, NodeId};
 use mantis_kernel::Vec3;
@@ -131,6 +131,8 @@ pub struct ViewMetadataV1 {
     pub ortho: bool,
     #[serde(default)]
     pub drawing_settings: DrawingSettings,
+    #[serde(default, skip_serializing_if = "ObjectVisibility::is_empty")]
+    pub object_visibility: ObjectVisibility,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

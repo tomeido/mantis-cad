@@ -173,6 +173,7 @@ impl MantisApp {
                 construction_planes: Default::default(),
                 ortho: false,
                 drawing_settings: Default::default(),
+                object_visibility: Default::default(),
             },
         };
         let catalog = WorkspaceCatalogV1 {
@@ -330,6 +331,7 @@ impl MantisApp {
         self.viewport.construction_planes = snapshot.view.construction_planes;
         self.viewport.ortho = snapshot.view.ortho;
         self.viewport.drawing_settings = snapshot.view.drawing_settings;
+        self.viewport.object_visibility = snapshot.view.object_visibility;
         self.last_selection.clear();
         self.sync = sync;
         self.sync.public_key = self.doc.identity.public_hex();
@@ -406,6 +408,7 @@ impl MantisApp {
                 construction_planes: self.viewport.construction_planes.clone(),
                 ortho: self.viewport.ortho,
                 drawing_settings: self.viewport.drawing_settings,
+                object_visibility: self.viewport.object_visibility.clone(),
             },
         }
     }
@@ -456,6 +459,7 @@ impl MantisApp {
                 construction_planes: self.viewport.construction_planes.clone(),
                 ortho: self.viewport.ortho,
                 drawing_settings: self.viewport.drawing_settings,
+                object_visibility: self.viewport.object_visibility.clone(),
             },
         }
     }
@@ -532,6 +536,7 @@ impl MantisApp {
         self.viewport.construction_planes = snapshot.view.construction_planes;
         self.viewport.ortho = snapshot.view.ortho;
         self.viewport.drawing_settings = snapshot.view.drawing_settings;
+        self.viewport.object_visibility = snapshot.view.object_visibility;
         self.last_selection.clear();
         if let Some(remote) = snapshot.remote {
             self.remote_attached = true;
@@ -586,6 +591,7 @@ impl MantisApp {
         self.viewport.construction_planes.clear();
         self.viewport.ortho = false;
         self.viewport.drawing_settings = Default::default();
+        self.viewport.object_visibility = Default::default();
         self.viewport.cancel_drawing();
         self.show_chain = true;
         self.remote_attached = false;
@@ -1577,7 +1583,7 @@ impl MantisApp {
                 ui.label("Save path (new file):");
                 ui.add(egui::TextEdit::singleline(&mut self.export_obj_path).desired_width(f32::INFINITY));
                 if ui.button("Save OBJ").clicked() {
-                    let result = crate::commands::visible_mesh_obj(&mut self.doc).and_then(|payload| {
+                    let result = crate::commands::visible_mesh_obj(&mut self.doc, &self.viewport.object_visibility).and_then(|payload| {
                         use std::io::Write as _;
                         let path = std::path::PathBuf::from(self.export_obj_path.trim());
                         if path.as_os_str().is_empty() { return Err("Enter a file path.".into()); }
@@ -1591,13 +1597,13 @@ impl MantisApp {
             }
             #[cfg(target_arch = "wasm32")]
             if ui.button("Download OBJ").clicked() {
-                self.export_obj_status = match crate::commands::visible_mesh_obj(&mut self.doc).and_then(|payload| crate::commands::download_obj(&payload)) {
+                self.export_obj_status = match crate::commands::visible_mesh_obj(&mut self.doc, &self.viewport.object_visibility).and_then(|payload| crate::commands::download_obj(&payload)) {
                     Ok(()) => "Download started: mantis-model.obj".into(),
                     Err(error) => error,
                 };
             }
             if ui.button("Copy OBJ text").clicked() {
-                match crate::commands::visible_mesh_obj(&mut self.doc) {
+                match crate::commands::visible_mesh_obj(&mut self.doc, &self.viewport.object_visibility) {
                     Ok(payload) => { ui.ctx().copy_text(payload); self.export_obj_status = "OBJ copied to clipboard.".into(); }
                     Err(error) => self.export_obj_status = error,
                 }
