@@ -228,8 +228,12 @@ pub fn sweep_two(
         };
         let bridge = Bridge::at(rails, [t, along_route(t, &stations, 0)])?;
         mesh.positions.push(bridge.start);
-        for i in 1..columns.len() - 1 {
-            let point = bridge.world(shapes[lower][i].lerp(shapes[upper][i], blend));
+        let interior = 1..columns.len() - 1;
+        for (&below, &above) in shapes[lower][interior.clone()]
+            .iter()
+            .zip(&shapes[upper][interior])
+        {
+            let point = bridge.world(below.lerp(above, blend));
             if !point.is_finite() {
                 return Err(
                     "Sweep2 produced a position outside the supported numeric range.".into(),
