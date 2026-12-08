@@ -525,6 +525,10 @@ const VIEW_COMMANDS: &[CommandSpec] = &[
         name: "NamedView", component: "", example: "NamedView save Detail",
         help: "Save, update, restore, or delete a named camera view with its construction plane.",
     },
+    CommandSpec {
+        name: "NamedSelections", component: "", example: "NamedSelections save Detail curves",
+        help: "Save, add to, replace, select, or delete a named set of visible objects.",
+    },
     CommandSpec { name: "SelAll", component: "", example: "SelAll", help: "Select all visible geometry." },
     CommandSpec { name: "SelNone", component: "", example: "SelNone", help: "Clear the selection." },
     CommandSpec { name: "Invert", component: "", example: "Invert", help: "Select visible geometry outside the current selection." },
@@ -780,6 +784,9 @@ impl CommandPalette {
                         selection: selection.clone(),
                         message,
                     }),
+                Ok((spec, options)) if spec.name == "NamedSelections" => viewport
+                    .named_selection_command(selection, &options)
+                    .map(|(selection, message)| CommandResult { selection, message }),
                 Ok(_) => execute_with_target(
                     doc,
                     selection,
@@ -2599,6 +2606,76 @@ mod tests {
             .select_objects(&point, "SelNone", &[])
             .unwrap()
             .is_empty());
+        assert_eq!(d.graph, before);
+    }
+
+    #[test]
+    fn named_selections_round_trip_and_restore_only_visible_members() {
+        use crate::viewport::ViewportPanel;
+        use crate::workspace::ViewMetadataV1;
+
+        let mut d = doc();
+        let line = run(&mut d, &BTreeSet::new(), "Line 0 0 0 2 0 0");
+        let point = run(&mut d, &BTreeSet::new(), "Point 0 3 0");
+        let both = line.union(&point).copied().collect();
+        let before = d.graph.clone();
+        d.evaluate();
+        let mut viewport = ViewportPanel::new();
+        viewport.rebuild_scene(&d, &line);
+        let saved = ["save", "Fixture", "layout"];
+        viewport.named_selection_command(&line, &saved).unwrap();
+        assert!(viewport.named_selection_command(&point, &saved).is_err());
+        viewport
+            .named_selection_command(&point, &["add", "fixture", "Layout"])
+            .unwrap();
+
+        let view = ViewMetadataV1 {
+            named_selections: viewport.named_selections,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&view).unwrap();
+        let view: ViewMetadataV1 = serde_json::from_str(&json).unwrap();
+        view.named_selections.validate().unwrap();
+        viewport.named_selections = view.named_selections;
+        let select = ["select", "FIXTURE", "LAYOUT"];
+        assert_eq!(
+            viewport.named_selection_command(&line, &select).unwrap().0,
+            both
+        );
+        assert!(viewport
+            .named_selection_command(&line, &["list"])
+            .unwrap()
+            .1
+            .contains("Fixture layout"));
+
+        viewport
+            .change_object_visibility(&d, &point, "Hide", &[])
+            .unwrap();
+        assert_eq!(
+            viewport.named_selection_command(&both, &select).unwrap().0,
+            line
+        );
+        assert!(viewport
+            .named_selection_command(&point, &["replace", "Fixture", "layout"])
+            .is_err());
+        viewport
+            .change_object_visibility(&d, &line, "Show", &[])
+            .unwrap();
+        assert_eq!(
+            viewport.named_selection_command(&line, &select).unwrap().0,
+            both
+        );
+        viewport
+            .named_selection_command(&point, &["replace", "Fixture", "layout"])
+            .unwrap();
+        assert_eq!(
+            viewport.named_selection_command(&line, &select).unwrap().0,
+            point
+        );
+        viewport
+            .named_selection_command(&line, &["delete", "Fixture", "layout"])
+            .unwrap();
+        assert!(viewport.named_selection_command(&line, &select).is_err());
         assert_eq!(d.graph, before);
     }
 

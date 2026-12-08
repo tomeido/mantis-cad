@@ -67,6 +67,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 그리드·각도 설정 | `Grid 0.5`, `OrthoAngle 30` | 그리드와 스냅 간격, 직교 모드의 각도 간격 설정 |
 | 객체 숨기기·격리 | `Hide`, `Show`, `Isolate`, `Unisolate` | 작업 중 뷰포트에 표시할 형상 제어 |
 | 객체 선택 | `SelAll`, `SelCrv`, `SelPt` | 전체 또는 형상 종류별로 표시된 객체 선택 |
+| 이름 있는 선택 | `NamedSelections save Fixture curves` | 표시된 선택 객체를 저장하고 다시 선택 |
 | 이름 있는 뷰 | `NamedView save Detail` | 카메라의 시점·확대 상태와 작업 평면을 저장 |
 | 뷰 확대·맞추기 | `Zoom Selected`, `Zoom Extents`, `Zoom Factor 2` | 선택 형상이나 전체 표시 형상에 맞추거나 지정 배율로 확대 |
 | 작업 평면 투영 | `ProjectToCPlane`, `ProjectToCPlane xy` | 점·곡선·메시를 현재 작업 평면 또는 지정한 세계 평면에 직교 투영 |
@@ -132,6 +133,12 @@ Copy는 원본 미리보기도 유지합니다. 실패한 명령은 일부 노�
 개인 노드는 조건에 맞는 형상이 하나라도 있으면 선택됩니다. `Invert`는 표시된 객체 중
 현재 선택에 포함되지 않은 객체를 선택하고, `SelNone`은 선택을 비웁니다.
 [Rhino 선택 명령 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/selection_commands.htm)
+
+`NamedSelections save Fixture curves`는 현재 선택을 이 기기의 작업 공간에 저장합니다.
+뷰포트의 **Selections** 메뉴 또는 `NamedSelections select Fixture curves`로 표시된
+구성원을 다시 선택합니다. `add`로 현재 선택을 합치고 `replace`로 대체할 수 있습니다.
+`list`는 이름 목록을 표시하고 `delete`는 선택 세트를 삭제합니다.
+[Rhino NamedSelections 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/namedselections.htm)
 
 `NamedView save Fixture Top`은 현재 카메라와 작업 평면을 작업 공간에 저장합니다.
 뷰 드롭다운에서 저장된 뷰를 선택하거나 `NamedView restore Fixture Top`으로 복원합니다.
@@ -378,7 +385,7 @@ Y축 쪽의 점으로 사용해 현재 뷰의 작업 평면을 설정합니다. 
 
 ## Grasshopper식 노드
 
-**103종의 명령과 125종의 컴포넌트**를 제공합니다.
+**104종의 명령과 125종의 컴포넌트**를 제공합니다.
 캔버스 추가 메뉴에서 이름 또는 카테고리로 검색하고 출력 포트를 입력 포트에 연결합니다.
 
 | 새 컴포넌트 ID | 기능 |
