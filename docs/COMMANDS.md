@@ -33,6 +33,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 곡선 연장 | `Extend 2 both` | 열린 곡선의 시작점·끝점 또는 양쪽을 모델 단위 길이만큼 연장 |
 | 곡선 구간 추출·분할 | `SubCrv 0.2 0.8`, `SplitCurve 0.5` | 선택 곡선의 0~1 매개변수로 구간을 남기거나 두 토막으로 분할 |
 | 곡선 연결·분해 | `Join 0.001`, `Explode` | 선택 곡선의 끝점 연결 또는 폴리라인·복합 곡선의 세그먼트 분리 |
+| 곡선 재구성 | `Rebuild 12 3` | 제어점 12개와 차수 3의 NURBS 곡선으로 근사 |
 | 원·호 | `Circle 5`, `Arc 5 0 180` | 원점의 XY 평면, 반지름·각도 |
 | 세 점으로 원·호 만들기 | `Circle3Pt`, `Arc3Pt` | 임의 평면의 세 점을 지나는 원 또는 호 생성 |
 | 타원·정다각형 | `Ellipse 5 3`, `Polygon 6 5 circumscribed` | 두 반축의 유리 곡선 또는 닫힌 정다각형 생성 |
@@ -116,6 +117,12 @@ Copy는 원본 미리보기도 유지합니다. 실패한 명령은 일부 노�
 직선·원·호는 해석적 형상을 유지하고, 차수 1–25인 NURBS 오프셋은 공차에 따라 표본 간격을 조절한
 폴리라인으로 생성합니다. 안쪽 코너는 인접 오프셋 구간의 교차점에서 자릅니다.
 서로 떨어진 구간에 생기는 자체 교차는 후속 `Trim`·`Split` 연산에서 다룰 수 있습니다.
+
+`Rebuild 12 3`은 선택한 곡선을 제어점 12개와 차수 3의 균일 NURBS 곡선으로
+근사합니다. 닫힌 곡선은 주기 스플라인으로 만들고 열린 곡선은 양 끝점을 유지합니다.
+`Rebuild 12 3 1`은 열린 곡선의 양 끝 접선 방향도 유지합니다. 차수는 1–11이며
+제어점 수는 차수보다 커야 하고 최대 100개입니다. 그래프의 편차 출력은 같은
+매개변수에서 표본을 비교한 최대 거리입니다.
 
 `Fillet`과 `Chamfer`는 같은 평면에 놓인 두 직선 사이의 코너를 편집합니다.
 예를 들어 `Line 5 0 0 0 0 0`과 `Line 0 5 0 0 0 0`을 선택하면
@@ -268,7 +275,7 @@ CATIA식 모델 탐색·주요 치수 편집과 Alias식 제브라·곡선 품�
 
 ## Grasshopper식 노드
 
-**79종의 명령과 119종의 컴포넌트**를 제공합니다.
+**80종의 명령과 120종의 컴포넌트**를 제공합니다.
 캔버스 추가 메뉴에서 이름 또는 카테고리로 검색하고 출력 포트를 입력 포트에 연결합니다.
 
 | 새 컴포넌트 ID | 기능 |
@@ -280,6 +287,7 @@ CATIA식 모델 탐색·주요 치수 편집과 Alias식 제브라·곡선 품�
 | `end_points` | 곡선의 시작점·끝점 출력 |
 | `offset_curve` | 평면에서 부호 있는 거리와 코너 방식으로 곡선 복제 |
 | `offset_mesh` | 부호 있는 거리만큼 메시 꼭짓점을 법선 방향으로 이동하고 선택적으로 옆면 생성 |
+| `rebuild_curve` | 제어점 수·차수를 지정한 NURBS 근사 곡선과 표본 편차 출력 |
 | `intersect_curves` | 곡선 쌍의 교차점과 겹치는 구간 출력 |
 | `split_with_cutters` | 대상 곡선을 다른 곡선과의 교차점에서 분할 |
 | `trim_with_cutters` | 대상 곡선의 매개변수로 선택한 구간 제거 |
@@ -347,6 +355,7 @@ Sweep1은 단면의 방향을 레일을 따라 운반해 메시를 만듭니다.
 [Extend](https://docs.mcneel.com/rhino/8/help/en-us/commands/extend.htm),
 [Cap](https://docs.mcneel.com/rhino/8/help/en-us/commands/cap.htm),
 [OffsetMesh](https://docs.mcneel.com/rhino/8/help/en-us/commands/offsetmesh.htm),
+[Rebuild](https://docs.mcneel.com/rhino/8/help/en-us/commands/rebuild.htm),
 [Contour·Section](https://docs.mcneel.com/rhino/8/help/en-us/commands/contour.htm),
 [DupBorder](https://docs.mcneel.com/rhino/8/help/en-us/commands/dupborder.htm),
 [ExtractWireframe](https://docs.mcneel.com/rhino/8/help/en-us/commands/extractwireframe.htm),

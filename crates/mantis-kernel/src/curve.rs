@@ -17,6 +17,8 @@ mod cutter;
 #[path = "curve_intersection.rs"]
 mod intersection;
 pub use cutter::cut_curve;
+#[path = "curve_rebuild.rs"]
+mod rebuild;
 #[path = "curve_trim.rs"]
 mod trim;
 pub use intersection::{curve_intersections, CurveIntersection};
