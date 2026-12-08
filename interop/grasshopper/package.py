@@ -5,9 +5,9 @@ from pathlib import Path
 import shutil
 import tarfile
 import tempfile
+import tomllib
 import zipfile
 
-VERSION = "0.2.0"
 ROOT = Path(__file__).resolve().parent
 
 INSTALL_SH = '''#!/bin/sh
@@ -148,12 +148,14 @@ def main():
     if not (args.published / executable).is_file():
         raise RuntimeError(f"Published helper is missing {executable}")
     args.output.mkdir(parents=True, exist_ok=True)
-    name = f"mantis-cad-{VERSION}-grasshopper-{args.platform}-x86_64"
+    with (ROOT.parents[1] / "Cargo.toml").open("rb") as manifest:
+        version = tomllib.load(manifest)["workspace"]["package"]["version"]
+    name = f"mantis-cad-{version}-grasshopper-{args.platform}-x86_64"
     with tempfile.TemporaryDirectory(prefix="mantis-gh-package-") as temp:
         folder = Path(temp) / name
         shutil.copytree(args.published, folder / "compat/grasshopper", symlinks=True)
         payload = folder / "compat/grasshopper"
-        (payload / ".mantis-gh-pack").write_text(f"MantisCAD Grasshopper archive pack {VERSION}\n")
+        (payload / ".mantis-gh-pack").write_text(f"MantisCAD Grasshopper archive pack {version}\n")
         shutil.copyfile(ROOT / "README.md", folder / "README.md")
         if args.platform == "windows":
             (payload / "uninstall.ps1").write_text(UNINSTALL_PS1, encoding="utf-8")

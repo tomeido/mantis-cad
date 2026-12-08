@@ -4,6 +4,7 @@
 //! Everything here must compile for wasm32-unknown-unknown.
 
 pub mod curve;
+pub mod curve_offset;
 pub mod curve_quality;
 pub mod math;
 pub mod mesh;

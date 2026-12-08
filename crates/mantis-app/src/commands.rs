@@ -101,6 +101,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "remove the target part containing this 0–1 parameter; the other selected curves are cutters",
     },
     CommandSpec {
+        name: "Offset",
+        component: "offset_curve",
+        example: "Offset -1 round",
+        help: "selected planar curves; signed distance, optional sharp/round/chamfer/smooth/open and tolerance",
+    },
+    CommandSpec {
         name: "Circle",
         component: "circle",
         example: "Circle 5",
@@ -672,6 +678,16 @@ fn execute_with_target(
             Err(format!("Usage: {} — {}", spec.example, spec.help))
         }
     };
+    let offset_style = if spec.name == "Offset" {
+        arity(&[1, 2, 3])?;
+        let text = args.get(1).copied().unwrap_or("sharp");
+        ["sharp", "round", "chamfer", "smooth", "open"]
+            .iter()
+            .position(|style| style.eq_ignore_ascii_case(text))
+            .ok_or("Offset corner must be sharp, round, chamfer, smooth, or open.")?
+    } else {
+        0
+    };
     let nums = if spec.name == "Mirror" {
         arity(&[0, 1])?;
         if args
@@ -683,7 +699,9 @@ fn execute_with_target(
         Vec::new()
     } else {
         args.iter()
-            .map(|v| {
+            .enumerate()
+            .filter(|(index, _)| spec.name != "Offset" || *index != 1)
+            .map(|(_, v)| {
                 v.parse::<f64>()
                     .ok()
                     .filter(|n| n.is_finite() && n.abs() <= 1.0e9)
@@ -694,6 +712,7 @@ fn execute_with_target(
     match spec.name {
         "Point" | "Box" | "Arc" | "Move" | "Copy" | "Series" | "Range" => arity(&[3])?,
         "Line" => arity(&[6])?,
+        "Offset" => {}
         "SubCrv" => arity(&[2])?,
         "MeshTrimPlane" => arity(&[6, 7])?,
         "MeshSplitPlane" => arity(&[6])?,
@@ -845,7 +864,7 @@ fn execute_with_target(
         None
     };
     let curve_edit =
-        matches!(spec.name, "Join" | "Explode" | "SplitCurve") || by_cutter || intersect;
+        matches!(spec.name, "Join" | "Explode" | "SplitCurve" | "Offset") || by_cutter || intersect;
     let sources: Vec<Option<NodeId>> = if creation {
         vec![None]
     } else if let Some(target) = target {
@@ -868,6 +887,15 @@ fn execute_with_target(
             recipe.wire(selected[1], id, 1);
         }
         match spec.name {
+            "Offset" => {
+                recipe.number(id, 1, nums[0], "signed offset distance");
+                if offset_style != 0 {
+                    recipe.number(id, 2, offset_style as f64, "corner style");
+                }
+                if let Some(tolerance) = nums.get(1) {
+                    recipe.number(id, 3, *tolerance, "offset tolerance");
+                }
+            }
             "Intersect" => {
                 if let Some(tolerance) = nums.first() {
                     recipe.number(id, 1, *tolerance, "intersection tolerance");
@@ -1367,6 +1395,26 @@ mod tests {
             .selection
             .iter()
             .all(|id| d.last_eval.outputs[id][0].as_curve().is_some()));
+    }
+
+    #[test]
+    fn offset_keeps_original_and_records_corner_and_distance() {
+        let mut d = doc();
+        let original = run(&mut d, &BTreeSet::new(), "Rectangle 4 3");
+        let before = d.graph.clone();
+        assert!(execute(&mut d, &original, "Offset 0 round").is_err());
+        assert_eq!(d.graph, before);
+
+        let selection = run(&mut d, &original, "Offset -1 round 0.001");
+        let Value::List(offsets) = first(&mut d, &selection) else {
+            panic!()
+        };
+        assert!(matches!(offsets.as_slice(), [Value::Curve(c)] if c.is_closed()));
+        let bounds = offsets[0].as_curve().unwrap().bbox();
+        assert!(bounds.min.distance(Vec3::new(-1.0, -1.0, 0.0)) < 1e-12);
+        assert!(d.graph.nodes[original.first().unwrap()].preview());
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, before);
     }
 
     #[test]
