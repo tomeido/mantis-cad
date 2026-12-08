@@ -316,6 +316,21 @@ impl Plane {
     pub fn world_xy() -> Plane {
         Plane::world_xy_at(Vec3::ZERO)
     }
+    /// An orthonormal plane from its origin, a point on X, and a point
+    /// toward its positive Y side.
+    pub fn from_points(origin: Vec3, x_point: Vec3, y_point: Vec3) -> Option<Plane> {
+        if !origin.is_finite() || !x_point.is_finite() || !y_point.is_finite() {
+            return None;
+        }
+        let x_axis = (x_point - origin).normalized();
+        let guide = (y_point - origin).normalized();
+        let normal = x_axis.cross(guide).normalized();
+        (normal != Vec3::ZERO).then_some(Plane {
+            origin,
+            x_axis,
+            y_axis: normal.cross(x_axis).normalized(),
+        })
+    }
     /// Plane from origin + normal; x/y axes chosen deterministically.
     pub fn from_normal(origin: Vec3, normal: Vec3) -> Plane {
         let n = normal.normalized();

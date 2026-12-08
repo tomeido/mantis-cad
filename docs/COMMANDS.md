@@ -56,10 +56,11 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 평면 | `PlanarSrf` | 선택한 닫힌 평면 곡선 |
 | 이동·복사 | `Move 10 0 0`, `Copy 10 0 0` | 선택 형상, XYZ 이동량 |
 | 회전·배율 | `Rotate 45`, `Scale 2` | 원점·Z축 기준 회전, 원점 기준 균일 배율 |
+| 3차원 회전 | `Rotate3D 1 2 3 1 3 3 90` | 두 점을 잇는 임의 축을 중심으로 90도 회전 |
 | 방향별 배율 | `Scale1D 2 x`, `Scale2D 2 xy`, `ScaleNU 2 3 1` | 한 축, 한 평면, 또는 세 축에 서로 다른 배율 적용 |
 | 거리·각도·곡률 반지름 | `Distance`, `Angle`, `Radius 0.5` | 두 점 사이 거리, 두 방향 사이 각도, 곡선 위치의 곡률 반지름 측정 |
 | 기준점 정렬 | `Orient`, `Orient3Pt` | 기준점과 목표점으로 선택 형상의 위치와 방향 맞추기 |
-| 대칭 | `Mirror yz` | 원점을 지나는 `xy`, `xz`, `yz` 평면 |
+| 대칭 | `Mirror yz`, `Mirror 3Point 2 0 0 2 1 0 2 0 1` | 세계 평면 또는 세 점으로 정한 평면을 기준으로 대칭 |
 | 작업 평면 설정 | `CPlane 3Point 0 0 1 1 0 1 0 1 2` | 현재 뷰의 그리드를 세 점으로 설정 |
 | 직교 그리기 | `Ortho on`, `Ortho off` | 선과 폴리라인을 작업 평면의 축 방향으로 그리기 |
 | 작업 평면 투영 | `ProjectToCPlane`, `ProjectToCPlane xy` | 점·곡선·메시를 현재 작업 평면 또는 지정한 세계 평면에 직교 투영 |
@@ -212,6 +213,10 @@ Loft의 단면 순서는 노드 위치의 위→아래, 같은 높이에서는 �
 비균일 배율로 타원이 된 원과 호는 유리 NURBS 곡선으로 저장됩니다. `Scale Axes`
 컴포넌트에 임의 방향의 평면을 연결하면 그 평면의 좌표축을 기준으로 조절할 수 있습니다.
 
+`Rotate3D 1 2 3 1 3 3 90`은 두 좌표를 지나는 축을 따라 오른손 방향으로
+90도 회전합니다. `Mirror 3Point 2 0 0 2 1 0 2 0 1`은 세 좌표가 정하는 평면
+`X = 2`를 기준으로 대칭합니다. 두 명령 모두 끝에 `copy`를 추가하면 원본도 표시합니다.
+
 `Orient 0 0 0 1 0 0 5 0 0 5 2 0`은 첫 기준점을 `(5, 0, 0)`으로 옮기고,
 기준 X 방향을 목표 Y 방향에 맞춥니다. 기본 `3d` 모드는 목표점 사이 길이에 맞춰
 균일 배율을 적용합니다. `1d`는 기준 방향만 조절하고 `none`은 원래 크기를 유지합니다.
@@ -299,7 +304,7 @@ X축 또는 Y축 방향으로 제한합니다. `Shift`를 누르는 동안 직�
 
 ## Grasshopper식 노드
 
-**83종의 명령과 121종의 컴포넌트**를 제공합니다.
+**84종의 명령과 121종의 컴포넌트**를 제공합니다.
 캔버스 추가 메뉴에서 이름 또는 카테고리로 검색하고 출력 포트를 입력 포트에 연결합니다.
 
 | 새 컴포넌트 ID | 기능 |
@@ -383,6 +388,8 @@ Sweep1은 단면의 방향을 레일을 따라 운반해 메시를 만듭니다.
 [Rebuild](https://docs.mcneel.com/rhino/8/help/en-us/commands/rebuild.htm),
 [Area](https://docs.mcneel.com/rhino/8/help/en-us/commands/area.htm),
 [AreaCentroid](https://docs.mcneel.com/rhino/8/help/en-us/commands/areacentroid.htm),
+[Rotate3D](https://docs.mcneel.com/rhino/8/help/en-us/commands/rotate3d.htm),
+[Mirror](https://docs.mcneel.com/rhino/8/help/en-us/commands/mirror.htm),
 [Contour·Section](https://docs.mcneel.com/rhino/8/help/en-us/commands/contour.htm),
 [DupBorder](https://docs.mcneel.com/rhino/8/help/en-us/commands/dupborder.htm),
 [ExtractWireframe](https://docs.mcneel.com/rhino/8/help/en-us/commands/extractwireframe.htm),
