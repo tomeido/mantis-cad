@@ -9,6 +9,7 @@ mod drawing;
 mod edge_overlay;
 pub(crate) mod groups;
 pub(crate) mod layers;
+mod move_handles;
 mod named_selections;
 mod named_views;
 mod snapping;
@@ -21,6 +22,7 @@ use edge_overlay::EdgeOverlay;
 use mantis_graph::{EvalOutput, Graph, NodeId, Value};
 use mantis_kernel::solid::MeshEdgeKind;
 use mantis_kernel::{BBox, Curve, Mat4, Mesh, Plane, Vec3};
+use move_handles::MoveHandles;
 pub use named_selections::NamedSelections;
 pub use named_views::NamedViewportViews;
 use serde::{Deserialize, Serialize};
@@ -34,6 +36,7 @@ pub struct DrawingSettings {
     pub snap_spacing: f64,
     pub ortho_angle: f64,
     pub show_grid: bool,
+    pub show_move_handles: bool,
 }
 
 impl Default for DrawingSettings {
@@ -43,6 +46,7 @@ impl Default for DrawingSettings {
             snap_spacing: 1.0,
             ortho_angle: 90.0,
             show_grid: true,
+            show_move_handles: false,
         }
     }
 }
@@ -1213,6 +1217,8 @@ pub struct ViewportPanel {
     pub named_selections: NamedSelections,
     edge_overlay: Option<EdgeOverlay>,
     drawing: Drawing,
+    move_handles: MoveHandles,
+    selection_bbox: BBox,
     pub shared: Arc<Mutex<ViewportShared>>,
     pub stats: SceneStats,
     surface_display: SurfaceDisplay,
@@ -1235,6 +1241,8 @@ impl ViewportPanel {
             named_selections: NamedSelections::default(),
             edge_overlay: None,
             drawing: Drawing::default(),
+            move_handles: MoveHandles::default(),
+            selection_bbox: BBox::EMPTY,
             shared: ViewportShared::new(),
             stats: SceneStats::default(),
             surface_display: SurfaceDisplay::default(),
@@ -1257,6 +1265,7 @@ impl ViewportPanel {
             layers::color(graph, layer)
         });
         self.stats = stats;
+        self.selection_bbox = selection_bounds(&items, selection);
         self.drawing.refresh_snaps(&items);
         self.scene = items;
         if let Ok(mut s) = self.shared.lock() {
@@ -1558,11 +1567,18 @@ impl ViewportPanel {
                     });
                 });
             }
+            if self.drawing.tool == Tool::Select {
+                ui.add_enabled_ui(editable, |ui| {
+                    ui.toggle_value(&mut self.drawing_settings.show_move_handles, "Move handles")
+                })
+                .inner
+                .on_hover_text("Drag a labeled axis handle to move the selection");
+            }
         });
         if let Some(name) = named_view {
             let _ = self.named_view_command(&["restore", &name]);
         } else if previous_view != self.camera.view {
-            self.drawing.cancel();
+            self.cancel_drawing();
         }
         if let Some(name) = named_construction_plane {
             let _ = self.named_cplane_command(&["restore", &name]);
@@ -1586,6 +1602,14 @@ impl ViewportPanel {
         }
         let project = ViewportProjection::new(&self.camera, rect);
         let drawing = self.drawing.tool != Tool::Select;
+        let move_frame = (editable
+            && !drawing
+            && self.drawing_settings.show_move_handles
+            && !self.selection_bbox.is_empty())
+        .then_some((self.selection_bbox, plane));
+        let (moving, movement) =
+            self.move_handles
+                .interact(ui, &response, &project, move_frame, &self.scene, selection);
         let enter = (self.drawing.tool.accepts_point_sequence()
             || (self.drawing.tool.transforms_objects()
                 && !matches!(self.drawing.tool, Tool::Mirror | Tool::SetPoint)))
@@ -1595,6 +1619,8 @@ impl ViewportPanel {
             Some(ViewportEvent::SetLayerVisibility { layer, visible })
         } else if let Some(selection) = named_selection {
             Some(ViewportEvent::RestoreSelection(selection))
+        } else if let Some(movement) = movement {
+            Some(ViewportEvent::Draw(movement))
         } else if enter && self.drawing.tool.accepts_point_sequence() {
             self.drawing.finish_sequence().map(ViewportEvent::Draw)
         } else if enter {
@@ -1605,7 +1631,7 @@ impl ViewportPanel {
         } else {
             None
         };
-        if event.is_none() && response.clicked_by(egui::PointerButton::Primary) {
+        if !moving && event.is_none() && response.clicked_by(egui::PointerButton::Primary) {
             if let Some(pointer) = response.interact_pointer_pos() {
                 if drawing {
                     event = match self.drawing.candidate(
@@ -1631,18 +1657,20 @@ impl ViewportPanel {
                 }
             }
         }
-        if response.dragged_by(egui::PointerButton::Middle)
-            || (response.dragged_by(egui::PointerButton::Primary)
-                && (shift || !self.camera.view.is_perspective()))
-        {
-            let d = response.drag_delta();
-            self.camera
-                .pan(d.x as f64, d.y as f64, rect.height() as f64);
-        } else if response.dragged_by(egui::PointerButton::Primary) {
-            let d = response.drag_delta();
-            self.camera.orbit(d.x as f64, d.y as f64);
+        if !moving {
+            if response.dragged_by(egui::PointerButton::Middle)
+                || (response.dragged_by(egui::PointerButton::Primary)
+                    && (shift || !self.camera.view.is_perspective()))
+            {
+                let d = response.drag_delta();
+                self.camera
+                    .pan(d.x as f64, d.y as f64, rect.height() as f64);
+            } else if response.dragged_by(egui::PointerButton::Primary) {
+                let d = response.drag_delta();
+                self.camera.orbit(d.x as f64, d.y as f64);
+            }
         }
-        if response.hovered() {
+        if !moving && response.hovered() {
             let scroll = ui.input(|i| i.raw_scroll_delta.y);
             if scroll.abs() > 0.0 {
                 self.camera.dolly(-scroll as f64);
@@ -1745,12 +1773,17 @@ impl ViewportPanel {
             }) {
                 self.drawing.preview(&painter, &project, candidate, &plane);
             }
+        } else if let Some((bbox, plane)) = move_frame {
+            let project = ViewportProjection::new(&self.camera, rect);
+            self.move_handles
+                .paint(&painter, &project, bbox, plane, response.hover_pos());
         }
         event
     }
 
     pub fn cancel_drawing(&mut self) {
         self.drawing.cancel();
+        self.move_handles.cancel();
     }
 
     pub fn construction_plane(&self) -> Plane {
@@ -1764,6 +1797,25 @@ impl ViewportPanel {
         let plane = construction_plane::from_command(options, self.construction_plane())?;
         self.apply_construction_plane(plane);
         Ok(())
+    }
+
+    pub fn set_move_handles(&mut self, options: &[&str]) -> Result<String, String> {
+        let enabled = match options {
+            [] => !self.drawing_settings.show_move_handles,
+            [value] if value.eq_ignore_ascii_case("on") => true,
+            [value] if value.eq_ignore_ascii_case("off") => false,
+            _ => return Err("Use Gumball on or Gumball off.".into()),
+        };
+        self.drawing_settings.show_move_handles = enabled;
+        if !enabled {
+            self.move_handles.cancel();
+        }
+        Ok(if enabled {
+            "Move handles on."
+        } else {
+            "Move handles off."
+        }
+        .into())
     }
 
     fn apply_construction_plane(&mut self, plane: Option<Plane>) {

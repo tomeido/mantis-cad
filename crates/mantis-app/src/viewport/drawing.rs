@@ -1206,6 +1206,7 @@ mod tests {
             snap_spacing: 0.25,
             ortho_angle: 30.0,
             show_grid: false,
+            ..DrawingSettings::default()
         };
         let cursor = project.point(Vec3::new(0.64, 1.12, 0.0)).unwrap();
         assert_eq!(

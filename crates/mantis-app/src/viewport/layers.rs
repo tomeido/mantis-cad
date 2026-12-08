@@ -98,6 +98,7 @@ pub(crate) fn visibility_op(id: NodeId, visible: bool) -> GraphOp {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn color_op(id: NodeId, color: [u8; 3]) -> GraphOp {
     let [red, green, blue] = color;
     GraphOp::SetParam {

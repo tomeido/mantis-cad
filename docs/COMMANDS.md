@@ -64,6 +64,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 파이프 | `Pipe 0.5` | 선택한 경로 곡선, 관반지름 |
 | 평면 | `PlanarSrf`, `PlanarSrf 128` | 닫힌 경계로 면을 만들고 내부 루프는 구멍으로 처리 |
 | 이동·복사 | `Move 10 0 0`, `Copy 10 0 0` | 선택 형상, XYZ 이동량 |
+| 뷰포트 이동 핸들 | `Gumball on`, `Gumball off` | 선택한 객체를 작업 평면의 X·Y·Z 축 방향으로 끌어 이동 |
 | 회전·배율 | `Rotate 45`, `Scale 2` | 원점·Z축 기준 회전, 균일 배율과 선택적 중심 지정 |
 | 3차원 회전 | `Rotate3D 1 2 3 1 3 3 90` | 두 점을 잇는 임의 축을 중심으로 90도 회전 |
 | 방향별 배율 | `Scale1D 2 x`, `Scale2D 2 xy`, `ScaleNU 2 3 1` | 한 축, 한 평면, 또는 세 축에 서로 다른 배율 적용 |
@@ -204,6 +205,12 @@ XZ, YZ, XY에 해당하는 평면을 사용합니다.
 이름을 바꿀 수 있습니다. `Ungroup`은 바깥쪽 그룹만 해제하고, `UngroupAll`은
 안에 있는 그룹까지 해제합니다. 그룹과 이름은 모델에 저장됩니다.
 [Rhino Group 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/group.htm)
+
+**Move handles**를 켜거나 `Gumball on`을 실행하면 선택 객체에 축 핸들이
+표시됩니다. X, Y 또는 Z 핸들을 끌면 현재 작업 평면의 해당 축을 따라 이동량이
+표시됩니다. 놓으면 한 번의 실행 취소로 되돌릴 수 있는 이동이 적용됩니다.
+끌다가 Esc를 누르면 취소됩니다.
+[Rhino Gumball 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/gumball.htm)
 
 `SetPt z 5`는 선택된 점·곡선·메시의 Z 좌표를 5로 맞추고 X와 Y는 유지합니다.
 축을 여러 개 지정하면 축 순서대로 값을 입력합니다. `CPlane`을 붙이면 현재 작업 평면
