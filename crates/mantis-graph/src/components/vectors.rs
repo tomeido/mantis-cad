@@ -115,6 +115,46 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         Arc::new(FnComponent {
+            type_name: "angle_between_lines",
+            label: "Angle Between Lines",
+            category: "Vector",
+            inputs: || {
+                vec![
+                    PortSpec::item("first start", ValueKind::Vector),
+                    PortSpec::item("first end", ValueKind::Vector),
+                    PortSpec::item("second start", ValueKind::Vector),
+                    PortSpec::item("second end", ValueKind::Vector),
+                ]
+            },
+            outputs: || vec![PortSpec::item("degrees", ValueKind::Number)],
+            eval: |inputs, _| {
+                let first =
+                    util::vector(inputs, 1, "first end")? - util::vector(inputs, 0, "first start")?;
+                let second = util::vector(inputs, 3, "second end")?
+                    - util::vector(inputs, 2, "second start")?;
+                let normalize = |direction: Vec3| {
+                    let scale = direction
+                        .x
+                        .abs()
+                        .max(direction.y.abs())
+                        .max(direction.z.abs());
+                    if scale.is_finite() && scale > 0.0 {
+                        Ok((direction / scale).normalized())
+                    } else {
+                        Err("Angle requires two finite, nonzero lines.")
+                    }
+                };
+                let first = normalize(first)?;
+                let second = normalize(second)?;
+                let angle = first
+                    .cross(second)
+                    .length()
+                    .atan2(first.dot(second))
+                    .to_degrees();
+                Ok(vec![Value::Number(angle)])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "dot",
             label: "Dot Product",
             category: "Vector",

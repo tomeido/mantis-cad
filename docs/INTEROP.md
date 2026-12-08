@@ -1,6 +1,6 @@
 # Rhino·Grasshopper 호환과 고급 연산
 
-MantisCAD 0.2.0에서는 **CAD…** 창에서 Rhino `.3dm`, Grasshopper `.ghx`·`.gh`,
+MantisCAD에서는 **CAD…** 창에서 Rhino `.3dm`, Grasshopper `.ghx`·`.gh`,
 STEP `.step`·`.stp` 파일을 가져오고 내보낼 수 있습니다. 지원 범위는 아래와
 같으며 Rhino·Grasshopper 전체를 대체하는 호환성은 아닙니다.
 
@@ -18,19 +18,21 @@ STEP `.step`·`.stp` 파일을 가져오고 내보낼 수 있습니다. 지원 �
 실행되므로 평소에는 Python·OpenCascade·.NET 런타임을 앱에 적재하지 않습니다.
 Rhino 설치나 Rhino 서버 연결 없이 사용합니다.
 
-Windows에서는 기본 앱 설치 후 필요한 ZIP의 압축을 모두 풀고 아래 스크립트를
-실행하세요. 호환팩 설치 후 **CAD…** 창을 다시 열면 자동으로 감지합니다.
+설치한 MantisCAD와 같은 버전의 호환팩을 릴리스 목록에서 받으세요. 아래 파일명의
+`VERSION`에는 실제 앱 버전이 들어갑니다. Windows에서는 ZIP을 풀고 설치
+스크립트를 실행하세요. 호환팩 설치 후 **CAD…** 창을 다시 열면 자동으로 감지합니다.
+[GitHub Releases](https://github.com/tomeido/mantis-cad/releases)
 
-| 0.2.0 다운로드 파일 | 설치 방법 |
+| 다운로드 파일 | 설치 방법 |
 | --- | --- |
-| `mantis-cad-0.2.0-compat-full-windows-x64.zip` | `install-addon.cmd` 실행: 3DM·STEP·B-rep 전체 |
-| `mantis-cad-0.2.0-compat-3dm-windows-x64.zip` | `install-addon.cmd` 실행: 3DM만 필요할 때 선택 |
-| `mantis-cad-0.2.0-grasshopper-windows-x86_64.zip` | `install.cmd` 실행: 바이너리 GH 추가 |
+| `mantis-cad-VERSION-compat-full-windows-x64.zip` | `install-addon.cmd` 실행: 3DM·STEP·B-rep 전체 |
+| `mantis-cad-VERSION-compat-3dm-windows-x64.zip` | `install-addon.cmd` 실행: 3DM만 필요할 때 선택 |
+| `mantis-cad-VERSION-grasshopper-windows-x86_64.zip` | `install.cmd` 실행: 바이너리 GH 추가 |
 
-Linux CAD 호환팩은 `mantis-cad-0.2.0-compat-linux-macos-setup.tar.gz`를 풀고
+Linux CAD 호환팩은 `mantis-cad-VERSION-compat-linux-macos-setup.tar.gz`를 풀고
 `sh setup.sh`를 실행합니다. 설치할 때 인터넷에서 고정 버전의 라이브러리를
 받으며 Python 3.10 이상과 venv, `libgl1`이 필요합니다. GH 호환팩은
-`mantis-cad-0.2.0-grasshopper-linux-x86_64.tar.gz`의 `./install.sh`로 설치합니다.
+`mantis-cad-VERSION-grasshopper-linux-x86_64.tar.gz`의 `./install.sh`로 설치합니다.
 각 묶음에는 제거 방법과 라이선스가 포함되어 있습니다.
 
 ## 파일 가져오기와 저장

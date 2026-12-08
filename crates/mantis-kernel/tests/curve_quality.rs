@@ -19,6 +19,26 @@ fn quarter() -> Curve {
 }
 
 #[test]
+fn radius_evaluates_smooth_rational_curves_and_reports_undefined_cases() {
+    let arc = quarter();
+    near(arc.curvature_radius(0.37).unwrap(), 1.0);
+    assert!(arc.curvature_radius(f64::NAN).is_err());
+    let straight = line(Vec3::ZERO, Vec3::X);
+    assert!(straight
+        .curvature_radius(0.5)
+        .unwrap_err()
+        .contains("infinite"));
+    let triangle = Curve::Polyline {
+        points: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
+        closed: true,
+    };
+    assert!(triangle
+        .curvature_radius(0.0)
+        .unwrap_err()
+        .contains("undefined"));
+}
+
+#[test]
 fn exact_circle_line_and_rational_curvatures() {
     let circle = Curve::Circle {
         plane: Plane::world_xy(),

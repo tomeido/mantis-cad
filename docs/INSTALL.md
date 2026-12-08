@@ -23,7 +23,7 @@ MantisCAD는 Rust와 OpenGL로 실행되는 네이티브 프로그램입니다. 
 MinGW 교차 빌드도 가능합니다. 표는 지원하는 패키지 형식이며, 실제 생성된
 파일과 테스트한 운영체제는 해당 릴리스 설명을 확인하세요.
 
-0.2.0의 `.3dm`·STEP·B-rep·바이너리 `.gh` 기능은 별도 선택형 호환팩을
+`.3dm`·STEP·B-rep·바이너리 `.gh` 기능은 별도 선택형 호환팩을
 추가합니다. 기본 앱 설치 후 [호환팩 안내](INTEROP.md)를 확인하세요.
 
 ## Windows
@@ -39,7 +39,7 @@ MinGW 교차 빌드도 가능합니다. 표는 지원하는 패키지 형식이�
 ## Linux
 
 Ubuntu/Debian에서는 다운로드 폴더에서 실행하세요. `VERSION`은 파일의 실제
-버전(예: `0.2.0`)으로 바꿉니다.
+버전으로 바꿉니다.
 
 ```bash
 sudo apt install ./mantis-cad_VERSION_amd64.deb

@@ -177,6 +177,23 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         Arc::new(FnComponent {
+            type_name: "curve_radius",
+            label: "Curve Radius",
+            category: "Curve",
+            inputs: || {
+                vec![
+                    PortSpec::item("curve", ValueKind::Curve),
+                    PortSpec::item_default("parameter", ValueKind::Number, Value::Number(0.5)),
+                ]
+            },
+            outputs: || vec![PortSpec::item("radius", ValueKind::Number)],
+            eval: |inputs, _| {
+                let curve = util::curve(inputs, 0, "curve")?;
+                let t = util::finite(inputs, 1, "parameter")?;
+                Ok(vec![Value::Number(curve.curvature_radius(t)?)])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "curve_length",
             label: "Curve Length",
             category: "Curve",

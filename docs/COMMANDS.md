@@ -53,6 +53,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 이동·복사 | `Move 10 0 0`, `Copy 10 0 0` | 선택 형상, XYZ 이동량 |
 | 회전·배율 | `Rotate 45`, `Scale 2` | 원점·Z축 기준 회전, 원점 기준 균일 배율 |
 | 방향별 배율 | `Scale1D 2 x`, `Scale2D 2 xy`, `ScaleNU 2 3 1` | 한 축, 한 평면, 또는 세 축에 서로 다른 배율 적용 |
+| 거리·각도·곡률 반지름 | `Distance`, `Angle`, `Radius 0.5` | 두 점 사이 거리, 두 방향 사이 각도, 곡선 위치의 곡률 반지름 측정 |
 | 기준점 정렬 | `Orient`, `Orient3Pt` | 기준점과 목표점으로 선택 형상의 위치와 방향 맞추기 |
 | 대칭 | `Mirror yz` | 원점을 지나는 `xy`, `xz`, `yz` 평면 |
 | 작업 평면 투영 | `ProjectToCPlane xy` | 점·곡선·메시를 세계 XY·XZ·YZ 평면에 직교 투영 |
@@ -205,6 +206,12 @@ Loft의 단면 순서는 노드 위치의 위→아래, 같은 높이에서는 �
 테두리를 이루면 한쪽이 꼭짓점으로 모이며, 열린 사슬이면 남은 변을 직선으로 잇습니다.
 `EdgeSrf 48 0.01`로 방향별 분할 수와 경계의 끝점 공차를 지정할 수 있습니다.
 
+`Distance 0 0 0 3 4 0`은 두 점 사이의 거리 5를 출력합니다. 점 노드 두 개를
+선택한 뒤 좌표 없이 `Distance`를 실행할 수도 있습니다. `Angle`은 두 선의 시작점과
+끝점을 각각 XYZ로 받아 각도를 도 단위로 출력합니다. `Radius 0.5`는 선택 곡선의
+중간 매개변수에서 곡률 반지름을 계산합니다. 매개변수는 0에서 1까지 입력하며
+직선에서는 반지름이 무한대이며 꺾인 지점에는 곡률 반지름이 정의되지 않습니다.
+
 **OBJ…**에서 현재 미리보기가 켜진 메시들을 하나의 OBJ로 저장할 수 있습니다.
 설치형 앱은 새 파일 경로를 입력하고 **Save OBJ**, 웹 앱은 **Download OBJ**를 누릅니다.
 곡선과 점은 OBJ 내보내기에 포함되지 않으므로 먼저 돌출·파이프·평면으로 만드세요.
@@ -222,8 +229,7 @@ CATIA식 모델 탐색·주요 치수 편집과 Alias식 제브라·곡선 품�
 
 ## Grasshopper식 노드
 
-**71종의 명령과 112종의 컴포넌트**를 제공합니다.
-0.2.0에는 메시 Boolean 3종, 평면 Trim/Split, CAD Geometry, Stored List를 추가했습니다.
+**74종의 명령과 114종의 컴포넌트**를 제공합니다.
 캔버스 추가 메뉴에서 이름 또는 카테고리로 검색하고 출력 포트를 입력 포트에 연결합니다.
 
 | 새 컴포넌트 ID | 기능 |
@@ -280,7 +286,7 @@ Sweep1은 단면의 방향을 레일을 따라 운반해 메시를 만듭니다.
 돌출은 닫힌 평면 프로파일의 끝을 막고, 파이프는 열린 경로의 양 끝을 막습니다.
 면적·체적은 메시 근사값이며 체적은 닫힌 메시에서 해석해야 합니다.
 
-0.2.0의 `.3dm`·`.gh`·`.ghx` 파일 호환, 메시 Boolean·Trim/Split과
+`.3dm`·`.gh`·`.ghx` 파일 호환, 메시 Boolean·Trim/Split과
 선택형 OpenCascade B-rep Boolean·Trim·Fillet은 [호환·고급 연산 안내](INTEROP.md)를
 참고하세요. Rhino 플러그인과 전체 Grasshopper Data Tree는 지원하지 않습니다.
 
@@ -304,6 +310,9 @@ Sweep1은 단면의 방향을 레일을 따라 운반해 메시를 만듭니다.
 [Project](https://docs.mcneel.com/rhino/8mac/help/en-us/commands/project.htm),
 [Pull](https://docs.mcneel.com/rhino/8/help/en-us/commands/pull.htm),
 [Scale](https://docs.mcneel.com/rhino/8/help/en-us/commands/scale.htm),
+[Distance](https://docs.mcneel.com/rhino/8/help/en-us/commands/distance.htm),
+[Angle](https://docs.mcneel.com/rhino/8/help/en-us/commands/angle.htm),
+[Radius](https://docs.mcneel.com/rhino/8/help/en-us/commands/radius.htm),
 [Orient](https://docs.mcneel.com/rhino/8/help/en-us/commands/orient.htm),
 [Orient3Pt](https://docs.mcneel.com/rhino/8mac/help/en-us/commands/orient3pt.htm),
 [Array](https://docs.mcneel.com/rhino/8/help/en-us/commands/array.htm),

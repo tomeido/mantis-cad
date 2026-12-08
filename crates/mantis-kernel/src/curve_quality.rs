@@ -461,7 +461,41 @@ fn de_boor(
     work[degree]
 }
 
+fn matching_curvature(
+    (a, tangent_a): (CurvatureSample, Vec3),
+    (b, tangent_b): (CurvatureSample, Vec3),
+) -> bool {
+    a.valid
+        && b.valid
+        && norm(tangent_a - tangent_b) <= 1e-9
+        && norm(a.curvature - b.curvature)
+            <= 1e-9 * norm(a.curvature).max(norm(b.curvature)).max(1.0)
+}
+
 impl Curve {
+    /// Radius of curvature at a normalized parameter on a smooth curve.
+    pub fn curvature_radius(&self, parameter: f64) -> Result<f64, String> {
+        if !(0.0..=1.0).contains(&parameter) {
+            return Err("Radius parameter must be between 0 and 1.".into());
+        }
+        let prepared = Prepared::new(self)?;
+        let (sample, tangent) = prepared.sample(parameter)?;
+        if prepared.is_closed()
+            && (parameter == 0.0 || parameter == 1.0)
+            && !matching_curvature((sample, tangent), prepared.sample(1.0 - parameter)?)
+        {
+            return Err("Radius is undefined at this curve seam.".into());
+        }
+        if !sample.valid {
+            return Err("Radius is undefined at this curve parameter.".into());
+        }
+        let radius = norm(sample.curvature).recip();
+        if !radius.is_finite() {
+            return Err("Radius is infinite at this curve parameter.".into());
+        }
+        Ok(radius)
+    }
+
     /// Uniform normalized-parameter samples, including both ends for open
     /// curves and excluding the duplicated seam for closed curves.
     pub fn curvature_comb(&self, samples: usize) -> Result<Vec<CurvatureSample>, String> {
@@ -481,14 +515,7 @@ impl Curve {
         // Both sides of a closed seam matter for combs; endpoint continuity
         // and blending intentionally use only the endpoint's interior side.
         if closed {
-            let (start, ta) = prepared.sample(0.0)?;
-            let (end, tb) = prepared.sample(1.0)?;
-            if !start.valid
-                || !end.valid
-                || norm(ta - tb) > 1e-9
-                || norm(start.curvature - end.curvature)
-                    > 1e-9 * norm(start.curvature).max(norm(end.curvature)).max(1.0)
-            {
+            if !matching_curvature(prepared.sample(0.0)?, prepared.sample(1.0)?) {
                 result[0].valid = false;
                 result[0].curvature = Vec3::ZERO;
             }
