@@ -6,7 +6,7 @@
 
 use crate::viewport::{
     Camera, CameraView, ConstructionPlanes, DrawingSettings, NamedConstructionPlanes,
-    NamedSelections, NamedViewportViews, ObjectVisibility,
+    NamedSelections, NamedViewportViews, ObjectVisibility, SurfaceDisplay,
 };
 use mantis_chain::Chain;
 use mantis_graph::{GraphOp, NodeId};
@@ -158,6 +158,8 @@ pub struct ViewMetadataV1 {
     pub ortho: bool,
     #[serde(default)]
     pub drawing_settings: DrawingSettings,
+    #[serde(default)]
+    pub surface_display: SurfaceDisplay,
     #[serde(default, skip_serializing_if = "ObjectVisibility::is_empty")]
     pub object_visibility: ObjectVisibility,
     #[serde(default, skip_serializing_if = "NamedViewportViews::is_empty")]
@@ -880,6 +882,22 @@ mod tests {
             remote: None,
             view: ViewMetadataV1::default(),
         }
+    }
+
+    #[test]
+    fn workspace_display_mode_round_trips_and_defaults_to_shaded() {
+        let old: ViewMetadataV1 = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.surface_display, SurfaceDisplay::Shaded);
+        let view = ViewMetadataV1 {
+            surface_display: SurfaceDisplay::Wireframe,
+            ..old
+        };
+        let json = serde_json::to_value(&view).unwrap();
+        assert_eq!(json["surface_display"], "wireframe");
+        assert_eq!(
+            serde_json::from_value::<ViewMetadataV1>(json).unwrap(),
+            view
+        );
     }
 
     #[test]
