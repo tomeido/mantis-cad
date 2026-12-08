@@ -7,6 +7,7 @@
 use crate::state::Document;
 use mantis_graph::{EvalOutput, Graph, NodeId, Value};
 use mantis_kernel::{BBox, Curve, Mat4, Mesh, Vec3};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
@@ -96,9 +97,75 @@ pub fn mat4_to_f32(m: &Mat4) -> [f32; 16] {
     out
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CameraView {
+    #[default]
+    Perspective,
+    Top,
+    Bottom,
+    Front,
+    Back,
+    Right,
+    Left,
+}
+
+impl CameraView {
+    const ALL: [Self; 7] = [
+        Self::Perspective,
+        Self::Top,
+        Self::Bottom,
+        Self::Front,
+        Self::Back,
+        Self::Right,
+        Self::Left,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Perspective => "Perspective",
+            Self::Top => "Top",
+            Self::Bottom => "Bottom",
+            Self::Front => "Front",
+            Self::Back => "Back",
+            Self::Right => "Right",
+            Self::Left => "Left",
+        }
+    }
+
+    pub fn is_perspective(&self) -> bool {
+        *self == Self::Perspective
+    }
+
+    fn direction(self) -> Option<Vec3> {
+        match self {
+            Self::Perspective => None,
+            Self::Top => Some(-Vec3::Z),
+            Self::Bottom => Some(Vec3::Z),
+            Self::Front => Some(Vec3::Y),
+            Self::Back => Some(-Vec3::Y),
+            Self::Right => Some(-Vec3::X),
+            Self::Left => Some(Vec3::X),
+        }
+    }
+
+    fn grid_transform(self) -> Mat4 {
+        match self {
+            Self::Front | Self::Back => {
+                Mat4::rotation_axis(Vec3::ZERO, Vec3::X, std::f64::consts::FRAC_PI_2)
+            }
+            Self::Right | Self::Left => {
+                Mat4::rotation_axis(Vec3::ZERO, Vec3::Y, std::f64::consts::FRAC_PI_2)
+            }
+            _ => Mat4::identity(),
+        }
+    }
+}
+
 /// Z-up orbit camera (spherical coordinates around a target point).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Camera {
+    pub view: CameraView,
     pub target: Vec3,
     pub distance: f64,
     /// Radians around +Z, 0 = looking from +X.
@@ -110,6 +177,7 @@ pub struct Camera {
 impl Default for Camera {
     fn default() -> Self {
         Camera {
+            view: CameraView::default(),
             target: Vec3::ZERO,
             distance: 14.0,
             yaw: 0.9,
@@ -121,28 +189,40 @@ impl Default for Camera {
 impl Camera {
     const MAX_PITCH: f64 = 1.55; // < pi/2, keeps look_at well-conditioned
 
-    /// Eye position in world space.
+    /// Eye position in world space. Orthographic zoom changes the view width.
     pub fn eye(&self) -> Vec3 {
-        let (sp, cp) = self.pitch.sin_cos();
-        let (sy, cy) = self.yaw.sin_cos();
-        self.target + Vec3::new(cp * cy, cp * sy, sp) * self.distance
+        self.target
+            - self.forward()
+                * if self.view.is_perspective() {
+                    self.distance
+                } else {
+                    ZFAR * 0.5
+                }
     }
 
-    /// Camera right vector (world space, horizontal).
+    fn forward(&self) -> Vec3 {
+        self.view.direction().unwrap_or_else(|| {
+            let (sp, cp) = self.pitch.sin_cos();
+            let (sy, cy) = self.yaw.sin_cos();
+            -Vec3::new(cp * cy, cp * sy, sp)
+        })
+    }
+
     pub fn right(&self) -> Vec3 {
-        let f = (self.target - self.eye()).normalized();
-        let r = f.cross(Vec3::Z).normalized();
-        if r == Vec3::ZERO {
-            Vec3::new(-self.yaw.sin(), self.yaw.cos(), 0.0)
+        let up = if matches!(self.view, CameraView::Top | CameraView::Bottom) {
+            Vec3::Y
         } else {
-            r
-        }
+            Vec3::Z
+        };
+        self.forward().cross(up).normalized()
     }
 
-    /// Camera up vector (world space): right × forward.
     pub fn up(&self) -> Vec3 {
-        let f = (self.target - self.eye()).normalized();
-        self.right().cross(f).normalized()
+        self.right().cross(self.forward()).normalized()
+    }
+
+    fn half_height(&self) -> f64 {
+        self.distance * (FOVY * 0.5).tan()
     }
 
     pub fn orbit(&mut self, dx: f64, dy: f64) {
@@ -152,7 +232,7 @@ impl Camera {
 
     /// Screen-space pan: `px_height` is the viewport height in points.
     pub fn pan(&mut self, dx: f64, dy: f64, px_height: f64) {
-        let world_per_px = 2.0 * self.distance * (FOVY * 0.5).tan() / px_height.max(1.0);
+        let world_per_px = 2.0 * self.half_height() / px_height.max(1.0);
         self.target =
             self.target - self.right() * (dx * world_per_px) + self.up() * (dy * world_per_px);
     }
@@ -176,7 +256,19 @@ impl Camera {
 
     /// Combined projection * view matrix for the given aspect ratio.
     pub fn view_proj(&self, aspect: f64) -> Mat4 {
-        perspective(FOVY, aspect, ZNEAR, ZFAR) * look_at(self.eye(), self.target, Vec3::Z)
+        let projection = if self.view.is_perspective() {
+            perspective(FOVY, aspect, ZNEAR, ZFAR)
+        } else {
+            let height = self.half_height();
+            let width = height * aspect.max(1e-9);
+            Mat4([
+                [width.recip(), 0.0, 0.0, 0.0],
+                [0.0, height.recip(), 0.0, 0.0],
+                [0.0, 0.0, -2.0 / (ZFAR - ZNEAR), 0.0],
+                [0.0, 0.0, -(ZFAR + ZNEAR) / (ZFAR - ZNEAR), 1.0],
+            ])
+        };
+        projection * look_at(self.eye(), self.target, self.up())
     }
 }
 
@@ -210,25 +302,32 @@ pub fn pick_scene(
         return None;
     }
     let eye = camera.eye();
-    let forward = (camera.target - eye).normalized();
+    let forward = camera.forward();
+    let perspective = camera.view.is_perspective();
+    let (right, up) = (camera.right(), camera.up());
     let scale = (FOVY * 0.5).tan();
     let x = (2.0 * (pointer.x - rect.left()) / rect.width() - 1.0) as f64;
     let y = (1.0 - 2.0 * (pointer.y - rect.top()) / rect.height()) as f64;
-    let direction = (forward
-        + camera.right() * (x * rect.aspect_ratio() as f64 * scale)
-        + camera.up() * (y * scale))
-        .normalized();
+    let offset = right * (x * rect.aspect_ratio() as f64) + up * y;
+    let (origin, direction) = if perspective {
+        (eye, (forward + offset * scale).normalized())
+    } else {
+        (eye + offset * camera.half_height(), forward)
+    };
     let project = |point: Vec3| -> Option<egui::Pos2> {
         let delta = point - eye;
         let depth = delta.dot(forward);
         if !point.is_finite() || !(ZNEAR - 1e-9..=ZFAR + 1e-9).contains(&depth) {
             return None;
         }
+        let half_height = if perspective {
+            depth * scale
+        } else {
+            camera.half_height()
+        };
         Some(egui::pos2(
-            rect.center().x
-                + (delta.dot(camera.right()) / (depth * scale)) as f32 * rect.height() * 0.5,
-            rect.center().y
-                - (delta.dot(camera.up()) / (depth * scale)) as f32 * rect.height() * 0.5,
+            rect.center().x + (delta.dot(right) / half_height) as f32 * rect.height() * 0.5,
+            rect.center().y - (delta.dot(up) / half_height) as f32 * rect.height() * 0.5,
         ))
     };
     let mut nearest: Option<(f64, NodeId)> = None;
@@ -253,8 +352,8 @@ pub fn pick_scene(
                     ) else {
                         continue;
                     };
-                    if let Some(distance) = triangle_hit(eye, direction, *a, *b, *c) {
-                        hit(eye + direction * distance, item.node);
+                    if let Some(distance) = triangle_hit(origin, direction, *a, *b, *c) {
+                        hit(origin + direction * distance, item.node);
                     }
                 }
             }
@@ -290,9 +389,13 @@ pub fn pick_scene(
                     if (a + edge * t).distance(pointer) <= 6.0 {
                         // Perspective-correct interpolation keeps a steep curve
                         // behind a surface from winning the depth comparison.
-                        let da = (pair[0] - eye).dot(forward);
-                        let db = (pair[1] - eye).dot(forward);
-                        let weight = (t as f64 / db) / ((1.0 - t as f64) / da + t as f64 / db);
+                        let weight = if perspective {
+                            let da = (pair[0] - eye).dot(forward);
+                            let db = (pair[1] - eye).dot(forward);
+                            (t as f64 / db) / ((1.0 - t as f64) / da + t as f64 / db)
+                        } else {
+                            t as f64
+                        };
                         hit(pair[0] + (pair[1] - pair[0]) * weight, item.node);
                     }
                 }
@@ -774,6 +877,7 @@ impl Renderer {
         &self,
         gl: &glow::Context,
         mvp: &[f32; 16],
+        grid_mvp: &[f32; 16],
         camera_eye: Vec3,
         surface_display: SurfaceDisplay,
         stripe_density: f32,
@@ -788,7 +892,6 @@ impl Renderer {
             #[cfg(not(target_arch = "wasm32"))]
             gl.enable(glow::PROGRAM_POINT_SIZE);
             gl.use_program(Some(self.program));
-            gl.uniform_matrix_4_f32_slice(self.u_mvp.as_ref(), false, mvp);
             gl.uniform_3_f32(self.u_light_dir.as_ref(), 0.35, 0.25, 0.9);
             gl.uniform_1_i32(
                 self.u_zebra.as_ref(),
@@ -801,7 +904,16 @@ impl Renderer {
                 camera_eye.z as f32,
             );
             gl.uniform_1_f32(self.u_stripe_density.as_ref(), stripe_density);
-            for b in self.static_batches.iter().chain(self.scene_batches.iter()) {
+            for (i, b) in self
+                .static_batches
+                .iter()
+                .chain(self.scene_batches.iter())
+                .enumerate()
+            {
+                if i < 2 {
+                    let projection = if i == 0 { grid_mvp } else { mvp };
+                    gl.uniform_matrix_4_f32_slice(self.u_mvp.as_ref(), false, projection);
+                }
                 gl.uniform_4_f32(
                     self.u_color.as_ref(),
                     b.color[0],
@@ -959,6 +1071,16 @@ impl ViewportPanel {
     /// Draw the viewport into the given ui (fills the available rect).
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<ViewportSelection> {
         ui.horizontal_wrapped(|ui| {
+            egui::ComboBox::from_id_salt("viewport_orientation")
+                .selected_text(self.camera.view.label())
+                .show_ui(ui, |ui| {
+                    for view in CameraView::ALL {
+                        ui.selectable_value(&mut self.camera.view, view, view.label());
+                    }
+                })
+                .response
+                .on_hover_text("Viewport direction");
+            ui.separator();
             ui.selectable_value(&mut self.surface_display, SurfaceDisplay::Shaded, "Shaded");
             ui.selectable_value(&mut self.surface_display, SurfaceDisplay::Zebra, "Zebra")
                 .on_hover_text(ZEBRA_HELP);
@@ -984,7 +1106,8 @@ impl ViewportPanel {
                 None
             };
         if response.dragged_by(egui::PointerButton::Middle)
-            || (response.dragged_by(egui::PointerButton::Primary) && shift)
+            || (response.dragged_by(egui::PointerButton::Primary)
+                && (shift || !self.camera.view.is_perspective()))
         {
             let d = response.drag_delta();
             self.camera
@@ -1008,7 +1131,9 @@ impl ViewportPanel {
 
         // --- paint callback ----------------------------------------------
         let aspect = (rect.width() / rect.height().max(1.0)) as f64;
-        let mvp = mat4_to_f32(&self.camera.view_proj(aspect));
+        let view_projection = self.camera.view_proj(aspect);
+        let mvp = mat4_to_f32(&view_projection);
+        let grid_mvp = mat4_to_f32(&(view_projection * self.camera.view.grid_transform()));
         let camera_eye = self.camera.eye();
         let surface_display = self.surface_display;
         let stripe_density = self.stripe_density;
@@ -1033,7 +1158,14 @@ impl ViewportPanel {
                     gl.enable(glow::SCISSOR_TEST);
                     gl.scissor(vp.left_px, vp.from_bottom_px, vp.width_px, vp.height_px);
                 }
-                r.paint(gl, &mvp, camera_eye, surface_display, stripe_density);
+                r.paint(
+                    gl,
+                    &mvp,
+                    &grid_mvp,
+                    camera_eye,
+                    surface_display,
+                    stripe_density,
+                );
             })),
         };
         ui.painter().add(callback);
@@ -1059,7 +1191,11 @@ impl ViewportPanel {
         painter.text(
             rect.left_bottom() + egui::vec2(8.0, -6.0),
             egui::Align2::LEFT_BOTTOM,
-            "click select · shift-click add/remove · drag orbit · shift/middle-drag pan · scroll zoom · F fit",
+            if self.camera.view.is_perspective() {
+                "click select · shift-click add/remove · drag orbit · shift/middle-drag pan · scroll zoom · F fit"
+            } else {
+                "click select · shift-click add/remove · drag pan · scroll zoom · F fit"
+            },
             egui::FontId::proportional(11.0),
             egui::Color32::from_rgb(110, 118, 130),
         );
@@ -1086,6 +1222,7 @@ mod tests {
     #[test]
     fn camera_eye_positions() {
         let mut cam = Camera {
+            view: CameraView::Perspective,
             target: Vec3::ZERO,
             distance: 5.0,
             yaw: 0.0,
@@ -1145,6 +1282,7 @@ mod tests {
     #[test]
     fn view_proj_keeps_target_on_axis() {
         let cam = Camera {
+            view: CameraView::Perspective,
             target: Vec3::new(3.0, -2.0, 5.0),
             distance: 8.0,
             yaw: 1.1,
@@ -1187,6 +1325,7 @@ mod tests {
     fn picking_camera() -> (Camera, egui::Rect) {
         (
             Camera {
+                view: CameraView::Perspective,
                 target: Vec3::ZERO,
                 distance: 10.0,
                 yaw: 0.0,
@@ -1194,6 +1333,66 @@ mod tests {
             },
             egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0)),
         )
+    }
+
+    #[test]
+    fn named_views_keep_screen_size_at_different_depths() {
+        for view in CameraView::ALL
+            .into_iter()
+            .filter(|view| !view.is_perspective())
+        {
+            let camera = Camera {
+                view,
+                ..Camera::default()
+            };
+            let project = camera.view_proj(4.0 / 3.0);
+            let near_point = project.transform_point(camera.right() * 2.0 + camera.up());
+            let far_point = project
+                .transform_point(camera.right() * 2.0 + camera.up() + camera.forward() * 20.0);
+            assert!((near_point.x - far_point.x).abs() < 1e-10);
+            assert!((near_point.y - far_point.y).abs() < 1e-10);
+            assert!(far_point.z > near_point.z);
+            assert!(near_point.x > 0.0 && near_point.y > 0.0);
+        }
+    }
+
+    #[test]
+    fn orthographic_point_and_mesh_picking_uses_parallel_rays() {
+        let (mut camera, rect) = picking_camera();
+        camera.view = CameraView::Top;
+        let point = Vec3::new(1.5, 0.7, 6.0);
+        let ndc = camera
+            .view_proj(rect.aspect_ratio() as f64)
+            .transform_point(point);
+        let pointer = egui::pos2(
+            rect.center().x + ndc.x as f32 * rect.width() * 0.5,
+            rect.center().y - ndc.y as f32 * rect.height() * 0.5,
+        );
+        let background = SceneItem {
+            node: nid(1),
+            geom: SceneGeom::Point(point - Vec3::Z * 20.0),
+        };
+        let foreground = SceneItem {
+            node: nid(2),
+            geom: SceneGeom::Point(point),
+        };
+        assert_eq!(
+            pick_scene(&[background, foreground], &camera, rect, pointer),
+            Some(nid(2))
+        );
+        let plane = SceneItem {
+            node: nid(3),
+            geom: SceneGeom::Mesh(Arc::new(Mesh {
+                positions: vec![
+                    point + Vec3::Z - Vec3::X - Vec3::Y,
+                    point + Vec3::Z + Vec3::X - Vec3::Y,
+                    point + Vec3::Z + Vec3::Y,
+                ],
+                indices: vec![[0, 1, 2]],
+                normals: Vec::new(),
+            })),
+        };
+        assert_eq!(pick_scene(&[plane], &camera, rect, pointer), Some(nid(3)));
     }
 
     #[test]

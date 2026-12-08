@@ -227,6 +227,14 @@ Loft의 단면 순서는 노드 위치의 위→아래, 같은 높이에서는 �
 CATIA식 모델 탐색·주요 치수 편집과 Alias식 제브라·곡선 품질 도구의 사용법은
 [설계·형상 품질 도구](DESIGN_QUALITY.md)에 정리했습니다.
 
+## 뷰포트 방향
+
+뷰포트 도구 모음의 `Perspective` 메뉴에서 `Top`, `Bottom`, `Front`, `Back`,
+`Right`, `Left`를 선택하면 월드 좌표축에 정렬된 정투영으로 전환합니다. 정투영에서
+드래그하면 뷰를 이동하고, 스크롤로 확대·축소하며 `F`로 전체 형상을 맞춥니다.
+방향과 확대 상태는 현재 기기의 작업공간에 저장됩니다.
+[Rhino SetView](https://docs.mcneel.com/rhino/8/help/en-us/commands/plan.htm)
+
 ## Grasshopper식 노드
 
 **74종의 명령과 114종의 컴포넌트**를 제공합니다.
