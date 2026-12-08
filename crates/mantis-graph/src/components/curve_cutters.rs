@@ -2,7 +2,7 @@ use super::{util, FnComponent};
 use crate::component::{Component, PortSpec};
 use crate::value::{Value, ValueKind};
 use mantis_kernel::curve::{curve_intersections, cut_curve, CurveIntersection};
-use mantis_kernel::curve_corner::{fillet_corners, line_corner, LineCorner};
+use mantis_kernel::curve_corner::{fillet_corners, fillet_curves, line_corner, LineCorner};
 use mantis_kernel::curve_extend::{extend_curve, ExtendEnd};
 use mantis_kernel::curve_offset::{offset_curve, OffsetCorner};
 use mantis_kernel::mesh_projection::MeshProjection;
@@ -24,7 +24,10 @@ fn corner_result(
     let first = util::curve(inputs, 0, "first")?;
     let second = util::curve(inputs, 1, "second")?;
     let tolerance = util::finite(inputs, tolerance_index, "tolerance")?;
-    let curve = line_corner(&first, &second, corner, tolerance)?;
+    let curve = match corner {
+        LineCorner::Fillet { radius } => fillet_curves(&first, &second, radius, tolerance)?,
+        LineCorner::Chamfer { .. } => line_corner(&first, &second, corner, tolerance)?,
+    };
     let value = Value::Curve(Arc::new(curve));
     util::finite_geometry(&value)?;
     Ok(vec![value])
@@ -226,7 +229,7 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
         }),
         Arc::new(FnComponent {
             type_name: "fillet_lines",
-            label: "Fillet Lines",
+            label: "Fillet Curves",
             category: "Curve",
             inputs: || {
                 vec![

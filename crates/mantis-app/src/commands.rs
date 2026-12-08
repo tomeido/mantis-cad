@@ -128,7 +128,7 @@ const COMMANDS: &[CommandSpec] = &[
         name: "Fillet",
         component: "fillet_lines",
         example: "Fillet 1",
-        help: "Round a corner between two line curves. Supply a radius and optional tolerance.",
+        help: "Join two coplanar lines or open circular arcs with a tangent arc. Supply a radius and optional tolerance.",
     },
     CommandSpec {
         name: "FilletCorners",
@@ -1229,8 +1229,11 @@ fn execute_with_target(
         if spec.name == "Distance" {
             return Err("Select two point nodes or supply two XYZ coordinates.".into());
         }
-        if corner {
-            return Err("Select exactly two line nodes for Fillet or Chamfer.".into());
+        if spec.name == "Fillet" {
+            return Err("Select exactly two line or circular arc nodes for Fillet.".into());
+        }
+        if spec.name == "Chamfer" {
+            return Err("Select exactly two line nodes for Chamfer.".into());
         }
         if curve_pair {
             return Err("Select exactly two curve nodes; first end connects to second start (node order: top to bottom, then left to right).".into());
