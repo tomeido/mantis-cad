@@ -580,6 +580,10 @@ const VIEW_COMMANDS: &[CommandSpec] = &[
         help: "Save, update, restore, or delete a named camera view with its construction plane.",
     },
     CommandSpec {
+        name: "NamedCPlane", component: "", example: "NamedCPlane save Fixture side",
+        help: "Save, update, restore, list, or delete named construction planes.",
+    },
+    CommandSpec {
         name: "NamedSelections", component: "", example: "NamedSelections save Detail curves",
         help: "Save, add to, replace, select, or delete a named set of visible objects.",
     },
@@ -851,6 +855,12 @@ impl CommandPalette {
                 }
                 Ok((spec, options)) if spec.name == "NamedView" => viewport
                     .named_view_command(&options)
+                    .map(|message| CommandResult {
+                        selection: selection.clone(),
+                        message,
+                    }),
+                Ok((spec, options)) if spec.name == "NamedCPlane" => viewport
+                    .named_cplane_command(&options)
                     .map(|message| CommandResult {
                         selection: selection.clone(),
                         message,

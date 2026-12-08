@@ -76,6 +76,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 객체 선택 | `SelAll`, `SelCrv`, `SelPt` | 전체 또는 형상 종류별로 표시된 객체 선택 |
 | 이름 있는 선택 | `NamedSelections save Fixture curves` | 표시된 선택 객체를 저장하고 다시 선택 |
 | 이름 있는 뷰 | `NamedView save Detail` | 카메라의 시점·확대 상태와 작업 평면을 저장 |
+| 이름 있는 작업 평면 | `NamedCPlane save Fixture side` | 작업 평면을 저장하고 원하는 뷰에서 복원 |
 | 뷰 확대·맞추기 | `Zoom Selected`, `Zoom Extents`, `Zoom Factor 2` | 선택 형상이나 전체 표시 형상에 맞추거나 지정 배율로 확대 |
 | 작업 평면 투영 | `ProjectToCPlane`, `ProjectToCPlane xy` | 점·곡선·메시를 현재 작업 평면 또는 지정한 세계 평면에 직교 투영 |
 | 메시 투영 | `Project 0 0 -1` | 점과 곡선을 지정한 방향으로 대상 메시 면에 투영 |
@@ -170,6 +171,13 @@ XZ, YZ, XY에 해당하는 평면을 사용합니다.
 같은 이름을 갱신하려면 `NamedView update`, 삭제하려면 `NamedView delete`에 이름을
 입력합니다.
 [Rhino NamedView 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/namedview.htm)
+
+`NamedCPlane save Fixture side`는 작업 평면의 원점과 축을 이 기기의 작업 공간에
+저장합니다. `NamedCPlane restore Fixture side` 또는 뷰포트의 **CPlanes** 메뉴로
+현재 뷰의 작업 평면에 적용할 수 있습니다. 카메라의 방향과 확대 상태는 유지됩니다.
+`list`는 저장된 이름을 표시하며, `update`와 `delete` 뒤에 이름을 입력하면 해당 평면을
+갱신하거나 삭제할 수 있습니다.
+[Rhino NamedCPlane 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/namedcplane.htm)
 
 `Zoom Selected`는 선택된 표시 형상을 뷰에 맞춥니다. `Zoom Extents`는 뷰에 보이는 형상
 전체에 맞추며 **F**도 같은 방식으로 동작합니다. `Zoom Factor 2`는 배율을 두 배로 높입니다.
