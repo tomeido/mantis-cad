@@ -4,7 +4,7 @@ use super::{util, FnComponent};
 use crate::component::{Component, PortSpec};
 use crate::value::{Value, ValueKind};
 use mantis_kernel::ops::{curve_boolean, CurveRegionOp};
-use mantis_kernel::polycurve::{join_curves, DEFAULT_JOIN_TOLERANCE, MAX_JOIN_CURVES};
+use mantis_kernel::polycurve::{close_curve, join_curves, DEFAULT_JOIN_TOLERANCE, MAX_JOIN_CURVES};
 use mantis_kernel::{Curve, KnotSpacing, NurbsCurve, Plane, Vec3};
 use std::sync::Arc;
 
@@ -49,6 +49,29 @@ fn point_profile(
 
 pub(crate) fn all() -> Vec<Arc<dyn Component>> {
     vec![
+        Arc::new(FnComponent {
+            type_name: "close_curve",
+            label: "Close Curve",
+            category: "Curve",
+            inputs: || {
+                vec![
+                    PortSpec::item("curve", ValueKind::Curve),
+                    PortSpec::item_default(
+                        "tolerance",
+                        ValueKind::Number,
+                        Value::Number(DEFAULT_JOIN_TOLERANCE),
+                    ),
+                ]
+            },
+            outputs: || vec![PortSpec::item("curve", ValueKind::Curve)],
+            eval: |inputs, _| {
+                let curve = util::curve(inputs, 0, "curve")?;
+                let tolerance = util::finite(inputs, 1, "tolerance")?;
+                Ok(vec![Value::Curve(Arc::new(close_curve(
+                    &curve, tolerance,
+                )?))])
+            },
+        }),
         Arc::new(FnComponent {
             type_name: "line",
             label: "Line",
