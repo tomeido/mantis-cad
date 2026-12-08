@@ -171,6 +171,7 @@ impl MantisApp {
                 selected_nodes: Vec::new(),
                 camera: CameraMetadataV1::default(),
                 construction_planes: Default::default(),
+                ortho: false,
             },
         };
         let catalog = WorkspaceCatalogV1 {
@@ -326,6 +327,7 @@ impl MantisApp {
         self.editor.selection = snapshot.view.selected_nodes.into_iter().collect();
         restore_camera(&mut self.viewport, &snapshot.view.camera);
         self.viewport.construction_planes = snapshot.view.construction_planes;
+        self.viewport.ortho = snapshot.view.ortho;
         self.last_selection.clear();
         self.sync = sync;
         self.sync.public_key = self.doc.identity.public_hex();
@@ -400,6 +402,7 @@ impl MantisApp {
                 selected_nodes: self.editor.selection.iter().copied().collect(),
                 camera: self.viewport.camera.into(),
                 construction_planes: self.viewport.construction_planes.clone(),
+                ortho: self.viewport.ortho,
             },
         }
     }
@@ -448,6 +451,7 @@ impl MantisApp {
                 selected_nodes: self.editor.selection.iter().copied().collect(),
                 camera: self.viewport.camera.into(),
                 construction_planes: self.viewport.construction_planes.clone(),
+                ortho: self.viewport.ortho,
             },
         }
     }
@@ -522,6 +526,7 @@ impl MantisApp {
         self.editor.selection = snapshot.view.selected_nodes.into_iter().collect();
         restore_camera(&mut self.viewport, &snapshot.view.camera);
         self.viewport.construction_planes = snapshot.view.construction_planes;
+        self.viewport.ortho = snapshot.view.ortho;
         self.last_selection.clear();
         if let Some(remote) = snapshot.remote {
             self.remote_attached = true;
@@ -574,6 +579,7 @@ impl MantisApp {
         self.last_selection.clear();
         self.viewport.camera = Default::default();
         self.viewport.construction_planes.clear();
+        self.viewport.ortho = false;
         self.viewport.cancel_drawing();
         self.show_chain = true;
         self.remote_attached = false;

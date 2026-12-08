@@ -1091,6 +1091,7 @@ pub fn destroy_gl(shared: &Arc<Mutex<ViewportShared>>, gl: &glow::Context) {
 pub struct ViewportPanel {
     pub camera: Camera,
     pub construction_planes: ConstructionPlanes,
+    pub ortho: bool,
     drawing: Drawing,
     pub shared: Arc<Mutex<ViewportShared>>,
     pub stats: SceneStats,
@@ -1104,6 +1105,7 @@ impl ViewportPanel {
         ViewportPanel {
             camera: Camera::default(),
             construction_planes: ConstructionPlanes::new(),
+            ortho: false,
             drawing: Drawing::default(),
             shared: ViewportShared::new(),
             stats: SceneStats::default(),
@@ -1128,6 +1130,11 @@ impl ViewportPanel {
 
     /// Draw the viewport into the given ui (fills the available rect).
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<ViewportEvent> {
+        if ui.ctx().memory(|memory| memory.focused().is_none())
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::F8))
+        {
+            self.ortho = !self.ortho;
+        }
         let previous_view = self.camera.view;
         ui.horizontal_wrapped(|ui| {
             egui::ComboBox::from_id_salt("viewport_orientation")
@@ -1140,6 +1147,10 @@ impl ViewportPanel {
                 .response
                 .on_hover_text("Viewport direction");
             self.drawing.toolbar(ui, &self.scene);
+            if self.ortho || self.drawing.tool.draws_segments() {
+                ui.toggle_value(&mut self.ortho, "Ortho")
+                    .on_hover_text("Align line segments to the drawing plane axes. F8 toggles. Hold Shift to reverse temporarily.");
+            }
             ui.separator();
             ui.selectable_value(&mut self.surface_display, SurfaceDisplay::Shaded, "Shaded");
             ui.selectable_value(&mut self.surface_display, SurfaceDisplay::Zebra, "Zebra")
@@ -1162,6 +1173,7 @@ impl ViewportPanel {
 
         // --- interaction -------------------------------------------------
         let shift = ui.input(|i| i.modifiers.shift);
+        let ortho = self.ortho != shift;
         if self.drawing.tool != Tool::Select
             && ui.ctx().memory(|memory| memory.focused().is_none())
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
@@ -1181,7 +1193,7 @@ impl ViewportPanel {
         if event.is_none() && response.clicked_by(egui::PointerButton::Primary) {
             if let Some(pointer) = response.interact_pointer_pos() {
                 if drawing {
-                    event = match self.drawing.candidate(&plane, &project, pointer) {
+                    event = match self.drawing.candidate(&plane, &project, pointer, ortho) {
                         Some((point, _)) => match self.drawing.place(point, &plane) {
                             Ok(action) => action.map(ViewportEvent::Draw),
                             Err(error) => Some(ViewportEvent::InvalidDraw(error)),
@@ -1298,7 +1310,7 @@ impl ViewportPanel {
             let project = ViewportProjection::new(&self.camera, rect);
             if let Some(candidate) = response
                 .hover_pos()
-                .and_then(|pointer| self.drawing.candidate(&plane, &project, pointer))
+                .and_then(|pointer| self.drawing.candidate(&plane, &project, pointer, ortho))
             {
                 self.drawing.preview(&painter, &project, candidate, &plane);
             }
@@ -1330,6 +1342,17 @@ impl ViewportPanel {
 
     pub fn geometry_bytes(&self) -> usize {
         self.stats.geometry_bytes
+    }
+
+    pub fn set_ortho(&mut self, options: &[&str]) -> Result<(), String> {
+        self.ortho = match options {
+            [] => !self.ortho,
+            [mode] if mode.eq_ignore_ascii_case("toggle") => !self.ortho,
+            [mode] if mode.eq_ignore_ascii_case("on") => true,
+            [mode] if mode.eq_ignore_ascii_case("off") => false,
+            _ => return Err("Use Ortho with on, off, or toggle.".into()),
+        };
+        Ok(())
     }
 }
 
