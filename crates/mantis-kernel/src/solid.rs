@@ -963,14 +963,8 @@ fn tessellate(polygons: Vec<Polygon>, tolerance: f64, budget: &mut Budget) -> Re
 /// Polygonal Boolean; empty output denotes an empty solid. Both inputs must
 /// be closed and outward-oriented. No input is modified.
 pub fn boolean(a: &Mesh, b: &Mesh, operation: BooleanOp, tolerance: f64) -> Result<Mesh, String> {
-    tolerance_valid(tolerance)?;
-    let a = checked_mesh(a, tolerance, true, MAX_SOLID_TRIANGLES)?;
-    let b = checked_mesh(b, tolerance, true, MAX_SOLID_TRIANGLES)?;
     let mut budget = Budget::new();
-    check_self_intersections(&a, tolerance, &mut budget)?;
-    check_self_intersections(&b, tolerance, &mut budget)?;
-    check_shell_winding(&a, tolerance, &mut budget)?;
-    check_shell_winding(&b, tolerance, &mut budget)?;
+    let (a, b) = prepare_boolean(a, b, tolerance, true, &mut budget)?;
     if a.indices.is_empty() || b.indices.is_empty() {
         return Ok(match operation {
             BooleanOp::Union => {
@@ -984,38 +978,94 @@ pub fn boolean(a: &Mesh, b: &Mesh, operation: BooleanOp, tolerance: f64) -> Resu
             BooleanOp::Intersection => Mesh::new(),
         });
     }
-    let mut a = Bsp::from_mesh(&a, tolerance, &mut budget)?;
-    let mut b = Bsp::from_mesh(&b, tolerance, &mut budget)?;
+    clip_boolean(&a, &b, operation, tolerance, &mut budget)
+}
+
+/// Split the target into the volumes outside and inside a closed cutter.
+pub fn split_boolean(target: &Mesh, cutter: &Mesh, tolerance: f64) -> Result<(Mesh, Mesh), String> {
+    let mut budget = Budget::new();
+    let (target, cutter) = prepare_boolean(target, cutter, tolerance, false, &mut budget)?;
+    let inside = clip_boolean(
+        &target,
+        &cutter,
+        BooleanOp::Intersection,
+        tolerance,
+        &mut budget,
+    )?;
+    if inside.indices.is_empty() {
+        return Err("The cutter does not enclose any target volume.".into());
+    }
+    let outside = clip_boolean(
+        &target,
+        &cutter,
+        BooleanOp::Difference,
+        tolerance,
+        &mut budget,
+    )?;
+    if outside.indices.is_empty() {
+        return Err(
+            "The cutter contains the entire target. Choose a cutter that divides it.".into(),
+        );
+    }
+    Ok((outside, inside))
+}
+
+fn prepare_boolean(
+    a: &Mesh,
+    b: &Mesh,
+    tolerance: f64,
+    allow_empty: bool,
+    budget: &mut Budget,
+) -> Result<(Mesh, Mesh), String> {
+    tolerance_valid(tolerance)?;
+    let a = checked_mesh(a, tolerance, allow_empty, MAX_SOLID_TRIANGLES)?;
+    let b = checked_mesh(b, tolerance, allow_empty, MAX_SOLID_TRIANGLES)?;
+    check_self_intersections(&a, tolerance, budget)?;
+    check_self_intersections(&b, tolerance, budget)?;
+    check_shell_winding(&a, tolerance, budget)?;
+    check_shell_winding(&b, tolerance, budget)?;
+    Ok((a, b))
+}
+
+fn clip_boolean(
+    a: &Mesh,
+    b: &Mesh,
+    operation: BooleanOp,
+    tolerance: f64,
+    budget: &mut Budget,
+) -> Result<Mesh, String> {
+    let mut a = Bsp::from_mesh(a, tolerance, budget)?;
+    let mut b = Bsp::from_mesh(b, tolerance, budget)?;
     match operation {
         BooleanOp::Union => {
-            a.clip_to(&b, tolerance, &mut budget)?;
-            b.clip_to(&a, tolerance, &mut budget)?;
+            a.clip_to(&b, tolerance, budget)?;
+            b.clip_to(&a, tolerance, budget)?;
             b.invert();
-            b.clip_to(&a, tolerance, &mut budget)?;
+            b.clip_to(&a, tolerance, budget)?;
             b.invert();
-            a.build(b.polygons()?, tolerance, &mut budget)?;
+            a.build(b.polygons()?, tolerance, budget)?;
         }
         BooleanOp::Difference => {
             a.invert();
-            a.clip_to(&b, tolerance, &mut budget)?;
-            b.clip_to(&a, tolerance, &mut budget)?;
+            a.clip_to(&b, tolerance, budget)?;
+            b.clip_to(&a, tolerance, budget)?;
             b.invert();
-            b.clip_to(&a, tolerance, &mut budget)?;
+            b.clip_to(&a, tolerance, budget)?;
             b.invert();
-            a.build(b.polygons()?, tolerance, &mut budget)?;
+            a.build(b.polygons()?, tolerance, budget)?;
             a.invert();
         }
         BooleanOp::Intersection => {
             a.invert();
-            b.clip_to(&a, tolerance, &mut budget)?;
+            b.clip_to(&a, tolerance, budget)?;
             b.invert();
-            a.clip_to(&b, tolerance, &mut budget)?;
-            b.clip_to(&a, tolerance, &mut budget)?;
-            a.build(b.polygons()?, tolerance, &mut budget)?;
+            a.clip_to(&b, tolerance, budget)?;
+            b.clip_to(&a, tolerance, budget)?;
+            a.build(b.polygons()?, tolerance, budget)?;
             a.invert();
         }
     }
-    tessellate(a.polygons()?, tolerance, &mut budget)
+    tessellate(a.polygons()?, tolerance, budget)
 }
 
 /// Split a closed mesh by an infinite plane, returning (negative, positive)

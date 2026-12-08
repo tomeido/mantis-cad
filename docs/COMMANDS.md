@@ -35,6 +35,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 곡선 구간 추출·분할 | `SubCrv 0.2 0.8`, `SplitCurve 0.5` | 선택 곡선의 0~1 매개변수로 구간을 남기거나 두 토막으로 분할 |
 | 곡선 연결·분해 | `Join 0.001`, `Explode` | 선택 곡선의 끝점 연결 또는 폴리라인·복합 곡선의 세그먼트 분리 |
 | 메시 결합·분리 | `Join`, `JoinCopy`, `SplitDisjointMesh` | 메시를 합치고 연결되지 않은 각 조각을 다시 분리 |
+| 메시 부울 분할 | `MeshBooleanSplit` | 절단 메시 내부와 외부에 걸친 대상 부피를 두 조각으로 분리 |
 | 메시 검사 | `Check` | 열린 모서리와 잘못되거나 중복된 면을 읽기 전용으로 검사 |
 | 메시 법선 | `RebuildMeshNormals`, `UnifyMeshNormals` | 꼭짓점 법선을 다시 계산하거나 연결된 면의 방향을 정리 |
 | 곡선 재구성 | `Rebuild 12 3` | 제어점 12개와 차수 3의 NURBS 곡선으로 근사 |
@@ -357,7 +358,8 @@ Loft의 단면 순서는 노드 위치의 위→아래, 같은 높이에서는 �
 
 **CAD…**에서 파일 호환과 B-rep 연산을 사용할 수 있습니다.
 기본 앱의 `MeshBooleanUnion`, `MeshBooleanDifference`, `MeshBooleanIntersection`,
-`MeshTrimPlane`, `MeshSplitPlane` 명령은 [입력 예제](INTEROP.md#기본-앱의-메시-연산)를 참고하세요.
+`MeshBooleanSplit`, `MeshTrimPlane`, `MeshSplitPlane` 명령은 아래 예제를 참고하세요.
+[메시 연산 입력 예제](INTEROP.md#기본-앱의-메시-연산)
 
 CATIA식 모델 탐색·주요 치수 편집과 Alias식 제브라·곡선 품질 도구의 사용법은
 [설계·형상 품질 도구](DESIGN_QUALITY.md)에 정리했습니다.
@@ -407,7 +409,7 @@ Y축 쪽의 점으로 사용해 현재 뷰의 작업 평면을 설정합니다. 
 
 ## Grasshopper식 노드
 
-**109종의 명령과 129종의 컴포넌트**를 제공합니다.
+**110종의 명령과 130종의 컴포넌트**를 제공합니다.
 캔버스 추가 메뉴에서 이름 또는 카테고리로 검색하고 출력 포트를 입력 포트에 연결합니다.
 
 | 새 컴포넌트 ID | 기능 |
@@ -429,6 +431,7 @@ Y축 쪽의 점으로 사용해 현재 뷰의 작업 평면을 설정합니다. 
 | `join_curves` | 공차 안에서 끝점을 연결하고 나머지 곡선을 함께 출력 |
 | `join_meshes` | 위치와 법선을 유지하면서 메시를 한 객체로 결합 |
 | `split_disjoint_mesh` | 같은 모서리를 공유하는 메시 조각을 목록으로 출력 |
+| `mesh_boolean_split` | 대상 메시를 절단 메시 외부와 내부의 두 닫힌 부분으로 출력 |
 | `rebuild_mesh_normals` | 현재 면 방향을 기준으로 꼭짓점 법선 재계산 |
 | `unify_mesh_normals` | 연결된 삼각형의 면 방향을 통일하고 꼭짓점 법선 재계산 |
 | `explode_curves` | 편집 가능한 세그먼트 목록 출력 |

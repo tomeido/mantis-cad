@@ -27,6 +27,10 @@ const COMMANDS: &[CommandSpec] = &[
         help: "two selected closed meshes; shared solid volume",
     },
     CommandSpec {
+        name: "MeshBooleanSplit", component: "mesh_boolean_split", example: "MeshBooleanSplit",
+        help: "Split a closed target mesh into its volumes outside and inside a closed cutter. Optional tolerance.",
+    },
+    CommandSpec {
         name: "MeshTrimPlane", component: "mesh_trim_plane", example: "MeshTrimPlane 0 0 5 0 0 1",
         help: "selected closed meshes: plane origin x y z, normal x y z, optional keep-positive 0/1; capped result",
     },
@@ -691,6 +695,7 @@ impl CommandPalette {
                 ui.weak(format!("{} selected node(s). Operations connect to their first output; Shift-click nodes for multiple selection.", selection.len()));
                 let primary_label = parse(&self.input).ok().and_then(|(spec, _)| match spec.name {
                     "Split" | "Trim" => Some((false, "Target curve. The other selected curves are cutters.")),
+                    "MeshBooleanSplit" => Some((false, "Target mesh. The other selected mesh is the cutter.")),
                     "Sweep1" => Some((false, "Rail curve. The other selected curves are sections.")),
                     "Sweep2" => Some((true, "Choose the first and second rail. The other selected curves are sections.")),
                     "Project" | "Pull" => Some((false, "Target mesh. The other selected nodes are points or curves.")),
@@ -1526,6 +1531,7 @@ fn execute_with_target(
         "Rebuild" => arity(&[2, 3])?,
         "MeshTrimPlane" => arity(&[6, 7])?,
         "MeshSplitPlane" => arity(&[6])?,
+        "MeshBooleanSplit" => arity(&[0, 1])?,
         "Circle" => arity(&[1, 4, 7])?,
         "Ellipse" => arity(&[2, 5])?,
         "Polygon" => {}
@@ -1704,6 +1710,7 @@ fn execute_with_target(
     let mut recipe = Recipe::default();
     let corner = matches!(spec.name, "Fillet" | "Chamfer");
     let matching = spec.name == "Match";
+    let boolean_split = spec.name == "MeshBooleanSplit";
     let curve_pair = corner || matches!(spec.name, "CurveContinuity" | "BlendCurve");
     let binary = spec.name.starts_with("MeshBoolean")
         || curve_pair
@@ -1777,15 +1784,16 @@ fn execute_with_target(
     if curve_array && !(2..=33).contains(&selected.len()) {
         return Err("Select the path and 1 to 32 objects to array.".into());
     }
-    let target = if by_cutter || sweep || mesh_projection || matching || curve_array {
-        Some(
-            target
-                .filter(|node| selected.contains(node))
-                .unwrap_or(selected[0]),
-        )
-    } else {
-        None
-    };
+    let target =
+        if by_cutter || sweep || mesh_projection || matching || curve_array || boolean_split {
+            Some(
+                target
+                    .filter(|node| selected.contains(node))
+                    .unwrap_or(selected[0]),
+            )
+        } else {
+            None
+        };
     let second_rail = if two_rails {
         let valid = |id: &NodeId| Some(*id) != target;
         second_rail
@@ -1796,7 +1804,8 @@ fn execute_with_target(
     };
     let joining = matches!(spec.name, "Join" | "JoinCopy");
     let mesh_split = spec.name == "SplitDisjointMesh";
-    if joining || mesh_split {
+    let mesh_parts = mesh_split || boolean_split;
+    if joining || mesh_parts {
         doc.evaluate();
     }
     let first_output = |node| {
@@ -1820,6 +1829,13 @@ fn execute_with_target(
         && (selected.len() != 1 || !matches!(first_output(selected[0]), Some(Value::Mesh(_))))
     {
         return Err("Select one mesh for SplitDisjointMesh.".into());
+    }
+    if boolean_split
+        && selected
+            .iter()
+            .any(|&node| !matches!(first_output(node), Some(Value::Mesh(_))))
+    {
+        return Err("Select two individual closed meshes for MeshBooleanSplit.".into());
     }
     let curve_join = joining && !mesh_join;
     let curve_edit = curve_join
@@ -1864,7 +1880,7 @@ fn execute_with_target(
             recipe.wire(source, id, 0);
         }
         if binary {
-            let reference = if matching && source == Some(selected[1]) {
+            let reference = if (matching || boolean_split) && source == Some(selected[1]) {
                 selected[0]
             } else {
                 selected[1]
@@ -2378,6 +2394,12 @@ fn execute_with_target(
                 }
                 recipe.param(target.unwrap(), "__preview", ParamValue::Bool(false));
             }
+            "MeshBooleanSplit" => {
+                if let Some(tolerance) = nums.first() {
+                    recipe.number(id, 2, *tolerance, "Boolean tolerance");
+                }
+                recipe.param(target.unwrap(), "__preview", ParamValue::Bool(false));
+            }
             "BlendCurve" => {
                 if let Some(n) = nums.first() {
                     recipe.number(id, 2, *n, "tangent tension");
@@ -2430,7 +2452,7 @@ fn execute_with_target(
             return Err(format!("{}: {error}", spec.name));
         }
     }
-    let listed_result_count = if curve_edit || planar_regions || mesh_split {
+    let listed_result_count = if curve_edit || planar_regions || mesh_parts {
         let result = *results.first().unwrap();
         let input_count = trial
             .edges
@@ -2478,6 +2500,14 @@ fn execute_with_target(
             for index in 0..count {
                 let item = recipe.add("list_item");
                 recipe.wire(result, item, 0);
+                if boolean_split {
+                    let label = if index == 0 {
+                        "Outside cutter"
+                    } else {
+                        "Inside cutter"
+                    };
+                    recipe.param(item, "label", ParamValue::Text(label.into()));
+                }
                 if index > 0 {
                     recipe.number(
                         item,
@@ -2485,7 +2515,7 @@ fn execute_with_target(
                         index as f64,
                         if planar_regions {
                             "region index"
-                        } else if mesh_split {
+                        } else if mesh_parts {
                             "piece index"
                         } else {
                             "segment index"
@@ -2510,7 +2540,7 @@ fn execute_with_target(
             "planar surface(s)"
         } else if intersect {
             "intersection object(s)"
-        } else if mesh_split {
+        } else if mesh_parts {
             "mesh part(s)"
         } else {
             "result curve(s)"
@@ -3024,6 +3054,58 @@ mod tests {
     }
 
     #[test]
+    fn mesh_boolean_split_honors_the_target_and_is_atomic_for_a_disjoint_cutter() {
+        let mut d = doc();
+        let cutter = run(&mut d, &BTreeSet::new(), "Box 2 2 2");
+        let cutter = run(&mut d, &cutter, "Move 1 0 0");
+        let target = run(&mut d, &BTreeSet::new(), "Box 2 2 2");
+        let selection = cutter.union(&target).copied().collect();
+        let target = *target.first().unwrap();
+        let cutter = *cutter.first().unwrap();
+        let before = d.graph.clone();
+        let split = execute_with_target(
+            &mut d,
+            &selection,
+            "MeshBooleanSplit 0.000001",
+            Some(target),
+            None,
+            None,
+        )
+        .unwrap()
+        .selection;
+        assert_eq!(split.len(), 2);
+        assert!(d.graph.nodes[&cutter].preview());
+        assert!(!d.graph.nodes[&target].preview());
+        d.evaluate();
+        for &piece in &split {
+            let shape = d.last_eval.outputs[&piece][0].as_mesh().unwrap();
+            assert!((shape.volume() - 4.).abs() < 1e-8);
+            let label = d.graph.nodes[&piece].params["label"].as_text();
+            let minimum_x = if label == Some("Inside cutter") {
+                1.0
+            } else {
+                0.0
+            };
+            assert!((shape.bbox().min.x - minimum_x).abs() < 1e-8);
+        }
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, before);
+        let distant = run(&mut d, &BTreeSet::from([cutter]), "Copy 10 0 0");
+        let before = d.graph.clone();
+        let invalid = distant.union(&BTreeSet::from([target])).copied().collect();
+        assert!(execute_with_target(
+            &mut d,
+            &invalid,
+            "MeshBooleanSplit",
+            Some(target),
+            None,
+            None
+        )
+        .is_err());
+        assert_eq!(d.graph, before);
+    }
+
+    #[test]
     fn mesh_boolean_and_plane_commands_are_editable_and_undoable() {
         let mut d = doc();
         let body = run(&mut d, &BTreeSet::new(), "Box 2 2 2");
@@ -3481,6 +3563,11 @@ mod tests {
                 "MeshBooleanUnion" | "MeshBooleanDifference" | "MeshBooleanIntersection" => {
                     let a = run(&mut d, &BTreeSet::new(), "Box 2 2 2");
                     let b = run(&mut d, &BTreeSet::new(), "Box 1 1 1");
+                    a.union(&b).copied().collect()
+                }
+                "MeshBooleanSplit" => {
+                    let a = run(&mut d, &BTreeSet::new(), "Box 2 2 2");
+                    let b = run(&mut d, &a, "Copy 1 0 0");
                     a.union(&b).copied().collect()
                 }
                 "MeshTrimPlane" | "MeshSplitPlane" | "RebuildMeshNormals" | "UnifyMeshNormals" => {
