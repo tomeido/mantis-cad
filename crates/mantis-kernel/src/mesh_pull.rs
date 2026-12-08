@@ -1,0 +1,183 @@
+//! Closest-point projection onto mesh faces, edges, and vertices.
+
+use crate::math::EPS;
+use crate::{Curve, Mesh, Vec3};
+
+const MAX_TRIANGLES: usize = 8192;
+const MAX_SAMPLES: usize = 2048;
+const MAX_WORK: usize = 40_000_000;
+
+struct Triangle {
+    points: [Vec3; 3],
+    normal: Vec3,
+    component: usize,
+}
+
+impl Triangle {
+    fn closest(&self, point: Vec3, tolerance: f64) -> Vec3 {
+        let [a, b, c] = self.points;
+        let projected = point - self.normal * (point - a).dot(self.normal);
+        let edges = [(a, b), (b, c), (c, a)];
+        if edges.iter().all(|&(start, end)| {
+            (end - start).cross(projected - start).dot(self.normal) >= -tolerance * tolerance
+        }) {
+            return projected;
+        }
+        edges
+            .into_iter()
+            .map(|(start, end)| {
+                let edge = end - start;
+                let t = ((point - start).dot(edge) / edge.length_sq()).clamp(0.0, 1.0);
+                start + edge * t
+            })
+            .min_by(|a, b| a.distance(point).total_cmp(&b.distance(point)))
+            .unwrap()
+    }
+}
+
+fn component_root(parents: &mut [usize], mut i: usize) -> usize {
+    while parents[i] != i {
+        parents[i] = parents[parents[i]];
+        i = parents[i];
+    }
+    i
+}
+
+/// Closest point queries on a validated mesh. The work allowance is shared
+/// across all inputs handled by the same operation.
+pub struct MeshPull {
+    triangles: Vec<Triangle>,
+    tolerance: f64,
+    available: usize,
+}
+
+impl MeshPull {
+    pub fn new(mesh: &Mesh, tolerance: f64) -> Result<Self, String> {
+        if !tolerance.is_finite() || tolerance <= 0.0 {
+            return Err("Pull tolerance must be finite and positive.".into());
+        }
+        if mesh.indices.is_empty()
+            || mesh.indices.len() > MAX_TRIANGLES
+            || mesh.positions.len() > MAX_TRIANGLES * 3
+        {
+            return Err(format!(
+                "Pull requires a mesh with 1 to {MAX_TRIANGLES} triangles."
+            ));
+        }
+        if mesh.positions.iter().any(|p| !p.is_finite()) {
+            return Err("Pull target mesh contains a non-finite vertex.".into());
+        }
+        let mut parents: Vec<_> = (0..mesh.positions.len()).collect();
+        let mut triangles = Vec::with_capacity(mesh.indices.len());
+        for indices in &mesh.indices {
+            let [ia, ib, ic] = indices.map(|index| index as usize);
+            let [a, b, c] = [ia, ib, ic].map(|i| mesh.positions.get(i).copied());
+            let [Some(a), Some(b), Some(c)] = [a, b, c] else {
+                return Err("Pull target mesh contains an invalid triangle index.".into());
+            };
+            let normal = (b - a).cross(c - a);
+            let magnitude = normal.length();
+            if !magnitude.is_finite() || magnitude <= tolerance * tolerance {
+                continue;
+            }
+            let root = component_root(&mut parents, ia);
+            let b_root = component_root(&mut parents, ib);
+            let c_root = component_root(&mut parents, ic);
+            parents[b_root] = root;
+            parents[c_root] = root;
+            triangles.push(Triangle {
+                points: [a, b, c],
+                normal: normal / magnitude,
+                component: ia,
+            });
+        }
+        if triangles.is_empty() {
+            return Err("Pull target has no nondegenerate triangles.".into());
+        }
+        for triangle in &mut triangles {
+            triangle.component = component_root(&mut parents, triangle.component);
+        }
+        Ok(Self {
+            triangles,
+            tolerance,
+            available: MAX_WORK,
+        })
+    }
+
+    fn nearest(&mut self, point: Vec3) -> Result<(Vec3, usize), String> {
+        if !point.is_finite() {
+            return Err("Cannot pull a point outside the numeric range.".into());
+        }
+        self.available = self
+            .available
+            .checked_sub(self.triangles.len())
+            .ok_or("Pull exceeds the work limit. Reduce samples or mesh resolution.")?;
+        self.triangles
+            .iter()
+            .map(|triangle| {
+                let hit = triangle.closest(point, self.tolerance);
+                (hit, triangle.component, hit.distance(point))
+            })
+            .filter(|(hit, _, distance)| hit.is_finite() && distance.is_finite())
+            .min_by(|a, b| a.2.total_cmp(&b.2))
+            .map(|(hit, component, _)| (hit, component))
+            .ok_or_else(|| "Cannot pull this geometry within the numeric range.".into())
+    }
+
+    pub fn point(&mut self, point: Vec3) -> Result<Vec3, String> {
+        self.nearest(point).map(|(hit, _)| hit)
+    }
+
+    /// Sample a curve and pull every sample to the closest mesh location.
+    /// Runs on disconnected mesh components yield separate polylines.
+    pub fn curve(&mut self, source: &Curve, samples: usize) -> Result<Vec<Curve>, String> {
+        if !(3..=MAX_SAMPLES).contains(&samples) {
+            return Err(format!("Pull samples must be from 3 to {MAX_SAMPLES}."));
+        }
+        let closed = source.is_closed();
+        let mut parameters = source.corner_parameters();
+        parameters.extend((0..=samples).map(|i| i as f64 / samples as f64));
+        parameters.sort_by(f64::total_cmp);
+        parameters.dedup_by(|a, b| (*a - *b).abs() <= 1e-12);
+        if parameters.len() > MAX_SAMPLES + 1 {
+            return Err("Pull exceeds the curve sample limit.".into());
+        }
+        let mut runs: Vec<(usize, Vec<Vec3>)> = Vec::new();
+        for t in parameters {
+            let (point, component) = self.nearest(source.point_at(t))?;
+            if runs.last().is_none_or(|(id, _)| *id != component) {
+                runs.push((component, vec![point]));
+            } else {
+                let points = &mut runs.last_mut().unwrap().1;
+                if points.last().unwrap().distance(point) > self.tolerance {
+                    points.push(point);
+                }
+            }
+        }
+        let closes_on_target = closed && runs.len() == 1;
+        if closed && runs.len() > 1 && runs[0].0 == runs.last().unwrap().0 {
+            let (_, mut tail) = runs.pop().unwrap();
+            if tail.last().unwrap().distance(runs[0].1[0]) <= self.tolerance {
+                tail.pop();
+            }
+            tail.append(&mut runs[0].1);
+            runs[0].1 = tail;
+        }
+        Ok(runs
+            .into_iter()
+            .filter_map(|(_, mut points)| {
+                if closes_on_target
+                    && points.len() > 1
+                    && points[0].distance(*points.last().unwrap()) <= self.tolerance.max(EPS)
+                {
+                    points.pop();
+                }
+                let min = if closes_on_target { 3 } else { 2 };
+                (points.len() >= min).then_some(Curve::Polyline {
+                    points,
+                    closed: closes_on_target,
+                })
+            })
+            .collect())
+    }
+}
