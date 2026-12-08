@@ -2193,10 +2193,11 @@ impl eframe::App for MantisApp {
                     self.editor.selection.clear();
                 }
                 if let Some(node) = node {
+                    let objects = self.viewport.picked_group(self.doc.display_graph(), node);
                     if additive && self.editor.selection.contains(&node) {
-                        self.editor.selection.remove(&node);
+                        self.editor.selection.retain(|id| !objects.contains(id));
                     } else {
-                        self.editor.selection.insert(node);
+                        self.editor.selection.extend(objects);
                     }
                 }
                 self.editor.focus_selection(&self.doc);

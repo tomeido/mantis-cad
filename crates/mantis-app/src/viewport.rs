@@ -7,6 +7,7 @@
 mod construction_plane;
 mod drawing;
 mod edge_overlay;
+pub(crate) mod groups;
 pub(crate) mod layers;
 mod named_selections;
 mod named_views;
