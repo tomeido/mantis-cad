@@ -1,7 +1,9 @@
 use super::{
-    clip_segment_depth, screen_segment_fraction, SceneGeom, SceneItem, ViewportProjection,
+    clip_segment_depth, mesh_edges, screen_segment_fraction, SceneGeom, SceneItem,
+    ViewportProjection,
 };
 use mantis_kernel::{Curve, Plane, Vec3};
+use std::collections::HashSet;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 pub(super) const SNAP_DISTANCE: f32 = 9.0;
@@ -15,6 +17,7 @@ pub(super) enum Snap {
     Midpoints,
     Centers,
     Quadrants,
+    Vertices,
 }
 
 pub(super) struct SnapTarget {
@@ -44,6 +47,9 @@ impl SnapTarget {
 }
 
 pub(super) fn targets(mode: Snap, items: &[SceneItem], plane: Plane) -> Vec<SnapTarget> {
+    if mode == Snap::Vertices {
+        return mesh_vertex_targets(items);
+    }
     let mut targets = Vec::new();
     if matches!(mode, Snap::Off | Snap::Grid) {
         return targets;
@@ -70,6 +76,30 @@ pub(super) fn targets(mode: Snap, items: &[SceneItem], plane: Plane) -> Vec<Snap
             }
             (Snap::Quadrants, SceneGeom::Curve(curve)) => add_quadrants(&mut targets, curve, plane),
             _ => {}
+        }
+    }
+    targets
+}
+
+fn mesh_vertex_targets(items: &[SceneItem]) -> Vec<SnapTarget> {
+    let mut targets = Vec::new();
+    let mut seen = HashSet::new();
+    for item in items {
+        let SceneGeom::Mesh(mesh) = &item.geom else {
+            continue;
+        };
+        // A vertex belongs to the preview only when a valid mesh edge uses it.
+        for index in mesh_edges(mesh).flat_map(|(a, b)| [a, b]) {
+            let point = mesh.positions[index as usize];
+            if !point.is_finite() {
+                continue;
+            }
+            let key =
+                [point.x, point.y, point.z]
+                    .map(|value| if value == 0.0 { 0 } else { value.to_bits() });
+            if seen.insert(key) {
+                targets.push(SnapTarget::point(point));
+            }
         }
     }
     targets
@@ -361,5 +391,36 @@ mod tests {
         assert!(points
             .iter()
             .any(|target| target.point.distance(axis_end) < 1e-10));
+    }
+
+    #[test]
+    fn mesh_vertex_snap_uses_real_vertices_and_prefers_the_front_one() {
+        let mesh = mantis_kernel::Mesh {
+            positions: vec![
+                Vec3::ZERO,
+                Vec3::new(0.0, 0.0, 2.0),
+                Vec3::new(3.0, 2.0, 0.0),
+                Vec3::new(-0.0, 0.0, 2.0),
+                Vec3::new(0.0, 0.0, 6.0),
+            ],
+            indices: vec![[0, 1, 2], [0, 3, 2], [4, 9, 2]],
+            normals: Vec::new(),
+        };
+        let items = [SceneItem {
+            locked: true,
+            node: NodeId(1),
+            geom: SceneGeom::Mesh(Arc::new(mesh)),
+        }];
+        let vertices = targets(Snap::Vertices, &items, Plane::world_xy());
+        assert_eq!(vertices.len(), 3);
+        let camera = Camera {
+            view: CameraView::Top,
+            ..Camera::default()
+        };
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let project = ViewportProjection::new(&camera, rect);
+        let corner = Vec3::new(0.0, 0.0, 2.0);
+        let pointer = project.point(corner).unwrap() + egui::vec2(3.0, 2.0);
+        assert_eq!(nearest(&project, &vertices, pointer), Some(corner));
     }
 }
