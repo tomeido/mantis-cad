@@ -67,6 +67,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 회전·배율 | `Rotate 45`, `Scale 2` | 원점·Z축 기준 회전, 균일 배율과 선택적 중심 지정 |
 | 3차원 회전 | `Rotate3D 1 2 3 1 3 3 90` | 두 점을 잇는 임의 축을 중심으로 90도 회전 |
 | 방향별 배율 | `Scale1D 2 x`, `Scale2D 2 xy`, `ScaleNU 2 3 1` | 한 축, 한 평면, 또는 세 축에 서로 다른 배율 적용 |
+| 좌표 맞추기 | `SetPt z 5`, `SetPt xy 2 4 CPlane Copy` | 선택한 축의 좌표를 지정값으로 통일 |
 | 거리·각도·곡률 반지름 | `Distance`, `Angle`, `Radius 0.5` | 두 점 사이 거리, 두 방향 사이 각도, 곡선 위치의 곡률 반지름 측정 |
 | 기준점 정렬 | `Orient`, `Orient3Pt` | 기준점과 목표점으로 선택 형상의 위치와 방향 맞추기 |
 | 대칭 | `Mirror yz`, `Mirror 3Point 2 0 0 2 1 0 2 0 1` | 세계 평면 또는 세 점으로 정한 평면을 기준으로 대칭 |
@@ -193,6 +194,11 @@ XZ, YZ, XY에 해당하는 평면을 사용합니다.
 `Layer color Fixtures default`는 기본 표시 색으로 돌립니다. 레이어 정의, 표시 상태,
 색상은 모델에 저장되며 현재 레이어는 이 기기의 작업 공간에 저장됩니다.
 [Rhino Layer 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/layer.htm)
+
+`SetPt z 5`는 선택된 점·곡선·메시의 Z 좌표를 5로 맞추고 X와 Y는 유지합니다.
+축을 여러 개 지정하면 축 순서대로 값을 입력합니다. `CPlane`을 붙이면 현재 작업 평면
+좌표를 쓰고, 끝에 `Copy`를 붙이면 원본을 남깁니다.
+[Rhino SetPt 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/setpt.htm)
 
 같은 평면의 닫힌 곡선 2개 이상을 선택하고 `CurveBoolean Union` 또는
 `CurveBoolean Intersection`을 실행합니다. `CurveBoolean Difference`는 명령 창에서 고른

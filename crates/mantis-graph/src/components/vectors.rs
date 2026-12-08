@@ -239,6 +239,37 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         Arc::new(FnComponent {
+            type_name: "plane_axes",
+            label: "Plane from Axes",
+            category: "Vector",
+            inputs: || {
+                vec![
+                    PortSpec::item_default("origin", ValueKind::Vector, Value::Vector(Vec3::ZERO)),
+                    PortSpec::item_default("x axis", ValueKind::Vector, Value::Vector(Vec3::X)),
+                    PortSpec::item_default(
+                        "y direction",
+                        ValueKind::Vector,
+                        Value::Vector(Vec3::Y),
+                    ),
+                ]
+            },
+            outputs: || vec![PortSpec::item("plane", ValueKind::Plane)],
+            eval: |inputs, _| {
+                let origin = util::vector(inputs, 0, "origin")?;
+                let x_axis = util::vector(inputs, 1, "x axis")?.normalized();
+                let guide = util::vector(inputs, 2, "y direction")?.normalized();
+                let normal = x_axis.cross(guide).normalized();
+                if normal == Vec3::ZERO {
+                    return Err("Provide two nonzero, nonparallel plane directions.".into());
+                }
+                Ok(vec![Value::Plane(Plane {
+                    origin,
+                    x_axis,
+                    y_axis: normal.cross(x_axis).normalized(),
+                })])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "plane_normal",
             label: "Plane Normal",
             category: "Vector",
