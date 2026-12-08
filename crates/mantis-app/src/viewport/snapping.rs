@@ -1,3 +1,4 @@
+use super::near_curve_snap::NearCurve;
 use super::{
     clip_segment_depth, mesh_edges, screen_segment_fraction, screen_segment_hit, SceneGeom,
     SceneItem, ViewportProjection,
@@ -20,11 +21,13 @@ pub(super) enum Snap {
     Vertices,
     MeshEdges,
     Intersections,
+    NearCurves,
 }
 
 pub(super) enum SnapTarget {
     Point { point: Vec3, guide: Vec<Vec3> },
-    MeshEdge([Vec3; 2]),
+    Segment([Vec3; 2]),
+    Curve(NearCurve),
 }
 
 impl SnapTarget {
@@ -79,10 +82,35 @@ pub(super) fn targets(mode: Snap, items: &[SceneItem], plane: Plane) -> Vec<Snap
                 }
             }
             (Snap::Quadrants, SceneGeom::Curve(curve)) => add_quadrants(&mut targets, curve, plane),
+            (Snap::NearCurves, SceneGeom::Curve(curve)) => add_near_curve(&mut targets, curve),
             _ => {}
         }
     }
     targets
+}
+
+fn add_near_curve(targets: &mut Vec<SnapTarget>, curve: &Curve) {
+    match curve {
+        Curve::Line { a, b } => targets.push(SnapTarget::Segment([*a, *b])),
+        Curve::Polyline { points, closed } => {
+            targets.extend(
+                points
+                    .windows(2)
+                    .map(|pair| SnapTarget::Segment([pair[0], pair[1]])),
+            );
+            if let (true, [first, .., last]) = (*closed, points.as_slice()) {
+                if first != last {
+                    targets.push(SnapTarget::Segment([*last, *first]));
+                }
+            }
+        }
+        Curve::PolyCurve(polycurve) => {
+            for segment in polycurve.segments() {
+                add_near_curve(targets, segment);
+            }
+        }
+        _ => targets.push(SnapTarget::Curve(NearCurve::new(curve.clone()))),
+    }
 }
 
 fn endpoint_targets(items: &[SceneItem]) -> Vec<SnapTarget> {
@@ -160,7 +188,7 @@ fn mesh_edge_targets(items: &[SceneItem]) -> Vec<SnapTarget> {
             let mut key = edge.map(point_key);
             key.sort_unstable();
             if key[0] != key[1] && seen.insert(key) {
-                targets.push(SnapTarget::MeshEdge(edge));
+                targets.push(SnapTarget::Segment(edge));
             }
         }
     }
@@ -315,9 +343,15 @@ pub(super) fn nearest(
     for target in targets {
         let (point, guide) = match target {
             SnapTarget::Point { point, guide } => (*point, guide.as_slice()),
-            SnapTarget::MeshEdge([start, end]) => {
+            SnapTarget::Segment([start, end]) => {
                 let Some(point) = screen_segment_hit(project, pointer, *start, *end, SNAP_DISTANCE)
                 else {
+                    continue;
+                };
+                (point, &[][..])
+            }
+            SnapTarget::Curve(curve) => {
+                let Some(point) = curve.point_near(project, pointer) else {
                     continue;
                 };
                 (point, &[][..])
@@ -366,6 +400,60 @@ mod tests {
     use mantis_kernel::polycurve::PolyCurve;
     use mantis_kernel::Plane;
     use std::sync::Arc;
+
+    #[test]
+    fn near_curve_snap_evaluates_the_curved_geometry_and_the_closed_polyline_edge() {
+        let camera = Camera {
+            view: CameraView::Top,
+            ..Camera::default()
+        };
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let project = ViewportProjection::new(&camera, rect);
+        let circle_plane = Plane::world_xy_at(Vec3::new(0.0, 0.0, 2.0));
+        let circle = Curve::Circle {
+            plane: circle_plane,
+            radius: 3.0,
+        };
+        let circle_point = circle.point_at(0.107);
+        let projected = project.point(circle_point).unwrap();
+        let radial = (projected - project.point(circle_plane.origin).unwrap()).normalized();
+        let polyline = Curve::Polyline {
+            points: vec![
+                Vec3::new(4.0, 3.0, 6.0),
+                Vec3::new(6.0, 3.0, 6.0),
+                Vec3::new(6.0, 5.0, 6.0),
+                Vec3::new(4.0, 5.0, 6.0),
+            ],
+            closed: true,
+        };
+        let items = [
+            SceneItem {
+                locked: false,
+                node: NodeId(1),
+                geom: SceneGeom::Curve(Arc::new(circle)),
+            },
+            SceneItem {
+                locked: true,
+                node: NodeId(2),
+                geom: SceneGeom::Curve(Arc::new(polyline)),
+            },
+        ];
+        let targets = targets(Snap::NearCurves, &items, Plane::world_xy());
+        let actual = nearest(&project, &targets, projected + radial * 5.0).unwrap();
+        assert!(actual.distance(circle_point) < 2e-3, "{actual:?}");
+        assert!((actual.distance(circle_plane.origin) - 3.0).abs() < 1e-12);
+        let edge = Vec3::new(4.0, 4.0, 6.0);
+        let pointer = project.point(edge).unwrap() - egui::vec2(3.0, 0.0);
+        assert!(nearest(&project, &targets, pointer).unwrap().distance(edge) < 1e-6);
+        assert_eq!(
+            nearest(
+                &project,
+                &targets,
+                project.point(circle_plane.origin).unwrap()
+            ),
+            None
+        );
+    }
 
     #[test]
     fn endpoint_snap_includes_closed_corners_join_vertices_and_smooth_seams() {

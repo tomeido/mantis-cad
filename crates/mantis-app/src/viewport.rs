@@ -12,6 +12,7 @@ mod intersection_snaps;
 pub(crate) mod layers;
 mod named_selections;
 mod named_views;
+mod near_curve_snap;
 pub(crate) mod object_locks;
 mod snapping;
 mod transform_handles;
