@@ -171,6 +171,7 @@ impl MantisApp {
                 selected_nodes: Vec::new(),
                 camera: CameraMetadataV1::default(),
                 construction_planes: Default::default(),
+                named_construction_planes: Default::default(),
                 ortho: false,
                 drawing_settings: Default::default(),
                 object_visibility: Default::default(),
@@ -331,6 +332,7 @@ impl MantisApp {
         self.editor.selection = snapshot.view.selected_nodes.into_iter().collect();
         restore_camera(&mut self.viewport, &snapshot.view.camera);
         self.viewport.construction_planes = snapshot.view.construction_planes;
+        self.viewport.named_construction_planes = snapshot.view.named_construction_planes;
         self.viewport.ortho = snapshot.view.ortho;
         self.viewport.drawing_settings = snapshot.view.drawing_settings;
         self.viewport.object_visibility = snapshot.view.object_visibility;
@@ -411,6 +413,7 @@ impl MantisApp {
                 selected_nodes: self.editor.selection.iter().copied().collect(),
                 camera: self.viewport.camera.into(),
                 construction_planes: self.viewport.construction_planes.clone(),
+                named_construction_planes: self.viewport.named_construction_planes.clone(),
                 ortho: self.viewport.ortho,
                 drawing_settings: self.viewport.drawing_settings,
                 object_visibility: self.viewport.object_visibility.clone(),
@@ -464,6 +467,7 @@ impl MantisApp {
                 selected_nodes: self.editor.selection.iter().copied().collect(),
                 camera: self.viewport.camera.into(),
                 construction_planes: self.viewport.construction_planes.clone(),
+                named_construction_planes: self.viewport.named_construction_planes.clone(),
                 ortho: self.viewport.ortho,
                 drawing_settings: self.viewport.drawing_settings,
                 object_visibility: self.viewport.object_visibility.clone(),
@@ -543,6 +547,7 @@ impl MantisApp {
         self.editor.selection = snapshot.view.selected_nodes.into_iter().collect();
         restore_camera(&mut self.viewport, &snapshot.view.camera);
         self.viewport.construction_planes = snapshot.view.construction_planes;
+        self.viewport.named_construction_planes = snapshot.view.named_construction_planes;
         self.viewport.ortho = snapshot.view.ortho;
         self.viewport.drawing_settings = snapshot.view.drawing_settings;
         self.viewport.object_visibility = snapshot.view.object_visibility;
@@ -601,6 +606,7 @@ impl MantisApp {
         self.last_selection.clear();
         self.viewport.camera = Default::default();
         self.viewport.construction_planes.clear();
+        self.viewport.named_construction_planes = Default::default();
         self.viewport.ortho = false;
         self.viewport.drawing_settings = Default::default();
         self.viewport.object_visibility = Default::default();

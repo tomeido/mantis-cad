@@ -12,7 +12,7 @@ mod named_views;
 mod snapping;
 
 use crate::state::Document;
-pub use construction_plane::ConstructionPlanes;
+pub use construction_plane::{ConstructionPlanes, NamedConstructionPlanes};
 use drawing::{Drawing, Tool};
 use edge_overlay::EdgeOverlay;
 use mantis_graph::{EvalOutput, Graph, NodeId, Value};
@@ -1167,6 +1167,7 @@ pub fn destroy_gl(shared: &Arc<Mutex<ViewportShared>>, gl: &glow::Context) {
 pub struct ViewportPanel {
     pub camera: Camera,
     pub construction_planes: ConstructionPlanes,
+    pub named_construction_planes: NamedConstructionPlanes,
     pub ortho: bool,
     pub drawing_settings: DrawingSettings,
     pub object_visibility: ObjectVisibility,
@@ -1187,6 +1188,7 @@ impl ViewportPanel {
         ViewportPanel {
             camera: Camera::default(),
             construction_planes: ConstructionPlanes::new(),
+            named_construction_planes: NamedConstructionPlanes::default(),
             ortho: false,
             drawing_settings: DrawingSettings::default(),
             object_visibility: ObjectVisibility::default(),
@@ -1419,6 +1421,7 @@ impl ViewportPanel {
         }
         let previous_view = self.camera.view;
         let mut named_view = None;
+        let mut named_construction_plane = None;
         let mut named_selection = None;
         ui.horizontal_wrapped(|ui| {
             egui::ComboBox::from_id_salt("viewport_orientation")
@@ -1450,7 +1453,20 @@ impl ViewportPanel {
             ui.selectable_value(&mut self.surface_display, SurfaceDisplay::Shaded, "Shaded");
             ui.selectable_value(&mut self.surface_display, SurfaceDisplay::Zebra, "Zebra")
                 .on_hover_text(ZEBRA_HELP);
-            if self.construction_planes.contains_key(&self.camera.view) {
+            if !self.named_construction_planes.is_empty() {
+                let current = self.construction_plane();
+                egui::ComboBox::from_id_salt("viewport_named_cplanes")
+                    .selected_text("CPlanes")
+                    .show_ui(ui, |ui| {
+                        for (name, matches) in self.named_construction_planes.menu_entries(current) {
+                            if ui.selectable_label(matches, name).clicked() {
+                                named_construction_plane = Some(name.to_owned());
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text("Restore a named construction plane");
+            } else if self.construction_planes.contains_key(&self.camera.view) {
                 ui.weak("Custom CPlane")
                     .on_hover_text("CPlane reset restores the default grid for this view.");
             }
@@ -1466,6 +1482,9 @@ impl ViewportPanel {
             let _ = self.named_view_command(&["restore", &name]);
         } else if previous_view != self.camera.view {
             self.drawing.cancel();
+        }
+        if let Some(name) = named_construction_plane {
+            let _ = self.named_cplane_command(&["restore", &name]);
         }
         let plane = self.construction_plane();
         let rect = ui.available_rect_before_wrap();
@@ -1658,14 +1677,17 @@ impl ViewportPanel {
     }
 
     pub fn set_construction_plane(&mut self, options: &[&str]) -> Result<(), String> {
-        let current = self.construction_plane();
-        let changed = construction_plane::from_command(options, current)?;
-        match changed {
+        let plane = construction_plane::from_command(options, self.construction_plane())?;
+        self.apply_construction_plane(plane);
+        Ok(())
+    }
+
+    fn apply_construction_plane(&mut self, plane: Option<Plane>) {
+        match plane {
             Some(plane) => self.construction_planes.insert(self.camera.view, plane),
             None => self.construction_planes.remove(&self.camera.view),
         };
         self.cancel_drawing();
-        Ok(())
     }
 
     pub fn geometry_bytes(&self) -> usize {

@@ -124,13 +124,9 @@ impl ViewportPanel {
                     .get(&key)
                     .ok_or_else(|| format!("Named view ‘{name}’ was not found."))?;
                 self.camera = (&view.camera).into();
-                if let Some(plane) = view.construction_plane {
-                    self.construction_planes.insert(self.camera.view, plane);
-                } else {
-                    self.construction_planes.remove(&self.camera.view);
-                }
+                let plane = view.construction_plane;
                 let display = view.name.clone();
-                self.cancel_drawing();
+                self.apply_construction_plane(plane);
                 Ok(format!("Restored view ‘{display}’."))
             }
             "delete" => {

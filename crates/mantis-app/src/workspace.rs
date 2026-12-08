@@ -5,8 +5,8 @@
 //! the portable workspace value.
 
 use crate::viewport::{
-    Camera, CameraView, ConstructionPlanes, DrawingSettings, NamedSelections, NamedViewportViews,
-    ObjectVisibility,
+    Camera, CameraView, ConstructionPlanes, DrawingSettings, NamedConstructionPlanes,
+    NamedSelections, NamedViewportViews, ObjectVisibility,
 };
 use mantis_chain::Chain;
 use mantis_graph::{GraphOp, NodeId};
@@ -150,6 +150,8 @@ pub struct ViewMetadataV1 {
     pub camera: CameraMetadataV1,
     #[serde(default, skip_serializing_if = "ConstructionPlanes::is_empty")]
     pub construction_planes: ConstructionPlanes,
+    #[serde(default, skip_serializing_if = "NamedConstructionPlanes::is_empty")]
+    pub named_construction_planes: NamedConstructionPlanes,
     #[serde(default)]
     pub ortho: bool,
     #[serde(default)]
@@ -200,6 +202,7 @@ impl WorkspaceSnapshotV1 {
         for plane in self.view.construction_planes.values() {
             validate_construction_plane(plane)?;
         }
+        self.view.named_construction_planes.validate()?;
         self.view.named_views.validate()?;
         self.view.named_selections.validate()?;
         Ok(())

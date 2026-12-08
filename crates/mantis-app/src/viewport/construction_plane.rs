@@ -1,8 +1,132 @@
-use super::CameraView;
+use super::{CameraView, ViewportPanel};
+use crate::workspace::validate_construction_plane;
 use mantis_kernel::{Mat4, Plane, Vec3};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub type ConstructionPlanes = BTreeMap<CameraView, Plane>;
+
+const MAX_NAMED_CPLANES: usize = 64;
+const NAMED_CPLANE_HELP: &str =
+    "Use NamedCPlane list, or save, update, restore, or delete followed by a name.";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct NamedConstructionPlane {
+    name: String,
+    plane: Plane,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct NamedConstructionPlanes(BTreeMap<String, NamedConstructionPlane>);
+
+fn check_name(name: &str) -> Result<(), String> {
+    if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
+        return Err("Use a construction plane name with 1 to 64 characters.".into());
+    }
+    Ok(())
+}
+
+impl NamedConstructionPlanes {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.0.len() > MAX_NAMED_CPLANES {
+            return Err(format!(
+                "A workspace can save up to {MAX_NAMED_CPLANES} named construction planes."
+            ));
+        }
+        for (key, entry) in &self.0 {
+            check_name(&entry.name)?;
+            if *key != entry.name.to_lowercase()
+                || entry.name.split_whitespace().collect::<Vec<_>>().join(" ") != entry.name
+            {
+                return Err("Workspace contains an invalid named construction plane key.".into());
+            }
+            validate_construction_plane(&entry.plane)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn menu_entries(&self, current: Plane) -> impl Iterator<Item = (&str, bool)> {
+        self.0
+            .values()
+            .map(move |entry| (entry.name.as_str(), entry.plane == current))
+    }
+}
+
+impl ViewportPanel {
+    pub fn named_cplane_command(&mut self, args: &[&str]) -> Result<String, String> {
+        if args.is_empty() || matches!(args, [action] if action.eq_ignore_ascii_case("list")) {
+            let names: Vec<_> = self
+                .named_construction_planes
+                .0
+                .values()
+                .map(|entry| entry.name.as_str())
+                .collect();
+            return Ok(if names.is_empty() {
+                "No named construction planes saved.".into()
+            } else {
+                format!("Saved construction planes\n{}", names.join(", "))
+            });
+        }
+        let [action, name @ ..] = args else {
+            return Err(NAMED_CPLANE_HELP.into());
+        };
+        if name.is_empty() {
+            return Err(NAMED_CPLANE_HELP.into());
+        }
+        let name = name.join(" ");
+        check_name(&name)?;
+        let key = name.to_lowercase();
+        let current = self.construction_plane();
+        let planes = &mut self.named_construction_planes.0;
+        let missing = || format!("Named construction plane ‘{name}’ was not found.");
+        match action.to_ascii_lowercase().as_str() {
+            "save" => {
+                if let Some(entry) = planes.get(&key) {
+                    return Err(format!(
+                        "Construction plane ‘{}’ exists. Use NamedCPlane update to replace it.",
+                        entry.name
+                    ));
+                }
+                if planes.len() >= MAX_NAMED_CPLANES {
+                    return Err(format!(
+                        "A workspace can save up to {MAX_NAMED_CPLANES} named construction planes."
+                    ));
+                }
+                let message = format!("Saved construction plane ‘{name}’.");
+                planes.insert(
+                    key,
+                    NamedConstructionPlane {
+                        name,
+                        plane: current,
+                    },
+                );
+                Ok(message)
+            }
+            "update" => {
+                let entry = planes.get_mut(&key).ok_or_else(missing)?;
+                entry.plane = current;
+                Ok(format!("Updated construction plane ‘{}’.", entry.name))
+            }
+            "restore" => {
+                let entry = planes.get(&key).ok_or_else(missing)?;
+                let message = format!("Restored construction plane ‘{}’.", entry.name);
+                let plane = entry.plane;
+                self.apply_construction_plane(Some(plane));
+                Ok(message)
+            }
+            "delete" => {
+                let entry = planes.remove(&key).ok_or_else(missing)?;
+                Ok(format!("Deleted construction plane ‘{}’.", entry.name))
+            }
+            _ => Err(NAMED_CPLANE_HELP.into()),
+        }
+    }
+}
 
 pub(super) fn default_plane(view: CameraView) -> Plane {
     let (x_axis, y_axis) = match view {
@@ -68,7 +192,6 @@ pub(super) fn from_command(args: &[&str], current: Plane) -> Result<Option<Plane
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::viewport::ViewportPanel;
 
     #[test]
     fn construction_planes_restore_between_views_and_reject_collinear_points() {
@@ -109,5 +232,68 @@ mod tests {
             viewport.construction_plane(),
             default_plane(CameraView::Top)
         );
+    }
+
+    #[test]
+    fn named_plane_restores_in_another_view_without_moving_its_camera() {
+        let mut viewport = ViewportPanel::new();
+        viewport.camera.view = CameraView::Top;
+        viewport
+            .set_construction_plane(&["3Point", "2", "3", "4", "2", "4", "4", "2", "3", "5"])
+            .unwrap();
+        let saved = viewport.construction_plane();
+        viewport
+            .named_cplane_command(&["save", "Fixture", "side"])
+            .unwrap();
+        assert!(viewport
+            .named_cplane_command(&["save", "fixture", "side"])
+            .is_err());
+        let serialized = serde_json::to_string(&viewport.named_construction_planes).unwrap();
+        viewport.named_construction_planes = serde_json::from_str(&serialized).unwrap();
+        viewport.named_construction_planes.validate().unwrap();
+
+        viewport.camera.view = CameraView::Right;
+        viewport.camera.target = Vec3::new(9.0, 2.0, 1.0);
+        let camera = crate::workspace::CameraMetadataV1::from(viewport.camera);
+        viewport
+            .named_cplane_command(&["restore", "FIXTURE", "SIDE"])
+            .unwrap();
+        assert_eq!(viewport.construction_plane(), saved);
+        assert_eq!(
+            crate::workspace::CameraMetadataV1::from(viewport.camera),
+            camera
+        );
+        assert_eq!(viewport.construction_planes[&CameraView::Top], saved);
+        assert_eq!(
+            viewport
+                .named_construction_planes
+                .menu_entries(saved)
+                .next(),
+            Some(("Fixture side", true))
+        );
+    }
+
+    #[test]
+    fn updating_and_deleting_a_named_plane_preserves_the_active_plane() {
+        let mut viewport = ViewportPanel::new();
+        assert!(viewport.named_cplane_command(&["update", "Bench"]).is_err());
+        viewport.named_cplane_command(&["save", "Bench"]).unwrap();
+        viewport
+            .set_construction_plane(&["Origin", "1", "2", "3"])
+            .unwrap();
+        let active = viewport.construction_plane();
+        viewport.named_cplane_command(&["update", "bench"]).unwrap();
+        viewport.set_construction_plane(&["Reset"]).unwrap();
+        viewport
+            .named_cplane_command(&["restore", "bench"])
+            .unwrap();
+        assert_eq!(viewport.construction_plane(), active);
+        assert!(viewport
+            .named_cplane_command(&["list"])
+            .unwrap()
+            .contains("Bench"));
+        viewport.named_cplane_command(&["delete", "bench"]).unwrap();
+        assert!(viewport.named_construction_planes.is_empty());
+        assert_eq!(viewport.construction_plane(), active);
     }
 }
