@@ -189,8 +189,9 @@ XZ, YZ, XY에 해당하는 평면을 사용합니다.
 **Layers** 메뉴의 확인란이나 `Layer hide Fixtures`, `Layer show Fixtures`로 표시
 상태를 바꿉니다. `Layer select Fixtures`는 해당 레이어에 표시된 형상을 선택합니다.
 `Layer rename Fixtures | Assembly`로 이름을 바꾸고 `Layer delete Assembly`로 빈
-레이어를 삭제합니다. 레이어 정의와 표시 상태는 모델에 저장되며 현재 레이어는 이
-기기의 작업 공간에 저장됩니다.
+레이어를 삭제합니다. `Layer color Fixtures #8040FF`는 레이어에 색을 지정하고
+`Layer color Fixtures default`는 기본 표시 색으로 돌립니다. 레이어 정의, 표시 상태,
+색상은 모델에 저장되며 현재 레이어는 이 기기의 작업 공간에 저장됩니다.
 [Rhino Layer 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/layer.htm)
 
 같은 평면의 닫힌 곡선 2개 이상을 선택하고 `CurveBoolean Union` 또는

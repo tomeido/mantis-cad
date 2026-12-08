@@ -559,7 +559,7 @@ const COMMANDS: &[CommandSpec] = &[
 const VIEW_COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "Layer", component: "", example: "Layer add Fixtures",
-        help: "Create, list, activate, show, hide, select, rename, or delete model layers.",
+        help: "Create, activate, show, hide, select, color, rename, or delete layers. Use Layer list to see them.",
     },
     CommandSpec {
         name: "ChangeLayer", component: "", example: "ChangeLayer Fixtures",
