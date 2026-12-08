@@ -215,6 +215,18 @@ const COMMANDS: &[CommandSpec] = &[
         help: "selected curve(s): tube radius; open rails get flat end caps",
     },
     CommandSpec {
+        name: "DupBorder",
+        component: "mesh_border",
+        example: "DupBorder",
+        help: "Duplicate the open boundaries of selected meshes as curves.",
+    },
+    CommandSpec {
+        name: "ExtractWireframe",
+        component: "mesh_wireframe",
+        example: "ExtractWireframe",
+        help: "Create curves from mesh borders and creases. Add all to include triangulation edges.",
+    },
+    CommandSpec {
         name: "Section",
         component: "mesh_section",
         example: "Section 1 z",
@@ -872,6 +884,16 @@ fn execute_with_target(
             }
             &args[..coordinate_count]
         }
+        "ExtractWireframe" => {
+            arity(&[0, 1])?;
+            if args
+                .first()
+                .is_some_and(|arg| !arg.eq_ignore_ascii_case("all"))
+            {
+                return Err(format!("Usage: {} — {}", spec.example, spec.help));
+            }
+            &[]
+        }
         _ => args.as_slice(),
     };
     let nums = if matches!(spec.name, "Mirror" | "ProjectToCPlane") {
@@ -930,7 +952,7 @@ fn execute_with_target(
         "ArrayPolar" => arity(&[1, 2])?,
         "Polyline" | "Curve" if nums.len() >= 6 && nums.len() % 3 == 0 && nums.len() <= 300 => {}
         "Polyline" | "Curve" => return Err("Supply 2 to 100 points as x y z triples.".into()),
-        "Mirror" | "ProjectToCPlane" | "Orient" | "Orient3Pt" => {}
+        "Mirror" | "ProjectToCPlane" | "Orient" | "Orient3Pt" | "ExtractWireframe" => {}
         _ => arity(&[0])?,
     }
     let count = match spec.name {
@@ -1152,6 +1174,11 @@ fn execute_with_target(
                 if let Some(&samples) = input {
                     recipe.number(id, port, samples, "projection samples");
                 }
+            }
+            "ExtractWireframe" if !args.is_empty() => {
+                let toggle = recipe.add("bool_toggle");
+                recipe.param(toggle, "value", ParamValue::Bool(true));
+                recipe.wire(toggle, id, 1);
             }
             "Section" | "Contour" => {
                 let normal = section_normal;
@@ -2035,10 +2062,14 @@ mod tests {
                     a.union(&b).copied().collect()
                 }
                 "MeshTrimPlane" | "MeshSplitPlane" => run(&mut d, &BTreeSet::new(), "Box 10 10 10"),
-                "Area" | "Volume" | "Section" | "Contour" => {
+                "Area" | "Volume" | "Section" | "Contour" | "ExtractWireframe" => {
                     run(&mut d, &BTreeSet::new(), "Box 1 2 3")
                 }
                 "Revolve" => run(&mut d, &BTreeSet::new(), "Line 5 0 0 5 0 10"),
+                "DupBorder" => {
+                    let profile = run(&mut d, &BTreeSet::new(), "Rectangle 4 3");
+                    run(&mut d, &profile, "PlanarSrf")
+                }
                 "Cap" => {
                     let profile = run(&mut d, &BTreeSet::new(), "Line 3 0 0 3 0 5");
                     run(&mut d, &profile, "Revolve 360")

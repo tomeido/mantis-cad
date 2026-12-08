@@ -51,6 +51,37 @@ fn curves(curves: Vec<Curve>) -> Vec<Value> {
 pub(crate) fn all() -> Vec<Arc<dyn Component>> {
     vec![
         Arc::new(FnComponent {
+            type_name: "mesh_border",
+            label: "Mesh Border",
+            category: "Surface",
+            inputs: || vec![PortSpec::item("mesh", ValueKind::Mesh), tolerance()],
+            outputs: curve_output,
+            eval: |inputs, _| {
+                let mesh = util::mesh(inputs, 0, "mesh")?;
+                let tolerance = util::finite(inputs, 1, "tolerance")?;
+                Ok(curves(solid::mesh_border(&mesh, tolerance)?))
+            },
+        }),
+        Arc::new(FnComponent {
+            type_name: "mesh_wireframe",
+            label: "Mesh Wireframe",
+            category: "Surface",
+            inputs: || {
+                vec![
+                    PortSpec::item("mesh", ValueKind::Mesh),
+                    PortSpec::item_default("all edges", ValueKind::Bool, Value::Bool(false)),
+                    tolerance(),
+                ]
+            },
+            outputs: curve_output,
+            eval: |inputs, _| {
+                let mesh = util::mesh(inputs, 0, "mesh")?;
+                let all_edges = util::boolean(inputs, 1, "all edges")?;
+                let tolerance = util::finite(inputs, 2, "tolerance")?;
+                Ok(curves(solid::mesh_wireframe(&mesh, all_edges, tolerance)?))
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "mesh_section",
             label: "Mesh Section",
             category: "Surface",
