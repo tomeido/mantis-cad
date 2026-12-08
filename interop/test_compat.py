@@ -259,6 +259,24 @@ class CompatibilityTests(unittest.TestCase):
         exact = ocp.shape_from_record(imported["objects"][0], [])
         self.assertAlmostEqual(ocp.metrics(exact)["volume"], fillet["metrics"]["volume"], places=6)
 
+    def test_single_edge_chamfer_keeps_an_exact_solid_through_step(self):
+        box = self.box(size=p(10, 10, 10))
+        result = ocp.brep({
+            "operation": "chamfer",
+            "objects": [box],
+            "parameters": {"distance": 1, "edges": [0, 0]},
+        })
+        self.assertTrue(result["metrics"]["valid"])
+        self.assertEqual(result["metrics"]["faces"], 7)
+        self.assertAlmostEqual(result["metrics"]["volume"], 995.0)
+        step = self.root / "chamfer.step"
+        ocp.export_step({"path": str(step), "objects": result["objects"]})
+        restored = ocp.import_step({"path": str(step)})
+        self.assertAlmostEqual(restored["metrics"]["volume"], 995.0, places=6)
+        with self.assertRaisesRegex(common.BridgeError, "edge index"):
+            ocp.brep({"operation": "chamfer", "objects": [box],
+                      "parameters": {"distance": 1, "edges": [100]}})
+
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
         bridge.export_3dm({"path": str(path), "objects": [self.box()]})
