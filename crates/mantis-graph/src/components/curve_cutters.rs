@@ -2,7 +2,7 @@ use super::{util, FnComponent};
 use crate::component::{Component, PortSpec};
 use crate::value::{Value, ValueKind};
 use mantis_kernel::curve::{curve_intersections, cut_curve, CurveIntersection};
-use mantis_kernel::curve_corner::{line_corner, LineCorner};
+use mantis_kernel::curve_corner::{fillet_corners, line_corner, LineCorner};
 use mantis_kernel::curve_offset::{offset_curve, OffsetCorner};
 use mantis_kernel::{Curve, Vec3};
 use std::sync::Arc;
@@ -77,6 +77,25 @@ fn cut(inputs: &[Value], discard: Option<f64>) -> Result<Vec<Value>, String> {
 
 pub(crate) fn all() -> Vec<Arc<dyn Component>> {
     vec![
+        Arc::new(FnComponent {
+            type_name: "fillet_corners",
+            label: "Fillet Corners",
+            category: "Curve",
+            inputs: || {
+                vec![
+                    PortSpec::item("curve", ValueKind::Curve),
+                    PortSpec::item_default("radius", ValueKind::Number, Value::Number(1.0)),
+                ]
+            },
+            outputs: || vec![PortSpec::item("curve", ValueKind::Curve)],
+            eval: |inputs, _| {
+                let curve = util::curve(inputs, 0, "curve")?;
+                let radius = util::positive(inputs, 1, "radius")?;
+                let curve = Value::Curve(Arc::new(fillet_corners(&curve, radius)?));
+                util::finite_geometry(&curve)?;
+                Ok(vec![curve])
+            },
+        }),
         Arc::new(FnComponent {
             type_name: "fillet_lines",
             label: "Fillet Lines",

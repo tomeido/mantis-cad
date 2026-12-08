@@ -1,4 +1,4 @@
-use mantis_kernel::curve_corner::{line_corner, LineCorner};
+use mantis_kernel::curve_corner::{fillet_corners, line_corner, LineCorner};
 use mantis_kernel::{Curve, Vec3};
 
 fn line(a: [f64; 3], b: [f64; 3]) -> Curve {
@@ -82,4 +82,70 @@ fn parallel_skew_and_overlapping_trims_fail_cleanly() {
         1e-6
     )
     .is_err());
+}
+
+#[test]
+fn fillet_corners_closes_the_rounded_rectangle_at_its_seam() {
+    let curve = Curve::Polyline {
+        points: vec![
+            Vec3::ZERO,
+            Vec3::new(4., 0., 0.),
+            Vec3::new(4., 3., 0.),
+            Vec3::new(0., 3., 0.),
+            Vec3::ZERO,
+        ],
+        closed: true,
+    };
+    let result = fillet_corners(&curve, 0.5).unwrap();
+    assert!(result.is_closed());
+    assert!(result.point_at(1.).distance(result.point_at(0.)) < 1e-12);
+    let segments = result.exploded();
+    assert_eq!(segments.len(), 8);
+    assert!(segments
+        .iter()
+        .skip(1)
+        .step_by(2)
+        .all(|arc| { matches!(arc, Curve::Arc { radius, .. } if *radius == 0.5) }));
+    assert!(fillet_corners(&curve, 2.).is_err());
+}
+
+#[test]
+fn fillet_corners_uses_each_bends_plane_and_preserves_open_ends() {
+    let points = vec![
+        Vec3::ZERO,
+        Vec3::new(3., 0., 0.),
+        Vec3::new(3., 3., 0.),
+        Vec3::new(3., 3., 3.),
+    ];
+    let curve = Curve::Polyline {
+        points,
+        closed: false,
+    };
+    let rounded = fillet_corners(&curve, 0.5).unwrap();
+    let segments = rounded.exploded();
+    let [_, Curve::Arc { plane: first, .. }, _, Curve::Arc { plane: last, .. }, _] =
+        segments.as_slice()
+    else {
+        panic!("expected a separate arc at each bend");
+    };
+    assert!(first.x_axis.cross(first.y_axis).dot(Vec3::Z).abs() > 1. - 1e-12);
+    assert!(last.x_axis.cross(last.y_axis).dot(Vec3::X).abs() > 1. - 1e-12);
+    assert!(rounded.point_at(0.).distance(curve.point_at(0.)) < 1e-12);
+    assert!(rounded.point_at(1.).distance(curve.point_at(1.)) < 1e-12);
+}
+
+#[test]
+fn fillet_corners_accepts_a_compound_seam_within_polycurve_roundoff() {
+    let base = 10_000_000.0;
+    let segments = vec![
+        line([base, base, 0.], [base + 4., base, 0.]),
+        line([base + 4., base, 0.], [base + 4., base + 3., 0.]),
+        line([base + 4., base + 3., 0.], [base, base + 3., 0.]),
+        line([base, base + 3., 0.], [base, base + 1e-8, 0.]),
+    ];
+    let original =
+        Curve::PolyCurve(mantis_kernel::polycurve::PolyCurve::new(segments, true).unwrap());
+    let result = fillet_corners(&original, 0.5).unwrap();
+    assert!(result.is_closed());
+    assert_eq!(result.exploded().len(), 8);
 }

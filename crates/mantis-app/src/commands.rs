@@ -119,6 +119,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Round a corner between two line curves. Supply a radius and optional tolerance.",
     },
     CommandSpec {
+        name: "FilletCorners",
+        component: "fillet_corners",
+        example: "FilletCorners 0.5",
+        help: "Round polyline corners with a single radius. Joined straight segments are supported.",
+    },
+    CommandSpec {
         name: "Chamfer",
         component: "chamfer_lines",
         example: "Chamfer 1 1",
@@ -775,6 +781,7 @@ fn execute_with_target(
         "Trim" => arity(&[1, 2])?,
         "Sweep1" | "Sweep2" => arity(&[0, 1, 2])?,
         "Fillet" => arity(&[1, 2])?,
+        "FilletCorners" => arity(&[1])?,
         "Chamfer" => arity(&[1, 2, 3])?,
         "CurvatureComb" => arity(&[0, 1, 2])?,
         "CurveContinuity" => arity(&[0, 3])?,
@@ -971,6 +978,10 @@ fn execute_with_target(
             recipe.wire(selected[1], id, 1);
         }
         match spec.name {
+            "FilletCorners" => {
+                recipe.number(id, 1, nums[0], "corner radius");
+                recipe.param(source.unwrap(), "__preview", ParamValue::Bool(false));
+            }
             "Fillet" | "Chamfer" => {
                 let chamfer = spec.name == "Chamfer";
                 let first_label = if chamfer {
@@ -1656,6 +1667,7 @@ mod tests {
                     let b = run(&mut d, &BTreeSet::new(), "Line 0 5 0 0 0 0");
                     a.union(&b).copied().collect()
                 }
+                "FilletCorners" => run(&mut d, &BTreeSet::new(), "Rectangle 4 3"),
                 "Explode" => run(&mut d, &BTreeSet::new(), "Rectangle 2 3"),
                 "Loft" => {
                     let a = run(&mut d, &BTreeSet::new(), "Circle 2");
