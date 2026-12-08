@@ -1352,7 +1352,8 @@ impl ViewportPanel {
             edges.refresh(&items);
         }
         self.selection_bbox = selection_bounds(&items, selection);
-        self.drawing.refresh_snaps(&items);
+        let plane = self.construction_plane();
+        self.drawing.refresh_snaps(&items, plane);
         self.scene = items;
         self.refresh_batches(graph, selection);
     }
@@ -1624,7 +1625,8 @@ impl ViewportPanel {
                 })
                 .response
                 .on_hover_text("Viewport direction");
-            self.drawing.toolbar(ui, &self.scene, selection, editable);
+            let plane = self.construction_plane();
+            self.drawing.toolbar(ui, &self.scene, selection, editable, plane);
             if self.ortho || self.drawing.tool.draws_segments() {
                 ui.toggle_value(&mut self.ortho, "Ortho")
                     .on_hover_text(format!(
