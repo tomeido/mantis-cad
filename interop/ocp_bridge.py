@@ -12,7 +12,7 @@ from OCP.BRepBuilderAPI import (BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace
                                BRepBuilderAPI_MakeWire, BRepBuilderAPI_Sewing,
                                BRepBuilderAPI_Transform)
 from OCP.BRepCheck import BRepCheck_Analyzer
-from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
+from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer, BRepFilletAPI_MakeFillet
 from OCP.BRepGProp import BRepGProp
 from OCP.BRepLib import BRepLib
 from OCP.BRepMesh import BRepMesh_IncrementalMesh
@@ -351,23 +351,27 @@ def brep(request):
         if not algorithm.IsDone():
             raise BridgeError("OpenCascade plane trim failed")
         shape = algorithm.Shape()
-    elif operation == "fillet":
+    elif operation in ("fillet", "chamfer"):
         if len(inputs) != 1:
-            raise BridgeError("Edge fillet requires one object")
+            raise BridgeError(f"Edge {operation} requires one object")
         shape = shape_from_record(inputs[0], warnings, request.get("document"))
-        radius = number(parameters.get("radius", 0.1), "fillet radius", positive=True)
+        parameter = "radius" if operation == "fillet" else "distance"
+        measure = number(parameters.get(parameter, 0.1), f"{operation} {parameter}", positive=True)
         edges = unique_edges(shape)
-        selected = parameters.get("edges") or list(range(len(edges)))
+        selected = parameters.get("edges")
+        if selected is None or selected == []:
+            selected = list(range(len(edges)))
         if not isinstance(selected, list) or not selected or len(selected) > 10000:
-            raise BridgeError("No supported edges selected for fillet")
-        builder = BRepFilletAPI_MakeFillet(shape)
+            raise BridgeError(f"No supported edges selected for {operation}")
+        if any(type(index) is not int or not 0 <= index < len(edges) for index in selected):
+            raise BridgeError(f"{operation.capitalize()} edge index is outside the B-rep")
+        constructor = BRepFilletAPI_MakeFillet if operation == "fillet" else BRepFilletAPI_MakeChamfer
+        builder = constructor(shape)
         for index in sorted(set(selected)):
-            if isinstance(index, bool) or not isinstance(index, int) or index < 0 or index >= len(edges):
-                raise BridgeError("Fillet edge index is outside the B-rep")
-            builder.Add(radius, edges[index])
+            builder.Add(measure, edges[index])
         builder.Build()
         if not builder.IsDone():
-            raise BridgeError("OpenCascade fillet failed; reduce radius or select fewer edges")
+            raise BridgeError(f"OpenCascade {operation} failed. Reduce the {parameter} or select fewer edges")
         shape = builder.Shape()
     else:
         raise BridgeError(f"Unsupported B-rep operation: {operation}")

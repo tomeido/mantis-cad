@@ -11,7 +11,7 @@ STEP `.step`·`.stp` 파일을 가져오고 내보낼 수 있습니다. 지원 �
 | GHX 정의 가져오기·내보내기 | 기본 앱 |
 | 메시 Boolean Union/Difference/Intersection, 평면 Trim/Split | 기본 앱 |
 | `.3dm` 읽기·쓰기 | CAD 호환팩의 rhino3dm |
-| 정확한 B-rep Boolean·Trim·Fillet, STEP 읽기·쓰기 | CAD 호환팩의 OpenCascade |
+| 정확한 B-rep Boolean·Trim·Fillet·Chamfer, STEP 읽기·쓰기 | CAD 호환팩의 OpenCascade |
 | 바이너리 `.gh` 읽기·쓰기 | GH 아카이브 호환팩의 공식 GH_IO |
 
 기본 앱은 Rust 네이티브 프로그램을 유지합니다. 호환팩은 별도 프로세스로
@@ -140,6 +140,9 @@ Series 개수, Divide Curve 분할 수, NURBS 차수, List Item 인덱스에 실
   선택합니다. Difference는 위쪽, 같은 높이에서는 왼쪽 노드를 본체로 삼습니다.
 - **Trim with plane:** 평면 원점과 법선, 보존할 쪽을 지정합니다.
 - **Fillet edges:** 반지름과 0부터 시작하는 모서리 번호를 입력합니다.
+- **Chamfer edges**는 지정한 모서리의 양쪽 면을 같은 거리만큼 깎습니다.
+  거리 단위는 mm이며 모서리 번호를 비워 두면 전체에 적용합니다.
+  [Rhino ChamferEdge 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/chamferedge.htm)
   모서리 번호를 비워 두면 전체 모서리에 적용합니다.
 
 연산 결과는 독립 형상으로 추가되며, 입력 형상은 미리보기를 끕니다.

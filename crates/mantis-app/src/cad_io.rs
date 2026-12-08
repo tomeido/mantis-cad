@@ -74,6 +74,7 @@ pub struct CadIo {
     size: [f64; 3],
     normal: [f64; 3],
     radius: f64,
+    chamfer_distance: f64,
     height: f64,
     keep_positive: bool,
     edges: String,
@@ -95,6 +96,7 @@ impl Default for CadIo {
             size: [10.; 3],
             normal: [0., 0., 1.],
             radius: 1.,
+            chamfer_distance: 1.,
             height: 10.,
             keep_positive: false,
             edges: String::new(),
@@ -175,17 +177,23 @@ impl CadIo {
                         const OPS: &[(&str, &str)] = &[("box", "B-rep Box"), ("sphere", "B-rep Sphere"),
                             ("cylinder", "B-rep Cylinder"), ("union", "Boolean Union"),
                             ("difference", "Boolean Difference"), ("intersection", "Boolean Intersection"),
-                            ("trim", "Trim with plane"), ("fillet", "Fillet edges")];
+                            ("trim", "Trim with plane"), ("fillet", "Fillet edges"), ("chamfer", "Chamfer edges")];
                         egui::ComboBox::from_id_salt("brep_operation").selected_text(OPS[self.operation].1)
                             .show_ui(ui, |ui| { for (index, (_, label)) in OPS.iter().enumerate() {
                                 ui.selectable_value(&mut self.operation, index, *label);
                             }});
                         let operation = OPS[self.operation].0;
-                        ui.weak("B-rep dimensions and fillet radii use millimeters.");
+                        ui.weak("B-rep dimensions use millimeters.");
                         if self.operation <= 2 || operation == "trim" { vector_ui(ui, "Origin / center", &mut self.origin); }
                         if operation == "box" { vector_ui(ui, "Size X / Y / Z", &mut self.size); }
                         if matches!(operation, "sphere" | "cylinder" | "fillet") {
                             ui.horizontal(|ui| { ui.label("Radius"); ui.add(egui::DragValue::new(&mut self.radius).speed(0.1).range(0.00001..=1e6)); });
+                        }
+                        if operation == "chamfer" {
+                            ui.horizontal(|ui| {
+                                ui.label("Chamfer distance");
+                                ui.add(egui::DragValue::new(&mut self.chamfer_distance).speed(0.1).range(0.00001..=1e6));
+                            });
                         }
                         if operation == "cylinder" {
                             ui.horizontal(|ui| { ui.label("Height"); ui.add(egui::DragValue::new(&mut self.height).speed(0.1).range(0.00001..=1e6)); });
@@ -195,24 +203,30 @@ impl CadIo {
                             vector_ui(ui, "Plane normal", &mut self.normal);
                             ui.checkbox(&mut self.keep_positive, "Keep the positive side of the plane");
                         }
-                        if operation == "fillet" {
-                            ui.label("Edge indices (zero-based, comma-separated; empty = all edges)");
+                        if matches!(operation, "fillet" | "chamfer") {
+                            ui.label("Edge indices (zero-based, comma-separated). Leave empty for all edges.");
                             ui.text_edit_singleline(&mut self.edges);
                         }
                         if self.operation >= 3 {
                             ui.label(format!("{} selected node(s)", selection.len()));
+                        }
+                        if operation == "difference" {
                             ui.weak("Difference uses the topmost, then leftmost selected node as the body. The other nodes are cutters.");
                         }
                         ui.weak("Creates an independent result with an exact B-rep and a mesh preview. Mesh inputs become faceted B-reps.");
                         if ui.add_enabled(doc.editable(), egui::Button::new("Run B-rep operation")).clicked() {
                             let records = if self.operation <= 2 { Ok((Vec::new(), None)) }
                                 else { collect_records(doc, Some(selection)) };
-                            let edges = parse_edges(&self.edges);
+                            let edges = if matches!(operation, "fillet" | "chamfer") {
+                                parse_edges(&self.edges)
+                            } else {
+                                Ok(Vec::new())
+                            };
                             match records.and_then(|r| edges.map(|e| (r, e))).and_then(|(r,e)| graph_revision(&doc.graph).map(|rev| (r,e,rev))) {
                                 Ok(((objects, document), edges, revision)) => {
                                     let parameters = json!({"origin": xyz(self.origin), "center":xyz(self.origin),
                                         "size":xyz(self.size), "direction":xyz(self.normal), "normal":xyz(self.normal),
-                                        "radius":self.radius, "height":self.height,
+                                        "radius":self.radius, "distance":self.chamfer_distance, "height":self.height,
                                         "keep":if self.keep_positive {"positive"} else {"negative"}, "edges":edges});
                                     let request = json!({"operation":operation,"objects":objects,"document":document,"parameters":parameters});
                                     let hide = if self.operation >= 3 { selection.iter().copied().collect() } else { Vec::new() };
