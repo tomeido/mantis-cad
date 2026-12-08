@@ -173,6 +173,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "selected curves, ordered by node position top to bottom, then left to right",
     },
     CommandSpec {
+        name: "Sweep1",
+        component: "sweep_one",
+        example: "Sweep1 32",
+        help: "choose a rail from selected curves; other curves are sections; optional segments and tolerance",
+    },
+    CommandSpec {
         name: "Pipe",
         component: "pipe",
         example: "Pipe 0.5",
@@ -318,7 +324,7 @@ pub struct CommandPalette {
     input: String,
     error: String,
     focus: bool,
-    cut_target: Option<NodeId>,
+    primary_curve: Option<NodeId>,
 }
 
 impl CommandPalette {
@@ -326,7 +332,7 @@ impl CommandPalette {
         self.open = true;
         self.focus = true;
         self.error.clear();
-        self.cut_target = None;
+        self.primary_curve = None;
     }
 
     pub fn shortcut(&mut self, ctx: &egui::Context) {
@@ -368,10 +374,15 @@ impl CommandPalette {
                 });
                 if !doc.editable() { ui.colored_label(egui::Color32::LIGHT_RED, "History is read-only. Return to the latest block to run commands."); }
                 ui.weak(format!("{} selected node(s). Operations connect to their first output; Shift-click nodes for multiple selection.", selection.len()));
-                if selection.len() >= 2 && parse(&self.input).is_ok_and(|(spec, _)| matches!(spec.name, "Split" | "Trim")) {
+                let primary_label = parse(&self.input).ok().and_then(|(spec, _)| match spec.name {
+                    "Split" | "Trim" => Some("Target curve. The other selected curves are cutters."),
+                    "Sweep1" => Some("Rail curve. The other selected curves are sections."),
+                    _ => None,
+                });
+                if let Some(primary_label) = primary_label.filter(|_| selection.len() >= 2) {
                     let ordered = ordered_selection(doc, selection);
-                    if !self.cut_target.is_some_and(|target| ordered.contains(&target)) {
-                        self.cut_target = ordered.first().copied();
+                    if !self.primary_curve.is_some_and(|target| ordered.contains(&target)) {
+                        self.primary_curve = ordered.first().copied();
                     }
                     let label = |i: usize, id: NodeId| {
                         let node = &doc.graph.nodes[&id];
@@ -381,15 +392,15 @@ impl CommandPalette {
                             .unwrap_or(&node.type_name);
                         format!("{} · {}", i + 1, name)
                     };
-                    if let Some(index) = ordered.iter().position(|id| Some(*id) == self.cut_target) {
-                        egui::ComboBox::from_id_salt("curve_cut_target")
+                    if let Some(index) = ordered.iter().position(|id| Some(*id) == self.primary_curve) {
+                        egui::ComboBox::from_id_salt("primary_curve")
                             .selected_text(label(index, ordered[index]))
                             .show_ui(ui, |ui| {
                                 for (i, &id) in ordered.iter().enumerate() {
-                                    ui.selectable_value(&mut self.cut_target, Some(id), label(i, id));
+                                    ui.selectable_value(&mut self.primary_curve, Some(id), label(i, id));
                                 }
                             });
-                        ui.weak("Target curve. The other selected curves are cutters.");
+                        ui.weak(primary_label);
                     }
                 }
                 if !self.error.is_empty() { ui.colored_label(egui::Color32::LIGHT_RED, &self.error); }
@@ -419,7 +430,7 @@ impl CommandPalette {
             self.open = false;
         }
         if run && self.open {
-            let result = if let Some(target) = self.cut_target {
+            let result = if let Some(target) = self.primary_curve {
                 execute_with_target(doc, selection, &self.input, Some(target))
             } else {
                 execute(doc, selection, &self.input)
@@ -723,6 +734,7 @@ fn execute_with_target(
         "ExtrudeCrv" => arity(&[1, 3])?,
         "Revolve" | "BlendCurve" | "Join" | "SplitCurve" | "Split" | "Intersect" => arity(&[0, 1])?,
         "Trim" => arity(&[1, 2])?,
+        "Sweep1" => arity(&[0, 1, 2])?,
         "CurvatureComb" => arity(&[0, 1, 2])?,
         "CurveContinuity" => arity(&[0, 3])?,
         "ArrayLinear" | "Random" => arity(&[4])?,
@@ -851,10 +863,25 @@ fn execute_with_target(
     }
     let by_cutter = matches!(spec.name, "Trim" | "Split");
     let intersect = spec.name == "Intersect";
+    let sweep = spec.name == "Sweep1";
     if (by_cutter || intersect) && selected.len() < 2 {
         return Err("Select at least two curve nodes. For Split or Trim, choose the target in the command window.".into());
     }
-    let target = if by_cutter {
+    if sweep {
+        if !(2..=33).contains(&selected.len()) {
+            return Err("Select one rail and one to 32 section curves for Sweep1.".into());
+        }
+        if nums
+            .first()
+            .is_some_and(|n| !(3.0..=512.0).contains(n) || n.fract() != 0.0)
+        {
+            return Err("Sweep segments must be a whole number from 3 to 512.".into());
+        }
+        if nums.get(1).is_some_and(|n| *n <= 0.0) {
+            return Err("Sweep tolerance must be positive.".into());
+        }
+    }
+    let target = if by_cutter || sweep {
         Some(
             target
                 .filter(|node| selected.contains(node))
@@ -887,6 +914,27 @@ fn execute_with_target(
             recipe.wire(selected[1], id, 1);
         }
         match spec.name {
+            "Sweep1" => {
+                let sections: Vec<_> = selected
+                    .iter()
+                    .copied()
+                    .filter(|node| Some(*node) != target)
+                    .collect();
+                let sections = recipe.merge(&sections);
+                recipe.wire(sections, id, 1);
+                if let Some(&segments) = nums.first() {
+                    let slider = recipe.add("number_slider");
+                    for (key, value) in [("value", segments), ("min", 3.0), ("max", 512.0)] {
+                        recipe.param(slider, key, ParamValue::Number(value));
+                    }
+                    recipe.param(slider, "label", ParamValue::Text("sweep segments".into()));
+                    recipe.wire(slider, id, 2);
+                    recipe.wire(slider, id, 3);
+                }
+                if let Some(&tolerance) = nums.get(1) {
+                    recipe.number(id, 4, tolerance, "sweep tolerance");
+                }
+            }
             "Offset" => {
                 recipe.number(id, 1, nums[0], "signed offset distance");
                 if offset_style != 0 {
@@ -1418,6 +1466,24 @@ mod tests {
     }
 
     #[test]
+    fn sweep_uses_the_rail_selected_in_the_command_window() {
+        let mut d = doc();
+        let section = run(&mut d, &BTreeSet::new(), "Line 0 0 0 3 0 0");
+        let rail = run(&mut d, &BTreeSet::new(), "Line 0 0 0 0 0 5");
+        let selection = section.union(&rail).copied().collect();
+        let before = d.graph.clone();
+        let result =
+            execute_with_target(&mut d, &selection, "Sweep1 8", rail.first().copied()).unwrap();
+        let value = first(&mut d, &result.selection);
+        let mesh = value.as_mesh().unwrap();
+        assert_eq!(mesh.triangle_count(), 8 * 8 * 2);
+        assert!(mesh.positions.contains(&Vec3::new(3.0, 0.0, 5.0)));
+        assert!(selection.iter().all(|node| d.graph.nodes[node].preview()));
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, before);
+    }
+
+    #[test]
     fn all_examples_evaluate_on_appropriate_selection() {
         for spec in COMMANDS {
             let mut d = doc();
@@ -1454,6 +1520,11 @@ mod tests {
                     let a = run(&mut d, &BTreeSet::new(), "Circle 2");
                     let b = run(&mut d, &a, "Copy 0 0 5");
                     a.union(&b).copied().collect()
+                }
+                "Sweep1" => {
+                    let rail = run(&mut d, &BTreeSet::new(), "Line 0 0 0 0 0 5");
+                    let section = run(&mut d, &BTreeSet::new(), "Line 0 0 0 3 0 0");
+                    rail.union(&section).copied().collect()
                 }
                 _ => run(&mut d, &BTreeSet::new(), "Circle 2"),
             };

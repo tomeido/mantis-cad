@@ -532,6 +532,38 @@ impl Curve {
         }
     }
 
+    /// Interior parameters at polyline vertices and composite joins.
+    pub(crate) fn corner_parameters(&self) -> Vec<f64> {
+        match self {
+            Curve::Polyline { points, closed } => {
+                let points = polyline_effective(points, *closed);
+                let (mut distances, length) = cumulative_lengths(&points);
+                if length <= EPS {
+                    return Vec::new();
+                }
+                distances.pop();
+                distances.into_iter().skip(1).map(|d| d / length).collect()
+            }
+            Curve::PolyCurve(poly) => {
+                let count = poly.segments().len() as f64;
+                let mut parameters = Vec::new();
+                for (i, segment) in poly.segments().iter().enumerate() {
+                    if i > 0 {
+                        parameters.push(i as f64 / count);
+                    }
+                    parameters.extend(
+                        segment
+                            .corner_parameters()
+                            .into_iter()
+                            .map(|u| (i as f64 + u) / count),
+                    );
+                }
+                parameters
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// Unit tangent at t (direction of increasing t). Analytic for
     /// line/polyline/circle/arc, central finite differences (h = 1e-5) for
     /// NURBS. Returns Vec3::ZERO for degenerate curves.

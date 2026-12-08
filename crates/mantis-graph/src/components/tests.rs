@@ -110,6 +110,7 @@ const FROZEN_TYPE_NAMES: &[&str] = &[
     "extrude",
     "revolve",
     "loft",
+    "sweep_one",
     "pipe",
     "planar_srf",
     "box_mesh",
