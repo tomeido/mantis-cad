@@ -392,6 +392,9 @@ impl Drawing {
                         &mut self.snap,
                         Snap::Endpoints,
                         "Points and curve endpoints",
+                    )
+                    .on_hover_text(
+                        "Snap to points, segment ends, polyline corners, and closed curve seams",
                     );
                     ui.selectable_value(&mut self.snap, Snap::Midpoints, "Curve midpoints");
                     ui.selectable_value(&mut self.snap, Snap::Centers, "Curve centers");

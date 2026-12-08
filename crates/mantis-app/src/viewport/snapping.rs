@@ -49,6 +49,9 @@ impl SnapTarget {
 }
 
 pub(super) fn targets(mode: Snap, items: &[SceneItem], plane: Plane) -> Vec<SnapTarget> {
+    if mode == Snap::Endpoints {
+        return endpoint_targets(items);
+    }
     if mode == Snap::Vertices {
         return mesh_vertex_targets(items);
     }
@@ -61,10 +64,6 @@ pub(super) fn targets(mode: Snap, items: &[SceneItem], plane: Plane) -> Vec<Snap
     }
     for item in items {
         match (mode, &item.geom) {
-            (Snap::Endpoints, SceneGeom::Point(point)) => targets.push(SnapTarget::point(*point)),
-            (Snap::Endpoints, SceneGeom::Curve(curve)) if !curve.is_closed() => {
-                targets.extend([0.0, 1.0].map(|t| SnapTarget::point(curve.point_at(t))));
-            }
             (Snap::Midpoints, SceneGeom::Curve(curve)) => {
                 if matches!(curve.as_ref(), Curve::Polyline { .. } | Curve::PolyCurve(_)) {
                     for segment in curve.exploded() {
@@ -84,6 +83,41 @@ pub(super) fn targets(mode: Snap, items: &[SceneItem], plane: Plane) -> Vec<Snap
         }
     }
     targets
+}
+
+fn endpoint_targets(items: &[SceneItem]) -> Vec<SnapTarget> {
+    let mut targets = Vec::new();
+    let mut seen = HashSet::new();
+    let mut add = |point: Vec3| {
+        if point.is_finite() && seen.insert(point_key(point)) {
+            targets.push(SnapTarget::point(point));
+        }
+    };
+    for item in items {
+        match &item.geom {
+            SceneGeom::Point(point) => add(*point),
+            SceneGeom::Curve(curve) => visit_endpoints(curve, &mut add),
+            SceneGeom::Mesh(_) => {}
+        }
+    }
+    targets
+}
+
+fn visit_endpoints(curve: &Curve, add: &mut impl FnMut(Vec3)) {
+    match curve {
+        Curve::Polyline { points, .. } => points.iter().copied().for_each(add),
+        Curve::PolyCurve(curve) => {
+            for segment in curve.segments() {
+                visit_endpoints(segment, add);
+            }
+        }
+        _ => {
+            add(curve.point_at(0.0));
+            if !curve.is_closed() {
+                add(curve.point_at(1.0));
+            }
+        }
+    }
 }
 
 fn mesh_vertex_targets(items: &[SceneItem]) -> Vec<SnapTarget> {
@@ -329,8 +363,74 @@ mod tests {
     use super::*;
     use crate::viewport::{Camera, CameraView};
     use mantis_graph::NodeId;
+    use mantis_kernel::polycurve::PolyCurve;
     use mantis_kernel::Plane;
     use std::sync::Arc;
+
+    #[test]
+    fn endpoint_snap_includes_closed_corners_join_vertices_and_smooth_seams() {
+        let corners = [
+            Vec3::new(-2.0, 0.0, 4.0),
+            Vec3::new(1.0, 0.0, 4.0),
+            Vec3::new(1.0, 3.0, 4.0),
+            Vec3::new(-2.0, 3.0, 4.0),
+        ];
+        let joined = [
+            Vec3::new(4.0, 0.0, 2.0),
+            Vec3::new(6.0, 0.0, 2.0),
+            Vec3::new(6.0, 1.0, 2.0),
+            Vec3::new(8.0, 1.0, 2.0),
+        ];
+        let circle = Curve::Circle {
+            plane: Plane::world_xy_at(Vec3::new(-4.0, -3.0, 5.0)),
+            radius: 2.0,
+        };
+        let seam = circle.point_at(0.0);
+        let curves = [
+            Curve::Polyline {
+                points: corners.into_iter().chain([corners[0]]).collect(),
+                closed: true,
+            },
+            Curve::PolyCurve(
+                PolyCurve::new(
+                    vec![
+                        Curve::Line {
+                            a: joined[0],
+                            b: joined[1],
+                        },
+                        Curve::Polyline {
+                            points: joined[1..].to_vec(),
+                            closed: false,
+                        },
+                    ],
+                    false,
+                )
+                .unwrap(),
+            ),
+            circle,
+        ];
+        let items: Vec<_> = curves
+            .into_iter()
+            .enumerate()
+            .map(|(index, curve)| SceneItem {
+                locked: true,
+                node: NodeId(index as u128),
+                geom: SceneGeom::Curve(Arc::new(curve)),
+            })
+            .collect();
+        let camera = Camera {
+            view: CameraView::Top,
+            ..Camera::default()
+        };
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let project = ViewportProjection::new(&camera, rect);
+        let targets = targets(Snap::Endpoints, &items, Plane::world_xy());
+        assert_eq!(targets.len(), 9);
+        for point in corners.into_iter().chain(joined).chain([seam]) {
+            let pointer = project.point(point).unwrap() + egui::vec2(2.0, 1.0);
+            assert_eq!(nearest(&project, &targets, pointer), Some(point));
+        }
+    }
 
     #[test]
     fn hovering_a_polyline_segment_snaps_to_its_midpoint() {
