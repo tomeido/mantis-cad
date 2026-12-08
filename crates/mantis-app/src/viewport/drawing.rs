@@ -669,6 +669,15 @@ impl Drawing {
                 return Some((first, SnapPreview::Snapped));
             }
         }
+        let planar_reference = self.points.last().filter(|_| settings.planar);
+        let picking_plane = planar_reference.map_or(*plane, |last| {
+            let normal = plane.normal();
+            Plane {
+                origin: plane.origin + normal * (*last - plane.origin).dot(normal),
+                ..*plane
+            }
+        });
+        let plane = &picking_plane;
         if let Some(point) = snapping::nearest(project, &self.snap_targets, pointer) {
             if settings.project_object_snaps {
                 let [u, v, _] = plane_coordinates(point, plane);
@@ -691,6 +700,12 @@ impl Drawing {
             self.points.last()
         };
         if let Some(&anchor) = anchor.filter(|_| ortho && self.tool.draws_segments()) {
+            let anchor = if planar_reference.is_some() {
+                let [u, v, _] = plane_coordinates(anchor, plane);
+                plane.point_at(u, v)
+            } else {
+                anchor
+            };
             let local = point - anchor;
             let u = local.dot(plane.x_axis);
             let v = local.dot(plane.y_axis);
@@ -1277,6 +1292,65 @@ mod tests {
             )
             .unwrap();
         assert_eq!(snap, SnapPreview::Free);
+    }
+
+    #[test]
+    fn planar_picks_use_the_previous_elevation_and_can_be_overridden_by_object_snaps() {
+        let camera = Camera {
+            view: CameraView::Top,
+            ..Camera::default()
+        };
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let project = ViewportProjection::new(&camera, rect);
+        let plane = Plane::from_points(
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 1.0),
+            Vec3::new(0.0, 1.0, 2.0),
+        )
+        .unwrap();
+        let first = plane.point_at_3(-1.0, 0.0, 3.0);
+        let target = plane.point_at_3(3.0, 1.0, 3.0);
+        let source = plane.point_at_3(-2.0, 2.0, 5.0);
+        let mut drawing = Drawing {
+            tool: Tool::Polyline,
+            snap: Snap::Endpoints,
+            points: vec![first],
+            ..Drawing::default()
+        };
+        drawing.refresh_snaps(
+            &[SceneItem {
+                locked: false,
+                node: NodeId(7),
+                geom: SceneGeom::Point(source),
+            }],
+            plane,
+        );
+        let mut settings = DrawingSettings {
+            planar: true,
+            ..DrawingSettings::default()
+        };
+        let cursor = project.point(target).unwrap();
+        let (point, snap) = drawing
+            .candidate(&plane, &project, cursor, false, settings)
+            .unwrap();
+        assert_eq!(snap, SnapPreview::Free);
+        assert!(point.distance(target) < 1e-6);
+        let source_cursor = project.point(source).unwrap();
+        assert_eq!(
+            drawing.candidate(&plane, &project, source_cursor, false, settings),
+            Some((source, SnapPreview::Snapped))
+        );
+        settings.project_object_snaps = true;
+        let (point, snap) = drawing
+            .candidate(&plane, &project, source_cursor, false, settings)
+            .unwrap();
+        assert_eq!(snap, SnapPreview::Projected(source));
+        assert!(point.distance(plane.point_at_3(-2.0, 2.0, 3.0)) < 1e-12);
+        drawing.place(source, &plane).unwrap();
+        let (point, _) = drawing
+            .candidate(&plane, &project, cursor, false, settings)
+            .unwrap();
+        assert!((plane_coordinates(point, &plane)[2] - 5.0).abs() < 1e-12);
     }
 
     #[test]

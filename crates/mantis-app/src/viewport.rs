@@ -39,6 +39,7 @@ pub struct DrawingSettings {
     pub show_grid: bool,
     pub show_move_handles: bool,
     pub project_object_snaps: bool,
+    pub planar: bool,
 }
 
 impl Default for DrawingSettings {
@@ -50,6 +51,7 @@ impl Default for DrawingSettings {
             show_grid: true,
             show_move_handles: false,
             project_object_snaps: false,
+            planar: false,
         }
     }
 }
@@ -1657,6 +1659,10 @@ impl ViewportPanel {
                         self.drawing_settings.ortho_angle
                     ));
             }
+            if self.drawing_settings.planar || self.drawing.tool != Tool::Select {
+                ui.toggle_value(&mut self.drawing_settings.planar, "Planar")
+                    .on_hover_text("Keep free picks at the previous point's construction-plane elevation");
+            }
             ui.separator();
             ui.selectable_value(&mut surface_display, SurfaceDisplay::Shaded, "Shaded");
             ui.selectable_value(&mut surface_display, SurfaceDisplay::Wireframe, "Wireframe")
@@ -2029,11 +2035,23 @@ impl ViewportPanel {
             _ => return Err(USAGE.into()),
         };
         Ok(if *active {
-            "Object snaps project to the active construction plane."
+            "Object snap projection on."
         } else {
             "Object snaps use their original coordinates."
         }
         .into())
+    }
+
+    pub fn set_planar(&mut self, options: &[&str]) -> Result<String, String> {
+        let planar = &mut self.drawing_settings.planar;
+        *planar = match options {
+            [] => !*planar,
+            [mode] if mode.eq_ignore_ascii_case("toggle") => !*planar,
+            [mode] if mode.eq_ignore_ascii_case("on") => true,
+            [mode] if mode.eq_ignore_ascii_case("off") => false,
+            _ => return Err("Use Planar with On, Off, or Toggle.".into()),
+        };
+        Ok(if *planar { "Planar on" } else { "Planar off" }.into())
     }
 
     pub fn set_grid(&mut self, options: &[&str]) -> Result<String, String> {
@@ -2128,6 +2146,9 @@ mod tests {
         viewport.set_grid(&["hide"]).unwrap();
         viewport.set_ortho_angle(&["30"]).unwrap();
         viewport.set_snap_projection(&["Enable"]).unwrap();
+        viewport.set_planar(&["On"]).unwrap();
+        assert!(viewport.drawing_settings.planar);
+        assert!(viewport.set_planar(&["auto"]).is_err());
         assert!(viewport.drawing_settings.project_object_snaps);
         assert!(viewport.set_snap_projection(&["unknown"]).is_err());
         assert!(viewport.drawing_settings.project_object_snaps);
@@ -2151,6 +2172,13 @@ mod tests {
         assert!(!viewport.drawing_settings.project_object_snaps);
         viewport.set_snap_projection(&["Toggle"]).unwrap();
         assert!(viewport.drawing_settings.project_object_snaps);
+        viewport.set_planar(&["Off"]).unwrap();
+        assert!(!viewport.drawing_settings.planar);
+        assert!(
+            !serde_json::from_str::<DrawingSettings>("{}")
+                .unwrap()
+                .planar
+        );
         assert!(
             !serde_json::from_str::<DrawingSettings>("{}")
                 .unwrap()

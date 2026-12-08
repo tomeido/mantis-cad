@@ -705,7 +705,11 @@ const VIEW_COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "ProjectOsnap", component: "", example: "ProjectOsnap Enable",
-        help: "Project object snaps to the active construction plane. Use Enable, Disable, or Toggle.",
+        help: "Project object snaps to the active construction plane, or the previous point's elevation in Planar mode. Use Enable, Disable, or Toggle.",
+    },
+    CommandSpec {
+        name: "Planar", component: "set_planar", example: "Planar On",
+        help: "Keep successive free picks at the previous point's construction-plane elevation. Use On, Off, or Toggle.",
     },
     CommandSpec {
         name: "Grid",
@@ -935,6 +939,12 @@ impl CommandPalette {
                         selection: selection.clone(),
                         message,
                     }),
+                Ok((spec, options)) if spec.name == "Planar" => {
+                    viewport.set_planar(&options).map(|message| CommandResult {
+                        selection: selection.clone(),
+                        message,
+                    })
+                }
                 Ok((spec, options)) if spec.name == "Ortho" => {
                     viewport.set_ortho(&options).map(|()| CommandResult {
                         selection: selection.clone(),
