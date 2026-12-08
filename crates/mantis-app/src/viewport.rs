@@ -214,7 +214,12 @@ impl Camera {
         } else {
             Vec3::Z
         };
-        self.forward().cross(up).normalized()
+        let right = self.forward().cross(up).normalized();
+        if right == Vec3::ZERO {
+            Vec3::new(-self.yaw.sin(), self.yaw.cos(), 0.0)
+        } else {
+            right
+        }
     }
 
     pub fn up(&self) -> Vec3 {
