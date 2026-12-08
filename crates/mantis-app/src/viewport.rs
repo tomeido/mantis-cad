@@ -16,6 +16,7 @@ pub use construction_plane::ConstructionPlanes;
 use drawing::{Drawing, Tool};
 use edge_overlay::EdgeOverlay;
 use mantis_graph::{EvalOutput, Graph, NodeId, Value};
+use mantis_kernel::solid::MeshEdgeKind;
 use mantis_kernel::{BBox, Curve, Mat4, Mesh, Plane, Vec3};
 pub use named_selections::NamedSelections;
 pub use named_views::NamedViewportViews;
@@ -1310,6 +1311,35 @@ impl ViewportPanel {
 
     pub fn clear_edge_overlay(&mut self) {
         self.edge_overlay = None;
+    }
+
+    pub fn zoom_mesh_edges(
+        &mut self,
+        selection: &BTreeSet<NodeId>,
+        kind: MeshEdgeKind,
+        options: &[&str],
+    ) -> Result<String, String> {
+        let (bounds, message) = match &mut self.edge_overlay {
+            Some(edges)
+                if edges.kind == kind && (selection.is_empty() || selection == &edges.nodes) =>
+            {
+                edges.zoom(options)?
+            }
+            existing => {
+                let targets = if selection.is_empty() {
+                    existing.as_ref().map_or(selection, |edges| &edges.nodes)
+                } else {
+                    selection
+                };
+                let tolerance = existing.as_ref().map_or(1e-7, |edges| edges.tolerance);
+                let mut edges = EdgeOverlay::with_kind(targets, kind, tolerance, &self.scene)?;
+                let zoom = edges.zoom(options)?;
+                self.edge_overlay = Some(edges);
+                zoom
+            }
+        };
+        self.camera.zoom_to_fit(&bounds, self.last_aspect);
+        Ok(message)
     }
 
     pub fn zoom_command(

@@ -192,6 +192,7 @@ impl Drawing {
         };
         egui::ComboBox::from_id_salt("viewport_tool")
             .selected_text(selected)
+            .height(250.0)
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut self.tool, Tool::Select, "Select");
                 ui.selectable_value(&mut self.tool, Tool::Point, "Point");
