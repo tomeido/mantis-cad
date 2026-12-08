@@ -310,7 +310,7 @@ impl Drawing {
         selection: &BTreeSet<NodeId>,
         editable: bool,
         plane: Plane,
-        project_object_snaps: &mut bool,
+        settings: &mut DrawingSettings,
     ) {
         if self.tool.transforms_objects() && !editable {
             self.cancel();
@@ -375,6 +375,7 @@ impl Drawing {
             let selected = match self.snap {
                 Snap::Off => "Snap off",
                 Snap::Grid => "Snap to grid",
+                _ if settings.object_snaps_disabled => "Object snaps suspended",
                 Snap::Endpoints => "Snap to endpoints",
                 Snap::Midpoints => "Snap to midpoints",
                 Snap::Centers => "Snap to centers",
@@ -385,6 +386,7 @@ impl Drawing {
             };
             egui::ComboBox::from_id_salt("viewport_snap")
                 .selected_text(selected)
+                .height(280.0)
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut self.snap, Snap::Off, "Off");
                     ui.selectable_value(&mut self.snap, Snap::Grid, "Grid");
@@ -403,8 +405,12 @@ impl Drawing {
                     ui.selectable_value(&mut self.snap, Snap::MeshEdges, "Near mesh edges");
                     ui.selectable_value(&mut self.snap, Snap::Intersections, "Curve intersections");
                     ui.separator();
-                    ui.checkbox(project_object_snaps, "Project to CPlane")
+                    ui.checkbox(&mut settings.project_object_snaps, "Project to CPlane")
                         .on_hover_text("Place object snaps on the active construction plane");
+                    ui.checkbox(&mut settings.object_snaps_disabled, "Suspend object snaps")
+                        .on_hover_text(
+                            "Keep the chosen snap mode. Hold Alt to reverse temporarily.",
+                        );
                 });
             if self.snap != previous_snap || previous_tool == Tool::Select {
                 self.refresh_snaps(items, plane);
@@ -442,8 +448,10 @@ impl Drawing {
         }
     }
 
-    pub fn intersection_search_pending(&self) -> bool {
-        self.snap == Snap::Intersections && self.intersection_snaps.pending()
+    pub fn intersection_search_pending(&self, settings: DrawingSettings) -> bool {
+        !settings.object_snaps_disabled
+            && self.snap == Snap::Intersections
+            && self.intersection_snaps.pending()
     }
 
     pub fn hint(&self) -> &'static str {
@@ -697,7 +705,9 @@ impl Drawing {
             }
         });
         let plane = &picking_plane;
-        let snap = if self.snap == Snap::Intersections {
+        let snap = if settings.object_snaps_disabled {
+            None
+        } else if self.snap == Snap::Intersections {
             self.intersection_snaps.nearest(project, pointer)
         } else {
             snapping::nearest(project, &self.snap_targets, pointer)
@@ -756,9 +766,6 @@ impl Drawing {
         plane: &Plane,
     ) {
         let (point, snap) = candidate;
-        if snap == SnapPreview::Free && self.intersection_search_pending() {
-            return;
-        }
         let Some(screen) = project.point(point) else {
             return;
         };
@@ -1256,10 +1263,24 @@ mod tests {
             drawing.candidate(&plane, &project, pointer, false, DrawingSettings::default()),
             Some((point, SnapPreview::Snapped))
         );
+        let suspended = DrawingSettings {
+            object_snaps_disabled: true,
+            ..DrawingSettings::default()
+        };
+        let (unsnapped, snap) = drawing
+            .candidate(&plane, &project, pointer, false, suspended)
+            .unwrap();
+        assert_eq!(snap, SnapPreview::Free);
+        assert!(unsnapped.distance(Vec3::new(point.x, 0.0, point.z)) < 1e-6);
+        assert_eq!(drawing.snap, Snap::Endpoints);
+        assert_eq!(
+            drawing.candidate(&plane, &project, pointer, false, DrawingSettings::default()),
+            Some((point, SnapPreview::Snapped))
+        );
         drawing.snap = Snap::Grid;
         drawing.refresh_snaps(&items, plane);
         assert_eq!(
-            drawing.candidate(&plane, &project, pointer, false, DrawingSettings::default()),
+            drawing.candidate(&plane, &project, pointer, false, suspended),
             Some((Vec3::new(1.0, 0.0, 3.0), SnapPreview::Snapped))
         );
         drawing.snap = Snap::Off;

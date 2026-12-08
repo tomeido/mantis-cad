@@ -40,6 +40,7 @@ pub struct DrawingSettings {
     pub show_grid: bool,
     pub show_move_handles: bool,
     pub project_object_snaps: bool,
+    pub object_snaps_disabled: bool,
     pub planar: bool,
 }
 
@@ -52,6 +53,7 @@ impl Default for DrawingSettings {
             show_grid: true,
             show_move_handles: false,
             project_object_snaps: false,
+            object_snaps_disabled: false,
             planar: false,
         }
     }
@@ -1652,7 +1654,7 @@ impl ViewportPanel {
                 .response
                 .on_hover_text("Viewport direction");
             let plane = self.construction_plane();
-            self.drawing.toolbar(ui, &self.scene, selection, editable, plane, &mut self.drawing_settings.project_object_snaps);
+            self.drawing.toolbar(ui, &self.scene, selection, editable, plane, &mut self.drawing_settings);
             if self.ortho || self.drawing.tool.draws_segments() {
                 ui.toggle_value(&mut self.ortho, "Ortho")
                     .on_hover_text(format!(
@@ -1758,8 +1760,11 @@ impl ViewportPanel {
         let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
 
         // --- interaction -------------------------------------------------
-        let shift = ui.input(|i| i.modifiers.shift);
+        let modifiers = ui.input(|i| i.modifiers);
+        let shift = modifiers.shift;
         let ortho = self.ortho != shift;
+        let mut drawing_settings = self.drawing_settings;
+        drawing_settings.object_snaps_disabled ^= modifiers.alt;
         if self.drawing.tool != Tool::Select
             && ui.ctx().memory(|memory| memory.focused().is_none())
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
@@ -1810,10 +1815,10 @@ impl ViewportPanel {
                         &project,
                         pointer,
                         ortho,
-                        self.drawing_settings,
+                        drawing_settings,
                     ) {
                         Some((_, SnapPreview::Free))
-                            if self.drawing.intersection_search_pending() =>
+                            if self.drawing.intersection_search_pending(drawing_settings) =>
                         {
                             None
                         }
@@ -1941,7 +1946,7 @@ impl ViewportPanel {
             rect.left_bottom() + egui::vec2(8.0, -6.0),
             egui::Align2::LEFT_BOTTOM,
             if self.drawing.tool != Tool::Select {
-                if response.hovered() && self.drawing.intersection_search_pending() {
+                if response.hovered() && self.drawing.intersection_search_pending(drawing_settings) {
                     "Finding curve intersections · Esc cancel"
                 } else {
                     self.drawing.hint()
@@ -1958,11 +1963,17 @@ impl ViewportPanel {
             let project = ViewportProjection::new(&self.camera, rect);
             if let Some(candidate) = response.hover_pos().and_then(|pointer| {
                 self.drawing
-                    .candidate(&plane, &project, pointer, ortho, self.drawing_settings)
+                    .candidate(&plane, &project, pointer, ortho, drawing_settings)
             }) {
-                self.drawing.preview(&painter, &project, candidate, &plane);
+                if candidate.1 != SnapPreview::Free
+                    || !self.drawing.intersection_search_pending(drawing_settings)
+                {
+                    self.drawing.preview(&painter, &project, candidate, &plane);
+                }
             }
-            if response.hover_pos().is_some() && self.drawing.intersection_search_pending() {
+            if response.hover_pos().is_some()
+                && self.drawing.intersection_search_pending(drawing_settings)
+            {
                 ui.ctx().request_repaint();
             }
         } else if let Some((bbox, plane)) = transform_frame {
@@ -2051,6 +2062,23 @@ impl ViewportPanel {
             "Object snap projection on."
         } else {
             "Object snaps use their original coordinates."
+        }
+        .into())
+    }
+
+    pub fn set_object_snap_suspension(&mut self, options: &[&str]) -> Result<String, String> {
+        let disabled = &mut self.drawing_settings.object_snaps_disabled;
+        *disabled = match options {
+            [] => !*disabled,
+            [mode] if mode.eq_ignore_ascii_case("toggle") => !*disabled,
+            [mode] if mode.eq_ignore_ascii_case("on") => true,
+            [mode] if mode.eq_ignore_ascii_case("off") => false,
+            _ => return Err("Use DisableOsnap with On, Off, or Toggle.".into()),
+        };
+        Ok(if *disabled {
+            "Object snaps suspended."
+        } else {
+            "Object snaps enabled."
         }
         .into())
     }
@@ -2159,6 +2187,9 @@ mod tests {
         viewport.set_grid(&["hide"]).unwrap();
         viewport.set_ortho_angle(&["30"]).unwrap();
         viewport.set_snap_projection(&["Enable"]).unwrap();
+        viewport.set_object_snap_suspension(&["On"]).unwrap();
+        assert!(viewport.drawing_settings.object_snaps_disabled);
+        assert!(viewport.set_object_snap_suspension(&["invalid"]).is_err());
         viewport.set_planar(&["On"]).unwrap();
         assert!(viewport.drawing_settings.planar);
         assert!(viewport.set_planar(&["auto"]).is_err());
@@ -2185,6 +2216,13 @@ mod tests {
         assert!(!viewport.drawing_settings.project_object_snaps);
         viewport.set_snap_projection(&["Toggle"]).unwrap();
         assert!(viewport.drawing_settings.project_object_snaps);
+        viewport.set_object_snap_suspension(&["Toggle"]).unwrap();
+        assert!(!viewport.drawing_settings.object_snaps_disabled);
+        assert!(
+            !serde_json::from_str::<DrawingSettings>("{}")
+                .unwrap()
+                .object_snaps_disabled
+        );
         viewport.set_planar(&["Off"]).unwrap();
         assert!(!viewport.drawing_settings.planar);
         assert!(
