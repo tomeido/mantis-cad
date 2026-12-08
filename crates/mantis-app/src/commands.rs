@@ -389,6 +389,24 @@ const COMMANDS: &[CommandSpec] = &[
         help: "selected curve(s): reverse direction",
     },
     CommandSpec {
+        name: "Distance",
+        component: "distance",
+        example: "Distance 0 0 0 3 4 0",
+        help: "Measure the distance between two XYZ points, or two selected point nodes.",
+    },
+    CommandSpec {
+        name: "Angle",
+        component: "angle_between_lines",
+        example: "Angle 0 0 0 1 0 0 0 0 0 0 1 0",
+        help: "Measure degrees between two directed lines using four XYZ endpoints.",
+    },
+    CommandSpec {
+        name: "Radius",
+        component: "curve_radius",
+        example: "Radius 0.5",
+        help: "Measure curvature radius on selected curves at a parameter from 0 to 1.",
+    },
+    CommandSpec {
         name: "Length",
         component: "curve_length",
         example: "Length",
@@ -933,6 +951,9 @@ fn execute_with_target(
     match spec.name {
         "Point" | "Box" | "Arc" | "Move" | "Copy" | "Series" | "Range" => arity(&[3])?,
         "Line" => arity(&[6])?,
+        "Distance" => arity(&[0, 6])?,
+        "Angle" => arity(&[12])?,
+        "Radius" => arity(&[0, 1])?,
         "Offset" | "Extend" | "Section" | "Contour" | "Scale1D" | "Scale2D" => {}
         "ScaleNU" => arity(&[3, 6])?,
         "SubCrv" => arity(&[2])?,
@@ -1031,6 +1052,7 @@ fn execute_with_target(
     let creation = [
         "Point",
         "Line",
+        "Angle",
         "Polyline",
         "Curve",
         "Circle",
@@ -1045,7 +1067,8 @@ fn execute_with_target(
         "Range",
         "Random",
     ]
-    .contains(&spec.name);
+    .contains(&spec.name)
+        || (spec.name == "Distance" && !nums.is_empty());
     let selected = ordered_selection(doc, selection);
     if !creation {
         if selected.is_empty() {
@@ -1064,8 +1087,13 @@ fn execute_with_target(
     let mut recipe = Recipe::default();
     let corner = matches!(spec.name, "Fillet" | "Chamfer");
     let curve_pair = corner || matches!(spec.name, "CurveContinuity" | "BlendCurve");
-    let binary = spec.name.starts_with("MeshBoolean") || curve_pair;
+    let binary = spec.name.starts_with("MeshBoolean")
+        || curve_pair
+        || (spec.name == "Distance" && !creation);
     if binary && selected.len() != 2 {
+        if spec.name == "Distance" {
+            return Err("Select two point nodes or supply two XYZ coordinates.".into());
+        }
         if corner {
             return Err("Select exactly two line nodes for Fillet or Chamfer.".into());
         }
@@ -1324,6 +1352,21 @@ fn execute_with_target(
                     .inputs();
                 for (i, n) in nums.iter().enumerate() {
                     recipe.number(id, i as u16 + offset, *n, ports[i + offset as usize].name);
+                }
+            }
+            "Distance" if creation => {
+                recipe.vector(id, 0, &nums[..3], "first point");
+                recipe.vector(id, 1, &nums[3..], "second point");
+            }
+            "Angle" => {
+                let labels = ["first start", "first end", "second start", "second end"];
+                for (i, (point, label)) in nums.chunks_exact(3).zip(labels).enumerate() {
+                    recipe.vector(id, i as u16, point, label);
+                }
+            }
+            "Radius" => {
+                if let Some(&parameter) = nums.first() {
+                    recipe.number(id, 1, parameter, "curve parameter");
                 }
             }
             "Line" => {
@@ -1649,6 +1692,27 @@ mod tests {
         doc.evaluate();
         doc.last_eval.outputs[ids.first().unwrap()][0].clone()
     }
+    #[test]
+    fn measurements_report_editable_results_and_reject_undefined_geometry() {
+        let mut d = doc();
+        let left = run(&mut d, &BTreeSet::new(), "Point 0 0 0");
+        let right = run(&mut d, &BTreeSet::new(), "Point 3 4 0");
+        let selected = left.union(&right).copied().collect();
+        let distance = run(&mut d, &selected, "Distance");
+        assert_eq!(first(&mut d, &distance).as_number(), Some(5.0));
+        let angle = run(&mut d, &BTreeSet::new(), "Angle 0 0 0 1 0 0 0 0 0 -1 0 0");
+        assert_eq!(first(&mut d, &angle).as_number(), Some(180.0));
+        let circle = run(&mut d, &BTreeSet::new(), "Circle 4");
+        let radius = run(&mut d, &circle, "Radius 0");
+        assert!((first(&mut d, &radius).as_number().unwrap() - 4.0).abs() < 1e-10);
+        let line = run(&mut d, &BTreeSet::new(), "Line 0 0 0 2 0 0");
+        let before = d.graph.clone();
+        assert!(execute(&mut d, &line, "Radius")
+            .err()
+            .is_some_and(|error| error.contains("infinite")));
+        assert_eq!(d.graph, before);
+    }
+
     #[test]
     fn orient_commands_apply_scaling_and_copy_options() {
         let mut d = doc();
