@@ -9,6 +9,7 @@ pub mod curve_extend;
 pub mod curve_offset;
 pub mod curve_projection;
 pub mod curve_quality;
+pub mod edge_surface;
 pub mod math;
 pub mod mesh;
 pub mod mesh_projection;

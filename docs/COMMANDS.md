@@ -40,6 +40,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 돌출 | `ExtrudeCrv 10`, `ExtrudeCrv 0 0 10` | 선택한 곡선, Z 높이 또는 방향 벡터 |
 | 회전면 | `Revolve 360` | 선택한 곡선, 원점을 지나는 Z축 |
 | 로프트 | `Loft` | 선택한 단면 곡선들을 연결 |
+| 경계 곡선으로 면 만들기 | `EdgeSrf 32` | 열린 경계 2~4개를 따라가는 메시 생성 |
 | 단일 레일 스윕 | `Sweep1 32` | 레일을 따라 하나 이상의 단면을 이동하고 단면 사이를 연결 |
 | 이중 레일 스윕 | `Sweep2 32` | 두 레일을 경계로 삼아 하나 이상의 단면을 연결 |
 | 평면 개구부 막기 | `Cap` | 메시의 분리된 평면 경계에 삼각형 면을 추가해 닫힌 메시 생성 |
@@ -199,6 +200,11 @@ Loft의 단면 순서는 노드 위치의 위→아래, 같은 높이에서는 �
 미만인 내부 에지는 기본값에서 생략하며, `all`을 추가하면 삼각분할 대각선도 포함됩니다.
 두 명령 모두 원본 메시를 남기며 삼각형 8,192개까지 처리합니다.
 
+`Rectangle 4 3` → `Explode` → `EdgeSrf 32`를 실행하면 사각형의 네 변을 따라가는
+메시를 만듭니다. 두 곡선에는 양쪽 끝을 잇는 직선 두 개를 추가합니다. 세 곡선이 닫힌
+테두리를 이루면 한쪽이 꼭짓점으로 모이며, 열린 사슬이면 남은 변을 직선으로 잇습니다.
+`EdgeSrf 48 0.01`로 방향별 분할 수와 경계의 끝점 공차를 지정할 수 있습니다.
+
 **OBJ…**에서 현재 미리보기가 켜진 메시들을 하나의 OBJ로 저장할 수 있습니다.
 설치형 앱은 새 파일 경로를 입력하고 **Save OBJ**, 웹 앱은 **Download OBJ**를 누릅니다.
 곡선과 점은 OBJ 내보내기에 포함되지 않으므로 먼저 돌출·파이프·평면으로 만드세요.
@@ -216,7 +222,7 @@ CATIA식 모델 탐색·주요 치수 편집과 Alias식 제브라·곡선 품�
 
 ## Grasshopper식 노드
 
-**70종의 명령과 111종의 컴포넌트**를 제공합니다.
+**71종의 명령과 112종의 컴포넌트**를 제공합니다.
 0.2.0에는 메시 Boolean 3종, 평면 Trim/Split, CAD Geometry, Stored List를 추가했습니다.
 캔버스 추가 메뉴에서 이름 또는 카테고리로 검색하고 출력 포트를 입력 포트에 연결합니다.
 
@@ -284,6 +290,7 @@ Sweep1은 단면의 방향을 레일을 따라 운반해 메시를 만듭니다.
 [Circle](https://docs.mcneel.com/rhino/8/help/en-us/commands/circle.htm),
 [ExtrudeCrv](https://docs.mcneel.com/rhino/8/help/en-us/commands/extrudecrv.htm),
 [Loft](https://docs.mcneel.com/rhino/8/help/en-us/commands/loft.htm),
+[EdgeSrf](https://docs.mcneel.com/rhino/8/help/en-us/commands/edgesrf.htm),
 [Sweep1](https://docs.mcneel.com/rhino/8/help/en-us/commands/sweep1.htm),
 [Sweep2](https://docs.mcneel.com/rhino/8/help/en-us/commands/sweep2.htm),
 [Fillet](https://docs.mcneel.com/rhino/8/help/en-us/commands/fillet.htm),

@@ -197,6 +197,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "selected curves, ordered by node position top to bottom, then left to right",
     },
     CommandSpec {
+        name: "EdgeSrf",
+        component: "edge_surface",
+        example: "EdgeSrf 32",
+        help: "Create a surface through two, three, or four open edges. Optional segments and tolerance.",
+    },
+    CommandSpec {
         name: "Sweep1",
         component: "sweep_one",
         example: "Sweep1 32",
@@ -939,7 +945,7 @@ fn execute_with_target(
         "ExtrudeCrv" => arity(&[1, 3])?,
         "Revolve" | "BlendCurve" | "Join" | "SplitCurve" | "Split" | "Intersect" => arity(&[0, 1])?,
         "Trim" => arity(&[1, 2])?,
-        "Sweep1" | "Sweep2" => arity(&[0, 1, 2])?,
+        "Sweep1" | "Sweep2" | "EdgeSrf" => arity(&[0, 1, 2])?,
         "Project" => arity(&[0, 3, 4])?,
         "Pull" => arity(&[0, 1])?,
         "Cap" => arity(&[0, 1])?,
@@ -1139,7 +1145,7 @@ fn execute_with_target(
         vec![Some(target)]
     } else if binary {
         vec![Some(selected[0])]
-    } else if spec.name == "Loft" || curve_edit {
+    } else if matches!(spec.name, "Loft" | "EdgeSrf") || curve_edit {
         vec![Some(recipe.merge(&selected))]
     } else {
         selected.iter().copied().map(Some).collect()
@@ -1173,6 +1179,14 @@ fn execute_with_target(
                 };
                 if let Some(&samples) = input {
                     recipe.number(id, port, samples, "projection samples");
+                }
+            }
+            "EdgeSrf" => {
+                if let Some(&segments) = nums.first() {
+                    recipe.number(id, 1, segments, "segments");
+                }
+                if let Some(&tolerance) = nums.get(1) {
+                    recipe.number(id, 2, tolerance, "edge tolerance");
                 }
             }
             "ExtractWireframe" if !args.is_empty() => {
@@ -2106,6 +2120,10 @@ mod tests {
                     let a = run(&mut d, &BTreeSet::new(), "Circle 2");
                     let b = run(&mut d, &a, "Copy 0 0 5");
                     a.union(&b).copied().collect()
+                }
+                "EdgeSrf" => {
+                    let profile = run(&mut d, &BTreeSet::new(), "Rectangle 4 3");
+                    run(&mut d, &profile, "Explode")
                 }
                 "Sweep1" => {
                     let rail = run(&mut d, &BTreeSet::new(), "Line 0 0 0 0 0 5");
