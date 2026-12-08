@@ -149,6 +149,47 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         Arc::new(FnComponent {
+            type_name: "scale_axes",
+            label: "Scale Axes",
+            category: "Transform",
+            inputs: || {
+                vec![
+                    geo_in(),
+                    plane_in(),
+                    PortSpec::item_default("x factor", ValueKind::Number, Value::Number(1.0)),
+                    PortSpec::item_default("y factor", ValueKind::Number, Value::Number(1.0)),
+                    PortSpec::item_default("z factor", ValueKind::Number, Value::Number(1.0)),
+                ]
+            },
+            outputs: geo_out,
+            eval: |inputs, _| {
+                let geometry = util::any(inputs, 0, "geometry")?;
+                let mut plane = util::plane(inputs, 1, "plane")?;
+                let normal = plane.normal();
+                plane.x_axis = plane.x_axis.normalized();
+                plane.y_axis = normal.cross(plane.x_axis).normalized();
+                if normal == Vec3::ZERO || plane.y_axis == Vec3::ZERO {
+                    return Err("Provide a valid scaling plane.".into());
+                }
+                let factors = Vec3::new(
+                    util::finite(inputs, 2, "x factor")?,
+                    util::finite(inputs, 3, "y factor")?,
+                    util::finite(inputs, 4, "z factor")?,
+                );
+                let transform = Mat4::scaling_in_plane(&plane, factors);
+                let mut scaled = transform_geo(geometry, &transform, "scale axes")?;
+                if let Value::Plane(plane) = &mut scaled {
+                    let normal = plane.normal();
+                    if normal == Vec3::ZERO {
+                        return Err("Scaling collapses the input plane.".into());
+                    }
+                    plane.y_axis = normal.cross(plane.x_axis);
+                }
+                util::finite_geometry(&scaled)?;
+                Ok(vec![scaled])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "mirror",
             label: "Mirror",
             category: "Transform",

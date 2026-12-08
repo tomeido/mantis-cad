@@ -263,6 +263,24 @@ const COMMANDS: &[CommandSpec] = &[
         help: "selected geometry: uniform factor about origin",
     },
     CommandSpec {
+        name: "Scale1D",
+        component: "scale_axes",
+        example: "Scale1D 2 x",
+        help: "Scale selected geometry along x, y, or z. Optionally add center coordinates.",
+    },
+    CommandSpec {
+        name: "Scale2D",
+        component: "scale_axes",
+        example: "Scale2D 2 xy",
+        help: "Scale selected geometry in xy, xz, or yz. Optionally add center coordinates.",
+    },
+    CommandSpec {
+        name: "ScaleNU",
+        component: "scale_axes",
+        example: "ScaleNU 2 3 1",
+        help: "Scale selected geometry by separate x, y, z factors. Optionally add center coordinates.",
+    },
+    CommandSpec {
         name: "Pull",
         component: "pull_onto_mesh",
         example: "Pull 64",
@@ -806,6 +824,23 @@ fn execute_with_target(
             _ => return Err("Section and Contour axis must be x, y, or z.".into()),
         };
     }
+    let directional_scale = matches!(spec.name, "Scale1D" | "Scale2D");
+    let mut scale_axes = [true, false, false];
+    if directional_scale {
+        arity(&[1, 2, 4, 5])?;
+        let axis = [2, 5]
+            .contains(&args.len())
+            .then(|| args[1].to_ascii_lowercase());
+        scale_axes = match (spec.name, axis.as_deref()) {
+            ("Scale1D", None | Some("x")) => [true, false, false],
+            ("Scale1D", Some("y")) => [false, true, false],
+            ("Scale1D", Some("z")) => [false, false, true],
+            ("Scale2D", None | Some("xy")) => [true, true, false],
+            ("Scale2D", Some("xz")) => [true, false, true],
+            ("Scale2D", Some("yz")) => [false, true, true],
+            _ => return Err(format!("Usage: {} — {}", spec.example, spec.help)),
+        };
+    }
     let nums = if matches!(spec.name, "Mirror" | "ProjectToCPlane") {
         arity(&[0, 1])?;
         if args
@@ -824,6 +859,7 @@ fn execute_with_target(
             .filter(|(index, _)| {
                 !matches!(spec.name, "Offset" | "Extend" | "Section" | "Contour") || *index != 1
             })
+            .filter(|(index, _)| !directional_scale || ![2, 5].contains(&args.len()) || *index != 1)
             .map(|(_, v)| {
                 v.parse::<f64>()
                     .ok()
@@ -835,7 +871,8 @@ fn execute_with_target(
     match spec.name {
         "Point" | "Box" | "Arc" | "Move" | "Copy" | "Series" | "Range" => arity(&[3])?,
         "Line" => arity(&[6])?,
-        "Offset" | "Extend" | "Section" | "Contour" => {}
+        "Offset" | "Extend" | "Section" | "Contour" | "Scale1D" | "Scale2D" => {}
+        "ScaleNU" => arity(&[3, 6])?,
         "SubCrv" => arity(&[2])?,
         "MeshTrimPlane" => arity(&[6, 7])?,
         "MeshSplitPlane" => arity(&[6])?,
@@ -1279,6 +1316,32 @@ fn execute_with_target(
             "Move" | "Copy" => recipe.vector(id, 1, &nums, "motion"),
             "Rotate" => recipe.number(id, 2, nums[0].to_radians(), "angle radians"),
             "Scale" => recipe.number(id, 2, nums[0], "factor"),
+            "Scale1D" | "Scale2D" | "ScaleNU" => {
+                let (factors, center) = if directional_scale {
+                    (
+                        scale_axes.map(|active| if active { nums[0] } else { 1.0 }),
+                        &nums[1..],
+                    )
+                } else {
+                    ([nums[0], nums[1], nums[2]], &nums[3..])
+                };
+                if !center.is_empty() {
+                    let plane = recipe.add("xy_plane");
+                    recipe.param(plane, "__preview", ParamValue::Bool(false));
+                    recipe.vector(plane, 0, center, "scale center");
+                    recipe.wire(plane, id, 1);
+                }
+                for (i, factor) in factors.into_iter().enumerate() {
+                    if factor != 1.0 {
+                        recipe.number(
+                            id,
+                            (i + 2) as u16,
+                            factor,
+                            ["x factor", "y factor", "z factor"][i],
+                        );
+                    }
+                }
+            }
             "Mirror" | "ProjectToCPlane" => {
                 let mirror = spec.name == "Mirror";
                 let normal = match args
@@ -1340,6 +1403,9 @@ fn execute_with_target(
         "Move",
         "Rotate",
         "Scale",
+        "Scale1D",
+        "Scale2D",
+        "ScaleNU",
         "Mirror",
         "ProjectToCPlane",
         "Reverse",
@@ -1480,6 +1546,35 @@ mod tests {
         doc.evaluate();
         doc.last_eval.outputs[ids.first().unwrap()][0].clone()
     }
+    #[test]
+    fn directional_scale_keeps_pivot_and_preserves_nonuniform_curve_geometry() {
+        let mut d = doc();
+        let selected = run(&mut d, &BTreeSet::new(), "Point 2 3 9");
+        let before = d.graph.clone();
+        assert!(execute(&mut d, &selected, "Scale1D 2 xy").is_err());
+        assert_eq!(d.graph, before);
+        let scaled = run(&mut d, &selected, "Scale2D 0.5 yz 0 1 3");
+        assert_eq!(
+            first(&mut d, &scaled).as_vector(),
+            Some(Vec3::new(2., 2., 6.))
+        );
+        assert!(!d.graph.nodes[selected.first().unwrap()].preview());
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, before);
+        let flattened = run(&mut d, &selected, "Scale1D 0 1 0 0");
+        assert_eq!(
+            first(&mut d, &flattened).as_vector(),
+            Some(Vec3::new(1., 3., 9.))
+        );
+        let circle = run(&mut d, &BTreeSet::new(), "Circle 2");
+        let ellipse = run(&mut d, &circle, "ScaleNU -2 3 1");
+        let curve = first(&mut d, &ellipse).as_curve().unwrap();
+        assert!(matches!(curve.as_ref(), mantis_kernel::Curve::Nurbs(_)));
+        let bounds = curve.bbox();
+        assert!(bounds.min.distance(Vec3::new(-4., -6., 0.)) < 1e-10);
+        assert!(bounds.max.distance(Vec3::new(4., 6., 0.)) < 1e-10);
+    }
+
     #[test]
     fn section_and_contour_respect_axis_and_preserve_source() {
         let mut d = doc();

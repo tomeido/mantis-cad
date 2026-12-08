@@ -490,6 +490,10 @@ def exercise_joined_profile(base_url: str, session_id: str, timeout: float) -> d
         ("Contour 1 z", "mesh_contours", 1),
         ("Line 2 3 1 4 5 2", "line", 1),
         ("ProjectToCPlane xy", "project_to_cplane", 1),
+        ("Circle 2", "circle", 1),
+        ("Scale1D 2 x", "scale_axes", 1),
+        ("Scale2D 0.5 yz", "scale_axes", 1),
+        ("ScaleNU 2 3 1", "scale_axes", 1),
     ):
         run_command(base_url, session_id, command, timeout)
         state = wait_for_workspace(

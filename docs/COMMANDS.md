@@ -49,6 +49,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 평면 | `PlanarSrf` | 선택한 닫힌 평면 곡선 |
 | 이동·복사 | `Move 10 0 0`, `Copy 10 0 0` | 선택 형상, XYZ 이동량 |
 | 회전·배율 | `Rotate 45`, `Scale 2` | 원점·Z축 기준 회전, 원점 기준 균일 배율 |
+| 방향별 배율 | `Scale1D 2 x`, `Scale2D 2 xy`, `ScaleNU 2 3 1` | 한 축, 한 평면, 또는 세 축에 서로 다른 배율 적용 |
 | 대칭 | `Mirror yz` | 원점을 지나는 `xy`, `xz`, `yz` 평면 |
 | 작업 평면 투영 | `ProjectToCPlane xy` | 점·곡선·메시를 세계 XY·XZ·YZ 평면에 직교 투영 |
 | 메시 투영 | `Project 0 0 -1` | 점과 곡선을 지정한 방향으로 대상 메시 면에 투영 |
@@ -174,6 +175,13 @@ Loft의 단면 순서는 노드 위치의 위→아래, 같은 높이에서는 �
 절단 평면을 연결할 수 있습니다. 메시마다 삼각형 8,192개, `Contour`는 절단 평면
 64개까지 처리합니다. 원본 메시를 유지하며, 절단 평면과 겹치는 면에서는 외곽선이 생성됩니다.
 
+`Scale1D 2 x`는 X 방향만 두 배로 늘리고, `Scale2D 2 xy`는 X·Y 방향을 함께
+늘립니다. `ScaleNU 2 3 1`은 X·Y·Z 배율을 각각 지정합니다. 기준점은 기본적으로
+원점이며, `Scale1D 2 x 5 0 0`처럼 마지막에 XYZ 좌표를 추가할 수 있습니다.
+0은 선택한 방향으로 형상을 평탄화하고 음수는 해당 방향을 뒤집습니다.
+비균일 배율로 타원이 된 원과 호는 유리 NURBS 곡선으로 저장됩니다. `Scale Axes`
+컴포넌트에 임의 방향의 평면을 연결하면 그 평면의 좌표축을 기준으로 조절할 수 있습니다.
+
 **OBJ…**에서 현재 미리보기가 켜진 메시들을 하나의 OBJ로 저장할 수 있습니다.
 설치형 앱은 새 파일 경로를 입력하고 **Save OBJ**, 웹 앱은 **Download OBJ**를 누릅니다.
 곡선과 점은 OBJ 내보내기에 포함되지 않으므로 먼저 돌출·파이프·평면으로 만드세요.
@@ -191,7 +199,7 @@ CATIA식 모델 탐색·주요 치수 편집과 Alias식 제브라·곡선 품�
 
 ## Grasshopper식 노드
 
-**63종의 명령과 106종의 컴포넌트**를 제공합니다.
+**66종의 명령과 107종의 컴포넌트**를 제공합니다.
 0.2.0에는 메시 Boolean 3종, 평면 Trim/Split, CAD Geometry, Stored List를 추가했습니다.
 캔버스 추가 메뉴에서 이름 또는 카테고리로 검색하고 출력 포트를 입력 포트에 연결합니다.
 
@@ -269,6 +277,7 @@ Sweep1은 단면의 방향을 레일을 따라 운반해 메시를 만듭니다.
 [ProjectToCPlane](https://docs.mcneel.com/rhino/8mac/help/en-us/commands/projecttocplane.htm),
 [Project](https://docs.mcneel.com/rhino/8mac/help/en-us/commands/project.htm),
 [Pull](https://docs.mcneel.com/rhino/8/help/en-us/commands/pull.htm),
+[Scale](https://docs.mcneel.com/rhino/8/help/en-us/commands/scale.htm),
 [Array](https://docs.mcneel.com/rhino/8/help/en-us/commands/array.htm),
 [Join](https://docs.mcneel.com/rhino/8/help/en-us/commands/joincopy.htm),
 [Explode](https://docs.mcneel.com/rhino/8/help/en-us/commands/explode.htm),

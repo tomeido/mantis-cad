@@ -135,6 +135,7 @@ const FROZEN_TYPE_NAMES: &[&str] = &[
     "move",
     "rotate",
     "scale",
+    "scale_axes",
     "mirror",
     "project_to_cplane",
     "project_onto_mesh",
@@ -162,7 +163,7 @@ fn registry_contains_all_frozen_type_names() {
         // Port specs must be constructible without panicking.
         let _ = (c.inputs(), c.outputs());
     }
-    assert_eq!(FROZEN_TYPE_NAMES.len(), 106);
+    assert_eq!(FROZEN_TYPE_NAMES.len(), 107);
     assert_eq!(reg.iter().count(), FROZEN_TYPE_NAMES.len());
 }
 
@@ -498,6 +499,7 @@ fn transforms_on_points_and_planes() {
 
     let out = eval(
         "scale",
+        "scale_axes",
         &[p.clone(), Value::Vector(Vec3::ZERO), Value::Number(2.0)],
     )
     .unwrap();
