@@ -69,6 +69,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 방향별 배율 | `Scale1D 2 x`, `Scale2D 2 xy`, `ScaleNU 2 3 1` | 한 축, 한 평면, 또는 세 축에 서로 다른 배율 적용 |
 | 좌표 맞추기 | `SetPt z 5`, `SetPt xy 2 4 CPlane Copy` | 선택한 축의 좌표를 지정값으로 통일 |
 | 객체 정렬 | `Align Left`, `Align Concentric 0 0 0 World` | 객체를 이동해 경계 상자의 가장자리나 중심을 맞춤 |
+| 등간격 배치 | `Distribute XAxis Gap`, `Distribute YAxis Center 4 World` | 경계 상자 사이 간격이나 중심 간 거리를 균등하게 배치 |
 | 거리·각도·곡률 반지름 | `Distance`, `Angle`, `Radius 0.5` | 두 점 사이 거리, 두 방향 사이 각도, 곡선 위치의 곡률 반지름 측정 |
 | 기준점 정렬 | `Orient`, `Orient3Pt` | 기준점과 목표점으로 선택 형상의 위치와 방향 맞추기 |
 | 대칭 | `Mirror yz`, `Mirror 3Point 2 0 0 2 1 0 2 0 1` | 세계 평면 또는 세 점으로 정한 평면을 기준으로 대칭 |
@@ -209,6 +210,12 @@ XZ, YZ, XY에 해당하는 평면을 사용합니다.
 `World`를 붙이면 세계 축을 사용합니다. 정렬에서 쓰지 않는 축의 좌표와 각 객체의
 치수는 유지됩니다. 호와 NURBS 곡선의 경계는 샘플에서 계산됩니다.
 [Rhino Align 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/align.htm)
+
+객체 3개 이상을 선택하고 `Distribute XAxis Gap`을 실행하면 작업 평면 X축에서
+양끝 객체를 고정한 채 경계 사이 간격을 맞춥니다. `Center`는 중심 간 간격을
+사용합니다. 숫자로 간격을 지정하면 정렬 순서의 첫 객체를 기준으로 배치합니다.
+`YAxis`와 `ZAxis`도 선택할 수 있으며, 끝에 `World`를 붙이면 세계 축을 사용합니다.
+[Rhino Distribute 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/align.htm#Distribute)
 
 같은 평면의 닫힌 곡선 2개 이상을 선택하고 `CurveBoolean Union` 또는
 `CurveBoolean Intersection`을 실행합니다. `CurveBoolean Difference`는 명령 창에서 고른

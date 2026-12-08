@@ -395,6 +395,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Move objects by their bounds using Left, Right, Bottom, Top, HorizCenter, VertCenter, or Concentric. Add an optional world XYZ reference point and CPlane or World.",
     },
     CommandSpec {
+        name: "Distribute",
+        component: "move",
+        example: "Distribute XAxis Gap",
+        help: "Space at least three objects along XAxis, YAxis, or ZAxis. Use Gap or Center and an optional distance. Add World to use world axes.",
+    },
+    CommandSpec {
         name: "Orient",
         component: "orient_two",
         example: "Orient 0 0 0 1 0 0 5 0 0 5 2 0",
@@ -1416,6 +1422,14 @@ fn execute_with_target(
     )
 }
 
+fn layout_frame<'a>(args: &'a [&'a str]) -> (&'a [&'a str], bool) {
+    match args.split_last() {
+        Some((frame, rest)) if frame.eq_ignore_ascii_case("world") => (rest, false),
+        Some((frame, rest)) if frame.eq_ignore_ascii_case("cplane") => (rest, true),
+        _ => (args, true),
+    }
+}
+
 fn execute_with_context(
     doc: &mut Document,
     selection: &BTreeSet<NodeId>,
@@ -1539,6 +1553,7 @@ fn execute_with_context(
     let mut interpolation_spacing = None;
     let mut interpolation_closed = false;
     let mut alignment_options = None;
+    let mut distribution_options = None;
     let numeric_args = match spec.name {
         "Match" | "ArrayCrv" => &[],
         "Align" => {
@@ -1546,16 +1561,37 @@ fn execute_with_context(
                 .split_first()
                 .ok_or("Supply an alignment mode, such as Align Left.")?;
             let mode = align::Alignment::parse(mode)?;
-            let (reference, local) = match reference.split_last() {
-                Some((frame, rest)) if frame.eq_ignore_ascii_case("world") => (rest, false),
-                Some((frame, rest)) if frame.eq_ignore_ascii_case("cplane") => (rest, true),
-                _ => (reference, true),
-            };
+            let (reference, local) = layout_frame(reference);
             if !matches!(reference.len(), 0 | 3) {
                 return Err("Supply either no reference or a world XYZ point for Align.".into());
             }
             alignment_options = Some((mode, local));
             reference
+        }
+        "Distribute" => {
+            let (axis, spacing) = args
+                .split_first()
+                .ok_or("Supply a distribution axis, such as Distribute XAxis Gap.")?;
+            let (spacing, local) = layout_frame(spacing);
+            let (mode, distance) = match spacing.split_first() {
+                Some((mode, rest))
+                    if mode.eq_ignore_ascii_case("gap") || mode.eq_ignore_ascii_case("center") =>
+                {
+                    (Some(*mode), rest)
+                }
+                _ => (None, spacing),
+            };
+            let distance =
+                match distance {
+                    [value] if value.eq_ignore_ascii_case("automatic") => &[],
+                    [] | [_] => distance,
+                    _ => return Err(
+                        "Use Distribute with an axis, Gap or Center, and one optional distance."
+                            .into(),
+                    ),
+                };
+            distribution_options = Some((align::Distribution::parse(axis, mode)?, local));
+            distance
         }
         "InterpCrv" => {
             let mut remaining = args.as_slice();
@@ -1766,7 +1802,7 @@ fn execute_with_context(
             return Err("Supply 2 to 100 points as x y z triples.".into())
         }
         "Mirror" | "ProjectToCPlane" | "Orient" | "Orient3Pt" | "ExtractWireframe" | "Match"
-        | "CurveBoolean" | "ArrayCrv" | "Align" => {}
+        | "CurveBoolean" | "ArrayCrv" | "Align" | "Distribute" => {}
         _ => arity(&[0])?,
     }
     if closed_polyline && nums.len() < 9 {
@@ -1912,19 +1948,23 @@ fn execute_with_context(
             return Err("Select at most 256 nodes for one command.".into());
         }
     }
-    let alignment_motions = if let Some((mode, local)) = alignment_options {
-        use mantis_kernel::{Plane, Vec3};
-        let plane = if local {
-            construction_plane.unwrap_or_else(Plane::world_xy)
+    let layout_plane = |local| {
+        let world = mantis_kernel::Plane::world_xy();
+        if local {
+            construction_plane.unwrap_or(world)
         } else {
-            Plane::world_xy()
-        };
+            world
+        }
+    };
+    let layout_motions = if let Some((mode, local)) = alignment_options {
         let reference = if let [x, y, z] = nums.as_slice() {
-            Some(Vec3::new(*x, *y, *z))
+            Some(mantis_kernel::Vec3::new(*x, *y, *z))
         } else {
             None
         };
-        mode.motions(doc, &selected, plane, reference)?
+        mode.motions(doc, &selected, layout_plane(local), reference)?
+    } else if let Some((mode, local)) = distribution_options {
+        mode.motions(doc, &selected, layout_plane(local), nums.first().copied())?
     } else {
         BTreeMap::new()
     };
@@ -2151,6 +2191,7 @@ fn execute_with_context(
             | "ScaleNU"
             | "SetPt"
             | "Align"
+            | "Distribute"
             | "Mirror"
             | "Flip"
     );
@@ -2541,9 +2582,9 @@ fn execute_with_context(
                 }
             }
             "Move" | "Copy" => recipe.vector(id, 1, &nums, "motion"),
-            "Align" => {
-                let mantis_kernel::Vec3 { x, y, z } = alignment_motions[&source.unwrap()];
-                recipe.vector(id, 1, &[x, y, z], "alignment motion");
+            "Align" | "Distribute" => {
+                let mantis_kernel::Vec3 { x, y, z } = layout_motions[&source.unwrap()];
+                recipe.vector(id, 1, &[x, y, z], "motion");
             }
             "Rotate" => recipe.number(id, 2, nums[0].to_radians(), "angle radians"),
             "Scale" => {
@@ -2774,6 +2815,7 @@ fn execute_with_context(
         "ScaleNU",
         "SetPt",
         "Align",
+        "Distribute",
         "Mirror",
         "ProjectToCPlane",
         "Reverse",
@@ -4150,6 +4192,62 @@ mod tests {
     }
 
     #[test]
+    fn distribute_spaces_mixed_width_objects_by_their_gaps_or_centers() {
+        let mut d = doc();
+        let objects: BTreeSet<_> = [
+            "Line 4 0 9 4 2 9",
+            "Line 5 7 10 5 11 10",
+            "Line 6 20 11 6 26 11",
+        ]
+        .into_iter()
+        .flat_map(|command| run(&mut d, &BTreeSet::new(), command))
+        .collect();
+        let original = d.graph.clone();
+        let plane = mantis_kernel::Plane {
+            origin: Vec3::new(7.0, 8.0, 9.0),
+            x_axis: Vec3::Y,
+            y_axis: Vec3::Z,
+        };
+        let arranged = execute_with_target(
+            &mut d,
+            &objects,
+            "Distribute XAxis Gap Automatic CPlane",
+            None,
+            None,
+            Some(plane),
+        )
+        .unwrap();
+        d.evaluate();
+        let ranges = |doc: &Document, ids: &BTreeSet<NodeId>| {
+            let mut ranges: Vec<_> = ids
+                .iter()
+                .map(|id| doc.last_eval.outputs[id][0].as_curve().unwrap().bbox())
+                .collect();
+            ranges.sort_by(|left, right| left.min.x.total_cmp(&right.min.x));
+            ranges
+        };
+        let automatic = ranges(&d, &arranged.selection);
+        for (bounds, (min, max)) in automatic
+            .iter()
+            .zip([(0.0, 2.0), (9.0, 13.0), (20.0, 26.0)])
+        {
+            assert_eq!((bounds.min.y, bounds.max.y), (min, max));
+        }
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, original);
+
+        let manual = run(&mut d, &objects, "Distribute YAxis Center 4 World");
+        d.evaluate();
+        for (bounds, center) in ranges(&d, &manual).iter().zip([1.0, 5.0, 9.0]) {
+            assert_eq!(bounds.center().y, center);
+        }
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, original);
+        assert!(execute(&mut d, &objects, "Distribute XAxis Gap -1").is_err());
+        assert_eq!(d.graph, original);
+    }
+
+    #[test]
     fn shared_layers_group_geometry_and_restore_visibility_with_undo() {
         use crate::viewport::{layers, ViewportPanel};
         let mut d = doc();
@@ -4251,6 +4349,10 @@ mod tests {
             let mut d = doc();
             let selection = match spec.name {
                 "SetPt" | "Align" => run(&mut d, &BTreeSet::new(), "Point 2 3 4"),
+                "Distribute" => ["Point 0 0 0", "Point 1 1 0", "Point 5 2 0"]
+                    .into_iter()
+                    .flat_map(|command| run(&mut d, &BTreeSet::new(), command))
+                    .collect(),
                 "BlendCurve" | "CurveContinuity" | "Match" => {
                     let a = run(&mut d, &BTreeSet::new(), "Line 0 0 0 2 0 0");
                     let b = run(&mut d, &BTreeSet::new(), "Line 4 1 0 6 1 0");
