@@ -955,12 +955,17 @@ impl Renderer {
                 camera_eye.z as f32,
             );
             gl.uniform_1_f32(self.u_stripe_density.as_ref(), stripe_density);
+            // Construction scenery is visual guidance and must not occlude coincident geometry.
+            gl.depth_mask(false);
             for (i, b) in self
                 .static_batches
                 .iter()
                 .chain(self.scene_batches.iter())
                 .enumerate()
             {
+                if i == self.static_batches.len() {
+                    gl.depth_mask(true);
+                }
                 if i < 2 {
                     let projection = if i == 0 { grid_mvp } else { mvp };
                     gl.uniform_matrix_4_f32_slice(self.u_mvp.as_ref(), false, projection);
@@ -980,6 +985,7 @@ impl Renderer {
                     None => gl.draw_arrays(b.mode, 0, b.draw_count),
                 }
             }
+            gl.depth_mask(true);
             gl.bind_vertex_array(None);
             gl.disable(glow::DEPTH_TEST);
         }
@@ -1156,8 +1162,16 @@ impl ViewportPanel {
         }
         let project = ViewportProjection::new(&self.camera, rect);
         let drawing = self.drawing.tool != Tool::Select;
-        let mut event = None;
-        if response.clicked_by(egui::PointerButton::Primary) {
+        let normal = drawing::plane_normal(&self.camera);
+        let mut event = if self.drawing.tool == Tool::Polyline
+            && ui.ctx().memory(|memory| memory.focused().is_none())
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+        {
+            self.drawing.finish_polyline().map(ViewportEvent::Draw)
+        } else {
+            None
+        };
+        if event.is_none() && response.clicked_by(egui::PointerButton::Primary) {
             if let Some(pointer) = response.interact_pointer_pos() {
                 if drawing {
                     event = match self.drawing.candidate(
@@ -1166,7 +1180,7 @@ impl ViewportPanel {
                         &self.scene,
                         pointer,
                     ) {
-                        Some((point, _)) => match self.drawing.place(point) {
+                        Some((point, _)) => match self.drawing.place(point, normal) {
                             Ok(action) => action.map(ViewportEvent::Draw),
                             Err(error) => Some(ViewportEvent::InvalidDraw(error)),
                         },
@@ -1284,7 +1298,7 @@ impl ViewportPanel {
                 self.drawing
                     .candidate(&self.camera, &project, &self.scene, pointer)
             }) {
-                self.drawing.preview(&painter, &project, candidate);
+                self.drawing.preview(&painter, &project, candidate, normal);
             }
         }
         event

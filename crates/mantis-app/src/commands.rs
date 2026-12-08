@@ -50,7 +50,7 @@ const COMMANDS: &[CommandSpec] = &[
         name: "Polyline",
         component: "polyline",
         example: "Polyline 0 0 0 10 0 0 10 10 0",
-        help: "two or more x y z points; open polyline",
+        help: "XYZ triples for 2 to 100 points. Add closed before the coordinates to close the polyline.",
     },
     CommandSpec {
         name: "Curve",
@@ -116,7 +116,7 @@ const COMMANDS: &[CommandSpec] = &[
         name: "Circle",
         component: "circle",
         example: "Circle 5",
-        help: "radius; world XY at origin",
+        help: "Radius, optional XYZ center, and optional plane normal.",
     },
     CommandSpec {
         name: "Fillet",
@@ -891,6 +891,10 @@ fn execute_with_target(
     }
     let mut orient_mode = None;
     let mut orient_copy = false;
+    let closed_polyline = spec.name == "Polyline"
+        && args
+            .first()
+            .is_some_and(|argument| argument.eq_ignore_ascii_case("closed"));
     let numeric_args = match spec.name {
         "Orient" | "Orient3Pt" => {
             let coordinate_count = if spec.name == "Orient" { 12 } else { 18 };
@@ -918,6 +922,7 @@ fn execute_with_target(
             }
             &[]
         }
+        "Polyline" if closed_polyline => &args[1..],
         _ => args.as_slice(),
     };
     let nums = if matches!(spec.name, "Mirror" | "ProjectToCPlane") {
@@ -959,9 +964,8 @@ fn execute_with_target(
         "SubCrv" => arity(&[2])?,
         "MeshTrimPlane" => arity(&[6, 7])?,
         "MeshSplitPlane" => arity(&[6])?,
-        "Circle" | "Sphere" | "Pipe" | "Rotate" | "Scale" | "Divide" | "EvaluateCurve" => {
-            arity(&[1])?
-        }
+        "Circle" => arity(&[1, 4, 7])?,
+        "Sphere" | "Pipe" | "Rotate" | "Scale" | "Divide" | "EvaluateCurve" => arity(&[1])?,
         "Rectangle" | "Cylinder" | "Cone" | "Torus" => arity(&[2])?,
         "ExtrudeCrv" => arity(&[1, 3])?,
         "Revolve" | "BlendCurve" | "Join" | "SplitCurve" | "Split" | "Intersect" => arity(&[0, 1])?,
@@ -981,6 +985,17 @@ fn execute_with_target(
         "Polyline" | "Curve" => return Err("Supply 2 to 100 points as x y z triples.".into()),
         "Mirror" | "ProjectToCPlane" | "Orient" | "Orient3Pt" | "ExtractWireframe" => {}
         _ => arity(&[0])?,
+    }
+    if closed_polyline && nums.len() < 9 {
+        return Err("A closed polyline needs at least three points.".into());
+    }
+    if spec.name == "Circle" {
+        if nums[0] <= 0.0 {
+            return Err("Circle radius must be greater than zero.".into());
+        }
+        if nums.len() == 7 && nums[4..].iter().map(|value| value * value).sum::<f64>() < 1e-18 {
+            return Err("Circle normal must be nonzero.".into());
+        }
     }
     let count = match spec.name {
         "Divide" | "ArrayLinear" | "ArrayPolar" => Some(nums[0]),
@@ -1030,7 +1045,6 @@ fn execute_with_target(
         "Cylinder",
         "Cone",
         "Torus",
-        "Circle",
         "Sphere",
         "Pipe",
     ]
@@ -1385,8 +1399,29 @@ fn execute_with_target(
                 }
                 let merged = recipe.merge(&points);
                 recipe.wire(merged, id, 0);
+                if closed_polyline {
+                    let closed = recipe.add("bool_toggle");
+                    recipe.param(closed, "value", ParamValue::Bool(true));
+                    recipe.wire(closed, id, 1);
+                }
             }
-            "Circle" | "Sphere" | "Pipe" => recipe.number(id, 1, nums[0], "radius"),
+            "Circle" => {
+                recipe.number(id, 1, nums[0], "radius");
+                if nums.len() > 1 {
+                    let plane = recipe.add(if nums.len() == 7 {
+                        "plane_normal"
+                    } else {
+                        "xy_plane"
+                    });
+                    recipe.param(plane, "__preview", ParamValue::Bool(false));
+                    recipe.vector(plane, 0, &nums[1..4], "circle center");
+                    if nums.len() == 7 {
+                        recipe.vector(plane, 1, &nums[4..], "circle normal");
+                    }
+                    recipe.wire(plane, id, 0);
+                }
+            }
+            "Sphere" | "Pipe" => recipe.number(id, 1, nums[0], "radius"),
             "Rectangle" | "Cylinder" | "Cone" | "Torus" => {
                 let ports = doc
                     .registry
@@ -1692,6 +1727,29 @@ mod tests {
         doc.evaluate();
         doc.last_eval.outputs[ids.first().unwrap()][0].clone()
     }
+    #[test]
+    fn profile_commands_can_close_polylines_and_place_circles_in_world_planes() {
+        let mut d = doc();
+        let result = run(
+            &mut d,
+            &BTreeSet::new(),
+            "Polyline closed 0 0 0 2 0 0 2 3 0",
+        );
+        let curve = first(&mut d, &result).as_curve().unwrap();
+        assert!(curve.is_closed());
+        assert!((curve.length() - (5.0 + 13.0_f64.sqrt())).abs() < 1e-10);
+        assert!(execute(&mut d, &BTreeSet::new(), "Polyline closed 0 0 0 1 1 0").is_err());
+        let result = run(&mut d, &BTreeSet::new(), "Circle 2 -2 5 1 0 1 0");
+        let curve = first(&mut d, &result).as_curve().unwrap();
+        let mantis_kernel::Curve::Circle { plane, radius } = curve.as_ref() else {
+            panic!("expected a circle");
+        };
+        assert_eq!(plane.origin, Vec3::new(-2.0, 5.0, 1.0));
+        assert!(plane.normal().distance(Vec3::Y) < 1e-12);
+        assert_eq!(*radius, 2.0);
+        assert!(execute(&mut d, &BTreeSet::new(), "Circle 2 0 0 0 0 0 0").is_err());
+    }
+
     #[test]
     fn measurements_report_editable_results_and_reject_undefined_geometry() {
         let mut d = doc();

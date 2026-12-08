@@ -1,7 +1,8 @@
 use super::{Camera, CameraView, SceneGeom, SceneItem, ViewportProjection};
-use mantis_kernel::Vec3;
+use mantis_kernel::{Plane, Vec3};
 
 const SNAP_DISTANCE: f32 = 9.0;
+const MAX_PROFILE_POINTS: usize = 100;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Tool {
@@ -9,6 +10,9 @@ pub(super) enum Tool {
     Select,
     Point,
     Line,
+    Polyline,
+    Rectangle,
+    Circle,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -19,17 +23,43 @@ enum Snap {
     Endpoints,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Draw {
     Point(Vec3),
     Line(Vec3, Vec3),
+    Polyline(Vec<Vec3>, bool),
+    Circle {
+        center: Vec3,
+        normal: Vec3,
+        radius: f64,
+    },
 }
 
 impl Draw {
     pub fn command(self) -> String {
+        use std::fmt::Write as _;
         match self {
             Self::Point(p) => format!("Point {} {} {}", p.x, p.y, p.z),
             Self::Line(a, b) => format!("Line {} {} {} {} {} {}", a.x, a.y, a.z, b.x, b.y, b.z),
+            Self::Polyline(points, closed) => {
+                let mut command = String::from(if closed {
+                    "Polyline closed"
+                } else {
+                    "Polyline"
+                });
+                for p in points {
+                    let _ = write!(command, " {} {} {}", p.x, p.y, p.z);
+                }
+                command
+            }
+            Self::Circle {
+                center,
+                normal,
+                radius,
+            } => format!(
+                "Circle {radius} {} {} {} {} {} {}",
+                center.x, center.y, center.z, normal.x, normal.y, normal.z,
+            ),
         }
     }
 }
@@ -38,7 +68,7 @@ impl Draw {
 pub(super) struct Drawing {
     pub tool: Tool,
     snap: Snap,
-    start: Option<Vec3>,
+    points: Vec<Vec3>,
 }
 
 impl Drawing {
@@ -48,6 +78,9 @@ impl Drawing {
             Tool::Select => "Select",
             Tool::Point => "Point",
             Tool::Line => "Line",
+            Tool::Polyline => "Polyline",
+            Tool::Rectangle => "Rectangle",
+            Tool::Circle => "Circle",
         };
         egui::ComboBox::from_id_salt("viewport_tool")
             .selected_text(selected)
@@ -55,11 +88,14 @@ impl Drawing {
                 ui.selectable_value(&mut self.tool, Tool::Select, "Select");
                 ui.selectable_value(&mut self.tool, Tool::Point, "Point");
                 ui.selectable_value(&mut self.tool, Tool::Line, "Line");
+                ui.selectable_value(&mut self.tool, Tool::Polyline, "Polyline");
+                ui.selectable_value(&mut self.tool, Tool::Rectangle, "Rectangle");
+                ui.selectable_value(&mut self.tool, Tool::Circle, "Circle");
             })
             .response
             .on_hover_text("Viewport tool");
         if self.tool != previous {
-            self.start = None;
+            self.points.clear();
         }
         if self.tool != Tool::Select {
             let selected = match self.snap {
@@ -82,24 +118,47 @@ impl Drawing {
     }
 
     pub fn hint(&self) -> &'static str {
-        match (self.tool, self.start) {
+        match (self.tool, self.points.is_empty()) {
             (Tool::Point, _) => "Click a point · Esc cancel",
-            (Tool::Line, None) => "Click the line start · Esc cancel",
-            (Tool::Line, Some(_)) => "Click the line end · Esc cancel",
+            (Tool::Line, true) => "Click the line start · Esc cancel",
+            (Tool::Line, false) => "Click the line end · Esc cancel",
+            (Tool::Rectangle, true) => "Click the first corner · Esc cancel",
+            (Tool::Rectangle, false) => "Click the opposite corner · Esc cancel",
+            (Tool::Circle, true) => "Click the center · Esc cancel",
+            (Tool::Circle, false) => "Click to set the radius · Esc cancel",
+            (Tool::Polyline, true) => "Click the first vertex · Esc cancel",
+            (Tool::Polyline, false) => {
+                "Click vertices · Enter finish · click first vertex to close · Esc cancel"
+            }
             (Tool::Select, _) => "",
         }
     }
 
     pub fn cancel(&mut self) {
         self.tool = Tool::Select;
-        self.start = None;
+        self.points.clear();
     }
 
-    pub fn place(&mut self, point: Vec3) -> Result<Option<Draw>, &'static str> {
-        let action = match (self.tool, self.start) {
+    pub fn finish_polyline(&mut self) -> Option<Draw> {
+        if self.tool != Tool::Polyline || self.points.len() < 2 {
+            return None;
+        }
+        Some(self.take_polyline(false))
+    }
+
+    fn take_polyline(&mut self, closed: bool) -> Draw {
+        let points = std::mem::take(&mut self.points);
+        self.cancel();
+        Draw::Polyline(points, closed)
+    }
+
+    pub fn place(&mut self, point: Vec3, normal: Vec3) -> Result<Option<Draw>, &'static str> {
+        let first = self.points.first().copied();
+        let action = match (self.tool, first) {
+            (Tool::Select, _) => return Ok(None),
             (Tool::Point, _) => Draw::Point(point),
-            (Tool::Line, None) => {
-                self.start = Some(point);
+            (_, None) => {
+                self.points.push(point);
                 return Ok(None);
             }
             (Tool::Line, Some(start)) => {
@@ -108,7 +167,39 @@ impl Drawing {
                 }
                 Draw::Line(start, point)
             }
-            (Tool::Select, _) => return Ok(None),
+            (Tool::Polyline, Some(start)) => {
+                if self.points.len() >= 3 && point.distance(start) < 1e-9 {
+                    return Ok(Some(self.take_polyline(true)));
+                }
+                if self
+                    .points
+                    .last()
+                    .is_some_and(|last| last.distance(point) < 1e-9)
+                {
+                    return Err("Choose a different polyline vertex.");
+                }
+                if self.points.len() == MAX_PROFILE_POINTS {
+                    return Err("Press Enter to finish this 100-point polyline.");
+                }
+                self.points.push(point);
+                return Ok(None);
+            }
+            (Tool::Rectangle, Some(start)) => {
+                let corners = rectangle(start, point, normal)
+                    .ok_or("Choose an opposite corner with nonzero width and height.")?;
+                Draw::Polyline(corners.to_vec(), true)
+            }
+            (Tool::Circle, Some(center)) => {
+                let radius = circle_radius(center, point, normal);
+                if radius < 1e-9 {
+                    return Err("Choose a radius greater than zero.");
+                }
+                Draw::Circle {
+                    center,
+                    normal,
+                    radius,
+                }
+            }
         };
         self.cancel();
         Ok(Some(action))
@@ -121,6 +212,15 @@ impl Drawing {
         items: &[SceneItem],
         pointer: egui::Pos2,
     ) -> Option<(Vec3, bool)> {
+        if self.tool == Tool::Polyline && self.points.len() >= 3 {
+            let first = self.points[0];
+            if project
+                .point(first)
+                .is_some_and(|screen| screen.distance(pointer) <= SNAP_DISTANCE)
+            {
+                return Some((first, true));
+            }
+        }
         let endpoint = if self.snap == Snap::Endpoints {
             nearest_endpoint(project, items, pointer)
         } else {
@@ -145,6 +245,7 @@ impl Drawing {
         painter: &egui::Painter,
         project: &ViewportProjection,
         candidate: (Vec3, bool),
+        normal: Vec3,
     ) {
         let (point, snapped) = candidate;
         let Some(screen) = project.point(point) else {
@@ -156,8 +257,29 @@ impl Drawing {
             egui::Color32::from_rgb(226, 231, 239)
         };
         let stroke = egui::Stroke::new(1.4, color);
-        if let Some(start) = self.start.and_then(|start| project.point(start)) {
-            painter.line_segment([start, screen], stroke);
+        let start = self.points.first().copied();
+        let points: Vec<Vec3> = match (self.tool, start) {
+            (Tool::Rectangle, Some(first)) => rectangle(first, point, normal)
+                .map(|corners| corners.into_iter().chain([first]).collect())
+                .unwrap_or_default(),
+            (Tool::Circle, Some(center)) => {
+                let radius = circle_radius(center, point, normal);
+                let plane = Plane::from_normal(center, normal);
+                (0..=48)
+                    .map(|i| {
+                        let t = std::f64::consts::TAU * i as f64 / 48.0;
+                        plane.point_at(radius * t.cos(), radius * t.sin())
+                    })
+                    .collect()
+            }
+            _ => self.points.iter().copied().chain([point]).collect(),
+        };
+        for pair in points.windows(2) {
+            if let (Some(a), Some(b)) = (project.point(pair[0]), project.point(pair[1])) {
+                painter.line_segment([a, b], stroke);
+            }
+        }
+        if let Some(start) = start.and_then(|start| project.point(start)) {
             painter.circle_filled(start, 2.5, color);
         }
         if snapped {
@@ -180,17 +302,42 @@ impl Drawing {
     }
 }
 
+fn rectangle(start: Vec3, opposite: Vec3, normal: Vec3) -> Option<[Vec3; 4]> {
+    let plane = Plane::from_normal(start, normal);
+    let delta = opposite - start;
+    let width = delta.dot(plane.x_axis);
+    let height = delta.dot(plane.y_axis);
+    if width.abs() < 1e-9 || height.abs() < 1e-9 {
+        return None;
+    }
+    Some([
+        start,
+        plane.point_at(width, 0.0),
+        plane.point_at(width, height),
+        plane.point_at(0.0, height),
+    ])
+}
+
+fn circle_radius(center: Vec3, point: Vec3, normal: Vec3) -> f64 {
+    let delta = point - center;
+    (delta - normal * delta.dot(normal)).length()
+}
+
+pub(super) fn plane_normal(camera: &Camera) -> Vec3 {
+    match camera.view {
+        CameraView::Front | CameraView::Back => Vec3::Y,
+        CameraView::Right | CameraView::Left => Vec3::X,
+        _ => Vec3::Z,
+    }
+}
+
 fn point_on_grid(
     camera: &Camera,
     project: &ViewportProjection,
     pointer: egui::Pos2,
 ) -> Option<Vec3> {
     let (origin, direction) = project.ray(pointer);
-    let normal = match camera.view {
-        CameraView::Front | CameraView::Back => Vec3::Y,
-        CameraView::Right | CameraView::Left => Vec3::X,
-        _ => Vec3::Z,
-    };
+    let normal = plane_normal(camera);
     let divisor = direction.dot(normal);
     if divisor.abs() < 1e-9 {
         return None;
@@ -241,19 +388,53 @@ mod tests {
     use mantis_graph::NodeId;
 
     #[test]
+    fn viewport_polyline_finishes_open_or_closes_at_first_point() {
+        let mut drawing = Drawing {
+            tool: Tool::Polyline,
+            ..Drawing::default()
+        };
+        assert_eq!(drawing.finish_polyline(), None);
+        assert_eq!(drawing.place(Vec3::ZERO, Vec3::Z).unwrap(), None);
+        assert_eq!(drawing.place(Vec3::X, Vec3::Z).unwrap(), None);
+        assert_eq!(
+            drawing.finish_polyline(),
+            Some(Draw::Polyline(vec![Vec3::ZERO, Vec3::X], false))
+        );
+        drawing.tool = Tool::Polyline;
+        for p in [Vec3::ZERO, Vec3::X, Vec3::Y] {
+            assert_eq!(drawing.place(p, Vec3::Z).unwrap(), None);
+        }
+        assert_eq!(
+            drawing.place(Vec3::ZERO, Vec3::Z).unwrap(),
+            Some(Draw::Polyline(vec![Vec3::ZERO, Vec3::X, Vec3::Y], true))
+        );
+    }
+
+    #[test]
+    fn viewport_profiles_use_the_selected_plane() {
+        let origin = Vec3::new(1.0, 2.0, 3.0);
+        let opposite = Vec3::new(4.0, 7.0, 5.0);
+        let corners = rectangle(origin, opposite, Vec3::Y).unwrap();
+        assert_eq!(corners[0], origin);
+        assert_eq!(corners[2], Vec3::new(4.0, 2.0, 5.0));
+        assert!(corners.iter().all(|point| point.y == origin.y));
+        assert!((circle_radius(origin, opposite, Vec3::Y) - 13.0_f64.sqrt()).abs() < 1e-12);
+    }
+
+    #[test]
     fn viewport_line_waits_for_two_distinct_points_and_resets() {
         let mut drawing = Drawing {
             tool: Tool::Line,
             ..Drawing::default()
         };
-        assert_eq!(drawing.place(Vec3::X).unwrap(), None);
-        assert!(drawing.place(Vec3::X).is_err());
+        assert_eq!(drawing.place(Vec3::X, Vec3::Z).unwrap(), None);
+        assert!(drawing.place(Vec3::X, Vec3::Z).is_err());
         assert_eq!(
-            drawing.place(Vec3::Y).unwrap(),
+            drawing.place(Vec3::Y, Vec3::Z).unwrap(),
             Some(Draw::Line(Vec3::X, Vec3::Y))
         );
         assert_eq!(drawing.tool, Tool::Select);
-        assert_eq!(drawing.start, None);
+        assert!(drawing.points.is_empty());
     }
 
     #[test]
@@ -273,7 +454,7 @@ mod tests {
         let mut drawing = Drawing {
             tool: Tool::Point,
             snap: Snap::Endpoints,
-            start: None,
+            points: Vec::new(),
         };
         assert_eq!(
             drawing.candidate(&camera, &project, &items, pointer),
