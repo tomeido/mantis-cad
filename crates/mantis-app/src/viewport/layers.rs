@@ -8,7 +8,7 @@ pub(crate) const LAYER_COMPONENT: &str = "model_layer";
 pub(crate) const LAYER_MEMBERSHIP: &str = "__layer";
 const LAYER_HIDDEN: &str = "__layer_hidden";
 const LAYER_COLOR: &str = "__layer_color";
-const DEFAULT_LAYER: &str = "Default";
+pub(crate) const DEFAULT_LAYER: &str = "Default";
 const LAYER_HELP: &str =
     "Use Layer add, current, show, hide, select, color, rename, or delete with a name.";
 
@@ -59,7 +59,7 @@ pub(crate) fn color(graph: &Graph, layer: NodeId) -> Option<[u8; 3]> {
     parse_color(value)
 }
 
-pub(super) fn entries(graph: &Graph) -> Vec<(NodeId, String)> {
+pub(crate) fn entries(graph: &Graph) -> Vec<(NodeId, String)> {
     let mut result: Vec<_> = graph
         .nodes
         .values()
@@ -73,6 +73,38 @@ pub(super) fn entries(graph: &Graph) -> Vec<(NodeId, String)> {
             .then(a.cmp(b))
     });
     result
+}
+
+pub(crate) fn definition_ops(id: NodeId, name: String, pos: (f32, f32)) -> [GraphOp; 2] {
+    [
+        GraphOp::AddNode {
+            id,
+            type_name: LAYER_COMPONENT.into(),
+            pos,
+        },
+        GraphOp::SetParam {
+            id,
+            key: "label".into(),
+            value: ParamValue::Text(name),
+        },
+    ]
+}
+
+pub(crate) fn visibility_op(id: NodeId, visible: bool) -> GraphOp {
+    GraphOp::SetParam {
+        id,
+        key: LAYER_HIDDEN.into(),
+        value: ParamValue::Bool(!visible),
+    }
+}
+
+pub(crate) fn color_op(id: NodeId, color: [u8; 3]) -> GraphOp {
+    let [red, green, blue] = color;
+    GraphOp::SetParam {
+        id,
+        key: LAYER_COLOR.into(),
+        value: ParamValue::Text(format!("#{red:02x}{green:02x}{blue:02x}")),
+    }
 }
 
 fn lookup(graph: &Graph, requested: &str) -> Result<Option<NodeId>, String> {
@@ -145,11 +177,7 @@ impl ViewportPanel {
         let name = name(layer);
         let mut selection = selection.clone();
         if visible(&doc.graph, id) != show {
-            doc.apply_op(GraphOp::SetParam {
-                id,
-                key: LAYER_HIDDEN.into(),
-                value: ParamValue::Bool(!show),
-            })?;
+            doc.apply_op(visibility_op(id, show))?;
         }
         if !show {
             if self.current_layer == Some(id) {
@@ -259,18 +287,7 @@ impl ViewportPanel {
                     .values()
                     .map(|node| node.pos.0 + 240.0)
                     .fold(0.0_f32, f32::max);
-                doc.apply_ops(vec![
-                    GraphOp::AddNode {
-                        id,
-                        type_name: LAYER_COMPONENT.into(),
-                        pos: (x, 0.0),
-                    },
-                    GraphOp::SetParam {
-                        id,
-                        key: "label".into(),
-                        value: ParamValue::Text(requested.clone()),
-                    },
-                ])?;
+                doc.apply_ops(definition_ops(id, requested.clone(), (x, 0.0)).into())?;
                 format!("Created layer ‘{requested}’.")
             }
             "current" => {

@@ -235,6 +235,18 @@ def preview(geometry, warnings, name):
     return {"kind": "mesh", "mesh": {"positions": [], "normals": [], "indices": []}}
 
 
+def model_layer_styles(document):
+    styles = {}
+    for layer in sorted(document.Layers, key=lambda item: item.FullPath):
+        name = layer.FullPath
+        if not name:
+            continue
+        parent = name.rpartition("::")[0]
+        visible = layer.Visible and styles.get(parent, {}).get("visible", True)
+        styles[name] = {"color": list(layer.Color[:3]), "visible": visible}
+    return styles
+
+
 def import_3dm(request):
     _, data = read_file(request.get("path"), (".3dm",))
     document = rhino.File3dm.FromByteArray(data)
@@ -274,6 +286,7 @@ def import_3dm(request):
                 "absolute_tolerance": document.Settings.ModelAbsoluteTolerance,
                 "source_3dm_base64": base64.b64encode(data).decode("ascii"),
                 "objects_sha256": fingerprint(objects),
+                "model_layer_styles": model_layer_styles(document),
                 "layers": [{"index": layer.Index, "definition": layer.Encode()} for layer in document.Layers],
                 "materials": [{"index": index, "definition": material.Encode()} for index, material in enumerate(document.Materials)]}
     return {"objects": objects, "warnings": warnings, "document": metadata}
