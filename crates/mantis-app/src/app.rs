@@ -176,6 +176,7 @@ impl MantisApp {
                 ortho: false,
                 drawing_settings: Default::default(),
                 surface_display: Default::default(),
+                viewport_maximized: false,
                 object_visibility: Default::default(),
                 named_views: Default::default(),
                 named_selections: Default::default(),
@@ -339,6 +340,7 @@ impl MantisApp {
         self.viewport.ortho = snapshot.view.ortho;
         self.viewport.drawing_settings = snapshot.view.drawing_settings;
         self.viewport.surface_display = snapshot.view.surface_display;
+        self.viewport.maximized = snapshot.view.viewport_maximized;
         self.viewport.object_visibility = snapshot.view.object_visibility;
         self.viewport.named_views = snapshot.view.named_views;
         self.viewport.named_selections = snapshot.view.named_selections;
@@ -422,6 +424,7 @@ impl MantisApp {
                 ortho: self.viewport.ortho,
                 drawing_settings: self.viewport.drawing_settings,
                 surface_display: self.viewport.surface_display,
+                viewport_maximized: self.viewport.maximized,
                 object_visibility: self.viewport.object_visibility.clone(),
                 named_views: self.viewport.named_views.clone(),
                 named_selections: self.viewport.named_selections.clone(),
@@ -478,6 +481,7 @@ impl MantisApp {
                 ortho: self.viewport.ortho,
                 drawing_settings: self.viewport.drawing_settings,
                 surface_display: self.viewport.surface_display,
+                viewport_maximized: self.viewport.maximized,
                 object_visibility: self.viewport.object_visibility.clone(),
                 named_views: self.viewport.named_views.clone(),
                 named_selections: self.viewport.named_selections.clone(),
@@ -560,6 +564,7 @@ impl MantisApp {
         self.viewport.ortho = snapshot.view.ortho;
         self.viewport.drawing_settings = snapshot.view.drawing_settings;
         self.viewport.surface_display = snapshot.view.surface_display;
+        self.viewport.maximized = snapshot.view.viewport_maximized;
         self.viewport.object_visibility = snapshot.view.object_visibility;
         self.viewport.named_views = snapshot.view.named_views;
         self.viewport.named_selections = snapshot.view.named_selections;
@@ -621,6 +626,7 @@ impl MantisApp {
         self.viewport.ortho = false;
         self.viewport.drawing_settings = Default::default();
         self.viewport.surface_display = Default::default();
+        self.viewport.maximized = false;
         self.viewport.object_visibility = Default::default();
         self.viewport.named_views = Default::default();
         self.viewport.named_selections = Default::default();
@@ -1325,16 +1331,18 @@ impl MantisApp {
                         "Losing this device key loses signing access. Create an encrypted backup, copy or save it, then confirm it here.",
                     );
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let label = if self.show_chain {
-                        "chain ▸"
-                    } else {
-                        "◂ chain"
-                    };
-                    if ui.button(label).clicked() {
-                        self.show_chain = !self.show_chain;
-                    }
-                });
+                if !self.viewport.maximized {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let label = if self.show_chain {
+                            "chain ▸"
+                        } else {
+                            "◂ chain"
+                        };
+                        if ui.button(label).clicked() {
+                            self.show_chain = !self.show_chain;
+                        }
+                    });
+                }
             });
             ui.horizontal(|ui| {
                 let busy = self.sync.busy();
@@ -1520,7 +1528,13 @@ impl MantisApp {
                 if ui.button("Commands…").on_hover_text("Rhino-style commands · Ctrl/Cmd+K").clicked() {
                     self.commands.show();
                 }
-                ui.toggle_value(&mut self.show_inspector, "Design").on_hover_text("Browse model dependencies, edit design dimensions, and inspect inputs and outputs");
+                if !self.viewport.maximized {
+                    ui.toggle_value(&mut self.show_inspector, "Design").on_hover_text("Browse model dependencies, edit design dimensions, and inspect inputs and outputs");
+                }
+                let viewport_button = if self.viewport.maximized { "Restore layout" } else { "Maximize view" };
+                if ui.button(viewport_button).on_hover_text("Toggle the expanded 3D viewport").clicked() {
+                    self.viewport.maximized = !self.viewport.maximized;
+                }
                 #[cfg(not(target_arch = "wasm32"))]
                 if ui.button("CAD…").on_hover_text("Rhino / Grasshopper / STEP files and exact B-rep operations").clicked() {
                     self.cad_io.open = true;
@@ -2130,7 +2144,8 @@ impl eframe::App for MantisApp {
         self.doc.evaluate();
         self.commands.shortcut(ctx);
         self.top_bar(ctx, &mut errors);
-        if self.show_inspector {
+        let show_panels = !self.viewport.maximized;
+        if show_panels && self.show_inspector {
             egui::SidePanel::left("mantis_inspector")
                 .resizable(true)
                 .default_width(245.0)
@@ -2156,7 +2171,7 @@ impl eframe::App for MantisApp {
                     }
                 });
         }
-        if self.show_chain {
+        if show_panels && self.show_chain {
             egui::SidePanel::right("mantis_chain_panel")
                 .resizable(true)
                 .default_width(300.0)
@@ -2165,12 +2180,14 @@ impl eframe::App for MantisApp {
                     chain_panel::ui(ui, &mut self.doc, &self.log, &mut errors);
                 });
         }
-        egui::TopBottomPanel::bottom("mantis_node_editor")
-            .resizable(true)
-            .default_height((ctx.screen_rect().height() * 0.40).max(160.0))
-            .min_height(120.0)
-            .frame(egui::Frame::default())
-            .show(ctx, |ui| self.editor.ui(ui, &mut self.doc, &mut errors));
+        if show_panels {
+            egui::TopBottomPanel::bottom("mantis_node_editor")
+                .resizable(true)
+                .default_height((ctx.screen_rect().height() * 0.40).max(160.0))
+                .min_height(120.0)
+                .frame(egui::Frame::default())
+                .show(ctx, |ui| self.editor.ui(ui, &mut self.doc, &mut errors));
+        }
 
         self.history_shortcuts(ctx, &mut errors);
         let selection_changed = self.editor.selection != self.last_selection;
@@ -2494,17 +2511,20 @@ mod tests {
         let mut app = memory_app();
         let first_id = app.catalog.active_id.clone();
         app.viewport.surface_display = viewport::SurfaceDisplay::Wireframe;
+        app.viewport.maximize_command(&["on"]).unwrap();
         app.doc
             .param_drag(NodeId(1), "value", ParamValue::Number(7.0));
         let expected = app.doc.graph.clone();
 
         app.create_workspace("second").unwrap();
+        assert!(!app.viewport.maximized);
         assert_eq!(
             app.viewport.surface_display,
             viewport::SurfaceDisplay::Shaded
         );
         let second_id = app.catalog.active_id.clone();
         app.switch_workspace(&first_id).unwrap();
+        assert!(app.viewport.maximized);
         assert_eq!(
             app.viewport.surface_display,
             viewport::SurfaceDisplay::Wireframe

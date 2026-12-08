@@ -160,6 +160,8 @@ pub struct ViewMetadataV1 {
     pub drawing_settings: DrawingSettings,
     #[serde(default)]
     pub surface_display: SurfaceDisplay,
+    #[serde(default)]
+    pub viewport_maximized: bool,
     #[serde(default, skip_serializing_if = "ObjectVisibility::is_empty")]
     pub object_visibility: ObjectVisibility,
     #[serde(default, skip_serializing_if = "NamedViewportViews::is_empty")]
