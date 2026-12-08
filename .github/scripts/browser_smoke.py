@@ -481,6 +481,9 @@ def exercise_joined_profile(base_url: str, session_id: str, timeout: float) -> d
         ("FilletCorners 0.5", "fillet_corners", 1),
         ("Line 0 0 0 4 0 0", "line", 1),
         ("Extend 2 both", "extend_curve", 1),
+        ("Line 3 0 0 3 0 5", "line", 1),
+        ("Revolve 360", "revolve", 1),
+        ("Cap", "cap_planar_holes", 1),
     ):
         run_command(base_url, session_id, command, timeout)
         state = wait_for_workspace(

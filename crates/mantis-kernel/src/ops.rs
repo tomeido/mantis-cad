@@ -61,7 +61,7 @@ fn newell_normal(pts: &[Vec3]) -> Vec3 {
 /// Returns an empty Vec for degenerate rings (< 3 points or ~zero area).
 /// Never panics and always terminates: if no strict ear is found (numerical
 /// trouble / self-intersection), the most convex vertex is clipped anyway.
-fn ear_clip(pts: &[Vec3]) -> Vec<[usize; 3]> {
+pub(crate) fn ear_clip(pts: &[Vec3]) -> Vec<[usize; 3]> {
     if pts.len() < 3 {
         return Vec::new();
     }

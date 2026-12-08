@@ -38,6 +38,20 @@ fn boolean(inputs: &[Value], operation: BooleanOp) -> Result<Vec<Value>, String>
 pub(crate) fn all() -> Vec<Arc<dyn Component>> {
     vec![
         Arc::new(FnComponent {
+            type_name: "cap_planar_holes",
+            label: "Cap Planar Holes",
+            category: "Surface",
+            inputs: || vec![PortSpec::item("mesh", ValueKind::Mesh), tolerance()],
+            outputs: mesh_output,
+            eval: |inputs, _| {
+                let mesh = util::mesh(inputs, 0, "mesh")?;
+                let tolerance = util::finite(inputs, 1, "tolerance")?;
+                Ok(vec![Value::Mesh(Arc::new(solid::cap_planar_holes(
+                    &mesh, tolerance,
+                )?))])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "mesh_boolean_union",
             label: "Mesh Boolean Union",
             category: "Surface",
