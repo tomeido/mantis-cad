@@ -959,14 +959,17 @@ mod tests {
         };
         let scene = [
             SceneItem {
+                locked: false,
                 node: NodeId(1),
                 geom: SceneGeom::Point(Vec3::ZERO),
             },
             SceneItem {
+                locked: false,
                 node: NodeId(2),
                 geom: SceneGeom::Point(Vec3::new(2.0, 4.0, 0.0)),
             },
             SceneItem {
+                locked: false,
                 node: NodeId(3),
                 geom: SceneGeom::Point(Vec3::new(50.0, 50.0, 0.0)),
             },
@@ -1134,6 +1137,7 @@ mod tests {
         let point = Vec3::new(1.2, -2.0, 2.8);
         let pointer = project.point(point).unwrap();
         let items = [SceneItem {
+            locked: false,
             node: NodeId(1),
             geom: SceneGeom::Point(point),
         }];
@@ -1257,6 +1261,7 @@ mod tests {
 
         drawing.snap = Snap::Endpoints;
         drawing.refresh_snaps(&[SceneItem {
+            locked: false,
             node: NodeId(9),
             geom: SceneGeom::Point(target),
         }]);

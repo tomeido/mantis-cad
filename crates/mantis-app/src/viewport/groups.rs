@@ -79,6 +79,7 @@ impl ViewportPanel {
         };
         self.scene
             .iter()
+            .filter(|item| !item.locked)
             .map(|item| item.node)
             .filter(|id| root_group(graph, *id) == Some(root))
             .collect()
@@ -122,7 +123,7 @@ impl ViewportPanel {
             let members: BTreeSet<_> =
                 collect_scene(graph, &doc.last_eval, &self.object_visibility)
                     .into_iter()
-                    .filter(|item| ancestors(graph, item.node).contains(&group))
+                    .filter(|item| !item.locked && ancestors(graph, item.node).contains(&group))
                     .map(|item| item.node)
                     .collect();
             let count = members.len();

@@ -132,6 +132,8 @@ impl CadIo {
         if !self.open {
             return new_selection;
         }
+        let selection =
+            &*crate::viewport::object_locks::unlocked_selection(doc.display_graph(), selection);
         let mut open = self.open;
         egui::Window::new("CAD files & B-rep")
             .open(&mut open).default_width(570.).resizable(true).show(ctx, |ui| {
