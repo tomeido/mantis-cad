@@ -37,6 +37,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 돌출 | `ExtrudeCrv 10`, `ExtrudeCrv 0 0 10` | 선택한 곡선, Z 높이 또는 방향 벡터 |
 | 회전면 | `Revolve 360` | 선택한 곡선, 원점을 지나는 Z축 |
 | 로프트 | `Loft` | 선택한 단면 곡선들을 연결 |
+| 단일 레일 스윕 | `Sweep1 32` | 레일을 따라 하나 이상의 단면을 이동하고 단면 사이를 연결 |
 | 파이프 | `Pipe 0.5` | 선택한 경로 곡선, 관반지름 |
 | 평면 | `PlanarSrf` | 선택한 닫힌 평면 곡선 |
 | 이동·복사 | `Move 10 0 0`, `Copy 10 0 0` | 선택 형상, XYZ 이동량 |
@@ -101,6 +102,14 @@ Loft의 단면 순서는 노드 위치의 위→아래, 같은 높이에서는 �
 예를 들어 `Circle 2` → `Copy 0 0 5`로 두 단면을 만들고 두 출력 노드를 함께 선택한 뒤
 `Loft`를 실행합니다. 필요하면 단면 노드 위치 또는 곡선 방향을 조정합니다.
 
+`Sweep1`은 레일과 단면이 만나는 위치를 따라 단면을 정렬합니다. 예를 들어
+`Line 0 0 0 0 0 5`와 `Line 0 0 0 3 0 0`을 만든 뒤 두 노드를 선택하고
+명령 창에서 첫 번째 선을 레일로 지정합니다. `Sweep1 32 0.001`은 레일과 단면에
+각각 32개의 기본 분할과 모델 단위 접촉 공차 0.001을 사용합니다.
+그래프에서 두 분할 수를 따로 지정할 수 있습니다. 단면마다 레일과 한 점에서 만나야
+하며, 여러 단면은 모두 열려 있거나 모두 닫혀 있어야 합니다. 열린 단면끼리는 접점이
+모두 끝점에 있거나 모두 내부에 있어야 합니다.
+
 원형 배열은 회전축에서 떨어진 형상으로 시작합니다. 예를 들어 `Circle 1` →
 `Move 5 0 0` → `ArrayPolar 6 360`이면 원 6개가 축 둘레에 배치됩니다.
 회전면은 `Line 3 0 0 3 0 5` → `Revolve 360`처럼 축 옆의 세로 단면을 사용합니다.
@@ -122,7 +131,7 @@ CATIA식 모델 탐색·주요 치수 편집과 Alias식 제브라·곡선 품�
 
 ## Grasshopper식 노드
 
-**51종의 명령과 94종의 컴포넌트**를 제공합니다.
+**52종의 명령과 95종의 컴포넌트**를 제공합니다.
 0.2.0에는 메시 Boolean 3종, 평면 Trim/Split, CAD Geometry, Stored List를 추가했습니다.
 캔버스 추가 메뉴에서 이름 또는 카테고리로 검색하고 출력 포트를 입력 포트에 연결합니다.
 
@@ -175,6 +184,8 @@ List 입력은 리스트 전체를 받습니다. 중첩 리스트가 생길 수 
 
 곡선은 해석적 곡선과 NURBS를 사용하고, 표면·입체 연산의 출력은 테셀레이션 메시입니다.
 Loft는 단면 사이를 연결한 메시이며 Rhino의 모든 로프트 옵션과 같지 않습니다.
+Sweep1은 단면의 방향을 레일을 따라 운반해 메시를 만듭니다. 닫힌 레일과 단면의
+이음매는 정점 인덱스로 연결되며, 열린 레일의 양 끝은 열려 있습니다.
 돌출은 닫힌 평면 프로파일의 끝을 막고, 파이프는 열린 경로의 양 끝을 막습니다.
 면적·체적은 메시 근사값이며 체적은 닫힌 메시에서 해석해야 합니다.
 
@@ -188,6 +199,7 @@ Loft는 단면 사이를 연결한 메시이며 Rhino의 모든 로프트 옵션
 [Circle](https://docs.mcneel.com/rhino/8/help/en-us/commands/circle.htm),
 [ExtrudeCrv](https://docs.mcneel.com/rhino/8/help/en-us/commands/extrudecrv.htm),
 [Loft](https://docs.mcneel.com/rhino/8/help/en-us/commands/loft.htm),
+[Sweep1](https://docs.mcneel.com/rhino/8/help/en-us/commands/sweep1.htm),
 [Array](https://docs.mcneel.com/rhino/8/help/en-us/commands/array.htm),
 [Join](https://docs.mcneel.com/rhino/8/help/en-us/commands/joincopy.htm),
 [Explode](https://docs.mcneel.com/rhino/8/help/en-us/commands/explode.htm),

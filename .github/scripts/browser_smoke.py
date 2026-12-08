@@ -468,6 +468,9 @@ def exercise_joined_profile(base_url: str, session_id: str, timeout: float) -> d
         ("Trim 0.25", "trim_with_cutters", 1),
         ("Rectangle 4 3", "rectangle", 1),
         ("Offset -1 round", "offset_curve", 1),
+        ("Polyline 0 0 0 0 0 5 3 0 5", "polyline", 1),
+        ("Explode", "list_item", 2),
+        ("Sweep1 24", "sweep_one", 1),
     ):
         run_command(base_url, session_id, command, timeout)
         state = wait_for_workspace(

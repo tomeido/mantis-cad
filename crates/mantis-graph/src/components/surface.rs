@@ -3,6 +3,7 @@
 use super::{util, FnComponent};
 use crate::component::{Component, PortSpec};
 use crate::value::{Value, ValueKind};
+use mantis_kernel::sweep::sweep_one;
 use mantis_kernel::{ops, Mesh, Plane, Vec3};
 use std::sync::Arc;
 
@@ -92,6 +93,34 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
                 let segs = util::segments(inputs, 1, "segments", 3)?;
                 let m = ops::loft(&sections, segs)?;
                 Ok(vec![Value::Mesh(Arc::new(m))])
+            },
+        }),
+        Arc::new(FnComponent {
+            type_name: "sweep_one",
+            label: "Sweep 1 Rail",
+            category: "Surface",
+            inputs: || {
+                vec![
+                    PortSpec::item("rail", ValueKind::Curve),
+                    PortSpec::list("sections", ValueKind::Curve),
+                    PortSpec::item_default("rail_segments", ValueKind::Number, Value::Number(32.0)),
+                    PortSpec::item_default(
+                        "section_segments",
+                        ValueKind::Number,
+                        Value::Number(32.0),
+                    ),
+                    PortSpec::item_default("tolerance", ValueKind::Number, Value::Number(0.001)),
+                ]
+            },
+            outputs: mesh_out,
+            eval: |inputs, _| {
+                let rail = util::curve(inputs, 0, "rail")?;
+                let sections = util::curves(inputs, 1, "sections")?;
+                let rail_segments = util::segments(inputs, 2, "rail_segments", 3)?;
+                let section_segments = util::segments(inputs, 3, "section_segments", 3)?;
+                let tolerance = util::positive(inputs, 4, "tolerance")?;
+                let mesh = sweep_one(&rail, &sections, rail_segments, section_segments, tolerance)?;
+                Ok(vec![Value::Mesh(Arc::new(mesh))])
             },
         }),
         Arc::new(FnComponent {

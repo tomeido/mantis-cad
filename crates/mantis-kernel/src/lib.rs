@@ -11,6 +11,7 @@ pub mod mesh;
 pub mod ops;
 pub mod polycurve;
 pub mod solid;
+pub mod sweep;
 
 pub use curve::{Curve, NurbsCurve};
 pub use curve_quality::{ContinuityReport, ContinuityTolerance, CurvatureSample};
