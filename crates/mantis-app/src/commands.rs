@@ -517,6 +517,14 @@ const COMMANDS: &[CommandSpec] = &[
 ];
 
 const VIEW_COMMANDS: &[CommandSpec] = &[
+    CommandSpec { name: "SelAll", component: "", example: "SelAll", help: "Select all visible geometry." },
+    CommandSpec { name: "SelNone", component: "", example: "SelNone", help: "Clear the selection." },
+    CommandSpec { name: "Invert", component: "", example: "Invert", help: "Select visible geometry outside the current selection." },
+    CommandSpec { name: "SelCrv", component: "", example: "SelCrv", help: "Select all visible curves." },
+    CommandSpec { name: "SelOpenCrv", component: "", example: "SelOpenCrv", help: "Select visible open curves." },
+    CommandSpec { name: "SelClosedCrv", component: "", example: "SelClosedCrv", help: "Select visible closed curves." },
+    CommandSpec { name: "SelMesh", component: "", example: "SelMesh", help: "Select visible meshes." },
+    CommandSpec { name: "SelPt", component: "", example: "SelPt", help: "Select visible points." },
     CommandSpec {
         name: "Hide", component: "", example: "Hide",
         help: "Hide the selected visible objects in this workspace.",
@@ -731,6 +739,26 @@ impl CommandPalette {
                     viewport
                         .change_object_visibility(doc, selection, spec.name, &options)
                         .map(|(selection, message)| CommandResult { selection, message })
+                }
+                Ok((spec, options))
+                    if matches!(
+                        spec.name,
+                        "SelAll"
+                            | "SelNone"
+                            | "Invert"
+                            | "SelCrv"
+                            | "SelOpenCrv"
+                            | "SelClosedCrv"
+                            | "SelMesh"
+                            | "SelPt"
+                    ) =>
+                {
+                    viewport
+                        .select_objects(selection, spec.name, &options)
+                        .map(|selection| {
+                            let message = format!("Selected {} object(s).", selection.len());
+                            CommandResult { selection, message }
+                        })
                 }
                 Ok(_) => execute_with_target(
                     doc,
@@ -2509,6 +2537,49 @@ mod tests {
             .unwrap();
         assert!(visible_nodes(&d, &viewport).contains(sphere.first().unwrap()));
         assert!(viewport.object_visibility.is_empty());
+    }
+
+    #[test]
+    fn selection_commands_filter_visible_geometry_and_distinguish_curve_closure() {
+        let mut d = doc();
+        let line = run(&mut d, &BTreeSet::new(), "Line 0 0 0 2 0 0");
+        let circle = run(&mut d, &BTreeSet::new(), "Circle 4");
+        let point = run(&mut d, &BTreeSet::new(), "Point 0 3 0");
+        let mesh = run(&mut d, &BTreeSet::new(), "Box 1 1 1");
+        let before = d.graph.clone();
+        d.evaluate();
+        let mut viewport = crate::viewport::ViewportPanel::new();
+        viewport.rebuild_scene(&d, &BTreeSet::new());
+        assert_eq!(
+            viewport.select_objects(&mesh, "SelAll", &[]).unwrap().len(),
+            4
+        );
+        assert_eq!(
+            viewport.select_objects(&mesh, "SelClosedCrv", &[]).unwrap(),
+            circle
+        );
+        assert_eq!(
+            viewport.select_objects(&mesh, "SelOpenCrv", &[]).unwrap(),
+            line
+        );
+        viewport
+            .change_object_visibility(&d, &circle, "Hide", &[])
+            .unwrap();
+        assert_eq!(
+            viewport.select_objects(&line, "Invert", &[]).unwrap(),
+            mesh.union(&point).copied().collect()
+        );
+        assert_eq!(viewport.select_objects(&mesh, "SelCrv", &[]).unwrap(), line);
+        assert_eq!(viewport.select_objects(&mesh, "SelPt", &[]).unwrap(), point);
+        assert_eq!(
+            viewport.select_objects(&point, "SelMesh", &[]).unwrap(),
+            mesh
+        );
+        assert!(viewport
+            .select_objects(&point, "SelNone", &[])
+            .unwrap()
+            .is_empty());
+        assert_eq!(d.graph, before);
     }
 
     #[test]

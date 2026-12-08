@@ -1242,6 +1242,31 @@ impl ViewportPanel {
         Ok((selection, message))
     }
 
+    pub fn select_objects(
+        &self,
+        selection: &BTreeSet<NodeId>,
+        command: &str,
+        options: &[&str],
+    ) -> Result<BTreeSet<NodeId>, String> {
+        if !options.is_empty() {
+            return Err(format!("{command} takes no arguments."));
+        }
+        Ok(self
+            .scene
+            .iter()
+            .filter(|item| match (command, &item.geom) {
+                ("SelAll", _) => true,
+                ("Invert", _) => !selection.contains(&item.node),
+                ("SelCrv", SceneGeom::Curve(_)) => true,
+                ("SelOpenCrv", SceneGeom::Curve(curve)) => !curve.is_closed(),
+                ("SelClosedCrv", SceneGeom::Curve(curve)) => curve.is_closed(),
+                ("SelMesh", SceneGeom::Mesh(_)) | ("SelPt", SceneGeom::Point(_)) => true,
+                _ => false,
+            })
+            .map(|item| item.node)
+            .collect())
+    }
+
     /// Draw the viewport into the given ui (fills the available rect).
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<ViewportEvent> {
         if ui.ctx().memory(|memory| memory.focused().is_none()) {
