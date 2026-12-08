@@ -5,6 +5,7 @@
 
 pub mod curve;
 pub mod curve_corner;
+pub mod curve_extend;
 pub mod curve_offset;
 pub mod curve_quality;
 pub mod math;
