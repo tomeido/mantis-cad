@@ -5,7 +5,7 @@ import math
 import zlib
 import rhino3dm as rhino
 
-from common import (BridgeError, MAX_VERTICES, atomic_export, bounded_list, canonical,
+from common import (BridgeError, MAX_OBJECTS, MAX_VERTICES, atomic_export, bounded_list, canonical,
                     decode_base64, decode_compressed, fingerprint, mesh_data, number, point, read_file,
                     records, strict_json, xyz)
 
@@ -284,8 +284,20 @@ def export_3dm(request):
     metadata = request.get("document") or {}
     if not isinstance(metadata, dict):
         raise BridgeError("document metadata must be an object")
+    styles = request.get("layer_styles", {})
+    if not isinstance(styles, dict) or len(styles) > MAX_OBJECTS:
+        raise BridgeError("Layer styles must be an object with at most 10000 entries")
+    for name, style in styles.items():
+        if not isinstance(name, str) or len(name) > 1024 or not all(name.split("::")):
+            raise BridgeError("Layer names and parent names must be nonempty")
+        if not isinstance(style, dict) or not isinstance(style.get("visible"), bool):
+            raise BridgeError("Each layer style needs a Boolean visibility value")
+        color = style.get("color")
+        if color is not None and (not isinstance(color, list) or len(color) != 3
+                or any(type(value) is not int or not 0 <= value <= 255 for value in color)):
+            raise BridgeError("Layer colors must contain three integers from 0 to 255")
     original = decode_base64(metadata["source_3dm_base64"]) if metadata.get("source_3dm_base64") else None
-    if original and metadata.get("objects_sha256") == fingerprint(objects):
+    if original and not styles and metadata.get("objects_sha256") == fingerprint(objects):
         if rhino.File3dm.FromByteArray(original) is None:
             raise BridgeError("Preserved document source is invalid")
         path = atomic_export(request, (".3dm",), lambda target: target.write_bytes(original))
@@ -315,6 +327,24 @@ def export_3dm(request):
     if "absolute_tolerance" in metadata:
         document.Settings.ModelAbsoluteTolerance = number(metadata["absolute_tolerance"], "absolute tolerance", positive=True)
     layers = {layer.FullPath: layer.Index for layer in document.Layers}
+    for path, style in styles.items():
+        parent = None
+        full_name = ""
+        for name in path.split("::"):
+            full_name = f"{full_name}::{name}" if full_name else name
+            if full_name not in layers:
+                layer = rhino.Layer()
+                layer.Name = name
+                if parent is not None:
+                    layer.ParentLayerId = parent.Id
+                index = document.Layers.Add(layer)
+                if index < 0:
+                    raise BridgeError(f"Rhino could not create layer {full_name}")
+                layers[full_name] = index
+            parent = document.Layers.FindIndex(layers[full_name])
+        if style.get("color") is not None:
+            parent.Color = (*style["color"], 255)
+        parent.Visible = style["visible"]
     warnings = []
     for record in objects:
         source = record.get("source") or {}

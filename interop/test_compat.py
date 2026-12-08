@@ -81,6 +81,36 @@ class CompatibilityTests(unittest.TestCase):
         self.assertTrue(result["preserved_document"])
         self.assertEqual(source.read_bytes(), output.read_bytes())
 
+    def test_layer_styles_and_hierarchy_survive_export(self):
+        source = self.fixture()
+        source_bytes = source.read_bytes()
+        imported = bridge.import_3dm({"path": str(source)})
+        original_objects = self.root / "recolored.3dm"
+        changed = bridge.export_3dm(dict(
+            imported, path=str(original_objects),
+            layer_styles={"Precision": {"color": [27, 84, 205], "visible": False}},
+        ))
+        self.assertFalse(changed.get("preserved_document", False))
+        self.assertEqual(source.read_bytes(), source_bytes)
+        recolored = rhino.File3dm.Read(str(original_objects))
+        layer = next(layer for layer in recolored.Layers if layer.FullPath == "Precision")
+        self.assertEqual(layer.Color, (27, 84, 205, 255))
+        self.assertFalse(layer.Visible)
+
+        imported["objects"][0]["layer"] = "Build::Fixtures"
+        moved_objects = self.root / "moved.3dm"
+        bridge.export_3dm(dict(
+            imported, path=str(moved_objects),
+            layer_styles={"Build::Fixtures": {"color": [32, 128, 192], "visible": True}},
+        ))
+        moved = rhino.File3dm.Read(str(moved_objects))
+        target = next(obj for obj in moved.Objects if obj.Attributes.Name == "Origin")
+        destination = moved.Layers.FindIndex(target.Attributes.LayerIndex)
+        self.assertEqual(destination.FullPath, "Build::Fixtures")
+        self.assertEqual(destination.Color, (32, 128, 192, 255))
+        self.assertTrue(destination.Visible)
+        self.assertEqual(target.Attributes.GetUserString("fixture"), "한글 metadata")
+
     def test_individual_source_retains_attributes_and_regenerates_edits(self):
         imported = bridge.import_3dm({"path": str(self.fixture())})
         imported["document"].pop("source_3dm_base64")
