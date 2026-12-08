@@ -83,6 +83,24 @@ const COMMANDS: &[CommandSpec] = &[
         help: "selected curves; split between 0 and 1 and select both pieces",
     },
     CommandSpec {
+        name: "Intersect",
+        component: "intersect_curves",
+        example: "Intersect",
+        help: "selected curves; create points at crossings and curves along overlaps",
+    },
+    CommandSpec {
+        name: "Split",
+        component: "split_with_cutters",
+        example: "Split",
+        help: "divide the target at its intersections with the other selected curves",
+    },
+    CommandSpec {
+        name: "Trim",
+        component: "trim_with_cutters",
+        example: "Trim 0.25",
+        help: "remove the target part containing this 0–1 parameter; the other selected curves are cutters",
+    },
+    CommandSpec {
         name: "Circle",
         component: "circle",
         example: "Circle 5",
@@ -294,6 +312,7 @@ pub struct CommandPalette {
     input: String,
     error: String,
     focus: bool,
+    cut_target: Option<NodeId>,
 }
 
 impl CommandPalette {
@@ -301,6 +320,7 @@ impl CommandPalette {
         self.open = true;
         self.focus = true;
         self.error.clear();
+        self.cut_target = None;
     }
 
     pub fn shortcut(&mut self, ctx: &egui::Context) {
@@ -342,6 +362,30 @@ impl CommandPalette {
                 });
                 if !doc.editable() { ui.colored_label(egui::Color32::LIGHT_RED, "History is read-only. Return to the latest block to run commands."); }
                 ui.weak(format!("{} selected node(s). Operations connect to their first output; Shift-click nodes for multiple selection.", selection.len()));
+                if selection.len() >= 2 && parse(&self.input).is_ok_and(|(spec, _)| matches!(spec.name, "Split" | "Trim")) {
+                    let ordered = ordered_selection(doc, selection);
+                    if !self.cut_target.is_some_and(|target| ordered.contains(&target)) {
+                        self.cut_target = ordered.first().copied();
+                    }
+                    let label = |i: usize, id: NodeId| {
+                        let node = &doc.graph.nodes[&id];
+                        let name = node.params.get("label").and_then(ParamValue::as_text)
+                            .filter(|label| !label.trim().is_empty())
+                            .or_else(|| doc.registry.get(&node.type_name).map(|component| component.label()))
+                            .unwrap_or(&node.type_name);
+                        format!("{} · {}", i + 1, name)
+                    };
+                    if let Some(index) = ordered.iter().position(|id| Some(*id) == self.cut_target) {
+                        egui::ComboBox::from_id_salt("curve_cut_target")
+                            .selected_text(label(index, ordered[index]))
+                            .show_ui(ui, |ui| {
+                                for (i, &id) in ordered.iter().enumerate() {
+                                    ui.selectable_value(&mut self.cut_target, Some(id), label(i, id));
+                                }
+                            });
+                        ui.weak("Target curve. The other selected curves are cutters.");
+                    }
+                }
                 if !self.error.is_empty() { ui.colored_label(egui::Color32::LIGHT_RED, &self.error); }
                 ui.separator();
                 let q = normalize(self.input.split_whitespace().next().unwrap_or(""));
@@ -369,7 +413,12 @@ impl CommandPalette {
             self.open = false;
         }
         if run && self.open {
-            match execute(doc, selection, &self.input) {
+            let result = if let Some(target) = self.cut_target {
+                execute_with_target(doc, selection, &self.input, Some(target))
+            } else {
+                execute(doc, selection, &self.input)
+            };
+            match result {
                 Ok(result) => {
                     self.open = false;
                     return Some(result);
@@ -580,10 +629,37 @@ impl Recipe {
     }
 }
 
+fn ordered_selection(doc: &Document, selection: &BTreeSet<NodeId>) -> Vec<NodeId> {
+    let mut selected: Vec<_> = selection
+        .iter()
+        .copied()
+        .filter(|id| doc.graph.nodes.contains_key(id))
+        .collect();
+    selected.sort_by(|a, b| {
+        let a = &doc.graph.nodes[a];
+        let b = &doc.graph.nodes[b];
+        a.pos
+            .1
+            .total_cmp(&b.pos.1)
+            .then(a.pos.0.total_cmp(&b.pos.0))
+            .then(a.id.cmp(&b.id))
+    });
+    selected
+}
+
 pub fn execute(
     doc: &mut Document,
     selection: &BTreeSet<NodeId>,
     input: &str,
+) -> Result<CommandResult, String> {
+    execute_with_target(doc, selection, input, None)
+}
+
+fn execute_with_target(
+    doc: &mut Document,
+    selection: &BTreeSet<NodeId>,
+    input: &str,
+    target: Option<NodeId>,
 ) -> Result<CommandResult, String> {
     if !doc.editable() {
         return Err("History is read-only; return to the latest block first.".into());
@@ -626,7 +702,8 @@ pub fn execute(
         }
         "Rectangle" | "Cylinder" | "Cone" | "Torus" => arity(&[2])?,
         "ExtrudeCrv" => arity(&[1, 3])?,
-        "Revolve" | "BlendCurve" | "Join" | "SplitCurve" => arity(&[0, 1])?,
+        "Revolve" | "BlendCurve" | "Join" | "SplitCurve" | "Split" | "Intersect" => arity(&[0, 1])?,
+        "Trim" => arity(&[1, 2])?,
         "CurvatureComb" => arity(&[0, 1, 2])?,
         "CurveContinuity" => arity(&[0, 3])?,
         "ArrayLinear" | "Random" => arity(&[4])?,
@@ -721,7 +798,7 @@ pub fn execute(
         "Random",
     ]
     .contains(&spec.name);
-    let mut selected: Vec<_> = selection.iter().copied().collect();
+    let selected = ordered_selection(doc, selection);
     if !creation {
         if selected.is_empty() {
             return Err(format!(
@@ -729,23 +806,12 @@ pub fn execute(
                 spec.name
             ));
         }
+        if selection.len() != selected.len() {
+            return Err("Selection contains a removed node; select geometry again.".into());
+        }
         if selected.len() > 256 {
             return Err("Select at most 256 nodes for one command.".into());
         }
-        for id in &selected {
-            if !doc.graph.nodes.contains_key(id) {
-                return Err("Selection contains a removed node; select geometry again.".into());
-            }
-        }
-        selected.sort_by(|a, b| {
-            let a = &doc.graph.nodes[a];
-            let b = &doc.graph.nodes[b];
-            a.pos
-                .1
-                .total_cmp(&b.pos.1)
-                .then(a.pos.0.total_cmp(&b.pos.0))
-                .then(a.id.cmp(&b.id))
-        });
     }
     let mut recipe = Recipe::default();
     let curve_pair = matches!(spec.name, "CurveContinuity" | "BlendCurve");
@@ -764,9 +830,26 @@ pub fn execute(
             return Err("Keep-positive must be 0 or 1.".into());
         }
     }
-    let curve_edit = matches!(spec.name, "Join" | "Explode" | "SplitCurve");
+    let by_cutter = matches!(spec.name, "Trim" | "Split");
+    let intersect = spec.name == "Intersect";
+    if (by_cutter || intersect) && selected.len() < 2 {
+        return Err("Select at least two curve nodes. For Split or Trim, choose the target in the command window.".into());
+    }
+    let target = if by_cutter {
+        Some(
+            target
+                .filter(|node| selected.contains(node))
+                .unwrap_or(selected[0]),
+        )
+    } else {
+        None
+    };
+    let curve_edit =
+        matches!(spec.name, "Join" | "Explode" | "SplitCurve") || by_cutter || intersect;
     let sources: Vec<Option<NodeId>> = if creation {
         vec![None]
+    } else if let Some(target) = target {
+        vec![Some(target)]
     } else if binary {
         vec![Some(selected[0])]
     } else if spec.name == "Loft" || curve_edit {
@@ -785,6 +868,29 @@ pub fn execute(
             recipe.wire(selected[1], id, 1);
         }
         match spec.name {
+            "Intersect" => {
+                if let Some(tolerance) = nums.first() {
+                    recipe.number(id, 1, *tolerance, "intersection tolerance");
+                }
+            }
+            "Trim" | "Split" => {
+                let target = target.unwrap();
+                let cutters: Vec<_> = selected
+                    .iter()
+                    .copied()
+                    .filter(|&id| id != target)
+                    .collect();
+                let cutters = recipe.merge(&cutters);
+                recipe.wire(cutters, id, 1);
+                let trim = spec.name == "Trim";
+                if let Some(tolerance) = nums.get(usize::from(trim)) {
+                    recipe.number(id, 2, *tolerance, "intersection tolerance");
+                }
+                if trim {
+                    recipe.number(id, 3, nums[0], "discard parameter");
+                }
+                recipe.param(target, "__preview", ParamValue::Bool(false));
+            }
             "MeshTrimPlane" | "MeshSplitPlane" => {
                 let plane = recipe.add("plane_normal");
                 recipe.param(plane, "__preview", ParamValue::Bool(false));
@@ -982,6 +1088,9 @@ pub fn execute(
             return Err("The curve operation did not return a list.".into());
         };
         let count = output.len();
+        if count == 0 && intersect {
+            return Err("The selected curves do not intersect in 3-D.".into());
+        }
         if spec.name == "Join" && count >= input_count {
             return Err(
                 "No curve endpoints could be joined at this tolerance. Check for gaps or branches."
@@ -1017,7 +1126,12 @@ pub fn execute(
         .flat_map(|values| values.iter().map(Value::describe))
         .collect();
     let message = if let Some(count) = curve_edit_count {
-        format!("{}: {count} result curve(s)", spec.name)
+        let label = if intersect {
+            "intersection object(s)"
+        } else {
+            "result curve(s)"
+        };
+        format!("{}: {count} {label}", spec.name)
     } else {
         format!("{}: {}", spec.name, descriptions.join(" · "))
     };
@@ -1214,6 +1328,48 @@ mod tests {
         assert_eq!(d.graph, before);
     }
     #[test]
+    fn cutter_commands_preserve_unselected_cutter_geometry_and_support_undo() {
+        let mut d = doc();
+        let cutter = run(&mut d, &BTreeSet::new(), "Line 2 -2 0 2 2 0");
+        let target = run(&mut d, &BTreeSet::new(), "Line 0 0 0 5 0 0");
+        let target_id = *target.first().unwrap();
+        let cutter_id = *cutter.first().unwrap();
+        let selection = target.union(&cutter).copied().collect();
+        let before = d.graph.clone();
+
+        let intersection = run(&mut d, &selection, "Intersect");
+        d.evaluate();
+        let Value::List(points) = first(&mut d, &intersection) else {
+            panic!()
+        };
+        assert!(matches!(points.as_slice(), [Value::Vector(p)] if *p == Vec3::X * 2.0));
+        assert!(d.graph.nodes[&target_id].preview());
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, before);
+
+        assert!(execute_with_target(&mut d, &selection, "Trim 0.4", Some(target_id)).is_err());
+        assert_eq!(d.graph, before);
+        let trimmed = execute_with_target(&mut d, &selection, "Trim 0.2", Some(target_id)).unwrap();
+        let Value::List(parts) = first(&mut d, &trimmed.selection) else {
+            panic!()
+        };
+        assert_eq!(parts.len(), 1);
+        assert!((parts[0].as_curve().unwrap().length() - 3.0).abs() < 1e-12);
+        assert!(d.graph.nodes[&cutter_id].preview());
+        assert!(!d.graph.nodes[&target_id].preview());
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, before);
+
+        let split = execute_with_target(&mut d, &selection, "Split", Some(target_id)).unwrap();
+        assert_eq!(split.selection.len(), 2);
+        d.evaluate();
+        assert!(split
+            .selection
+            .iter()
+            .all(|id| d.last_eval.outputs[id][0].as_curve().is_some()));
+    }
+
+    #[test]
     fn all_examples_evaluate_on_appropriate_selection() {
         for spec in COMMANDS {
             let mut d = doc();
@@ -1234,6 +1390,11 @@ mod tests {
                 "ArrayPolar" => {
                     let circle = run(&mut d, &BTreeSet::new(), "Circle 2");
                     run(&mut d, &circle, "Move 5 0 0")
+                }
+                "Intersect" | "Split" | "Trim" => {
+                    let a = run(&mut d, &BTreeSet::new(), "Line 0 0 0 4 0 0");
+                    let b = run(&mut d, &BTreeSet::new(), "Line 2 -1 0 2 1 0");
+                    a.union(&b).copied().collect()
                 }
                 "Join" => {
                     let a = run(&mut d, &BTreeSet::new(), "Line 0 0 0 2 0 0");

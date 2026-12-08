@@ -12,8 +12,14 @@
 use crate::math::{BBox, Mat4, Plane, Vec3, EPS};
 use crate::polycurve::PolyCurve;
 use serde::{Deserialize, Serialize};
+#[path = "curve_cutter.rs"]
+mod cutter;
+#[path = "curve_intersection.rs"]
+mod intersection;
+pub use cutter::cut_curve;
 #[path = "curve_trim.rs"]
 mod trim;
+pub use intersection::{curve_intersections, CurveIntersection};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Curve {

@@ -22,7 +22,8 @@
 //!            tangent) · curve_length · rectangle(plane,x,y) ·
 //!            end_points(curve -> start,end) · reverse_curve ·
 //!            join_curves(curves,tolerance) · explode_curves(curves -> segments) ·
-//!            subcurve(curve,start,end) · split_curve(curves,parameter -> segments)
+//!            subcurve(curve,start,end) · split_curve(curves,parameter -> segments) ·
+//!            intersect_curves(curves,tolerance) · split_with_cutters · trim_with_cutters ·
 //!            curve_comb(curve,samples,scale -> comb,curvature,valid) ·
 //!            curve_continuity(a,b,gap_tol,angle_tol,
 //!            curvature_tol -> gap,angle,curvature_delta,g0,g1,g2) ·
@@ -47,6 +48,7 @@
 //! on flat lists; no Grasshopper data-tree paths or .gh serialization implied.
 
 mod analysis;
+mod curve_cutters;
 mod curve_quality;
 mod curves;
 mod imported;
@@ -186,6 +188,7 @@ pub fn all() -> Vec<Arc<dyn Component>> {
     v.extend(sets::all());
     v.extend(vectors::all());
     v.extend(curves::all());
+    v.extend(curve_cutters::all());
     v.extend(curve_quality::all());
     v.extend(surface::all());
     v.extend(solid::all());
