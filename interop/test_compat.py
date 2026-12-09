@@ -361,6 +361,38 @@ class CompatibilityTests(unittest.TestCase):
             ocp.brep({"operation": "chamfer", "objects": [box],
                       "parameters": {"distance": 1, "edges": [100]}})
 
+    def test_surface_offsets_preserve_exact_shape_and_signed_distance(self):
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+        from OCP.gp import gp_Dir, gp_Pln, gp_Pnt
+
+        box = self.box()
+        request = {"operation": "offset", "objects": [box]}
+        expanded = ocp.brep(dict(request, parameters={"distance": 0.5, "corner": "sharp"}))
+        contracted = ocp.brep(dict(request, parameters={"distance": -0.25}))
+        rounded = ocp.brep(dict(request, parameters={"distance": 0.5, "corner": "round"}))
+        self.assertAlmostEqual(expanded["metrics"]["volume"], 60.0)
+        self.assertAlmostEqual(contracted["metrics"]["volume"], 13.125)
+        self.assertEqual(expanded["metrics"]["faces"], 6)
+        self.assertGreater(rounded["metrics"]["faces"], 6)
+        self.assertAlmostEqual(rounded["metrics"]["volume"], 50 + math.pi * (9 / 4 + 1 / 6), places=6)
+
+        face = BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), 0, 2, 0, 3).Face()
+        plane = ocp.shape_record(face, "Plate face")
+        for distance in (2, -1):
+            result = ocp.brep({"operation": "offset", "objects": [plane], "parameters": {"distance": distance}})
+            self.assertAlmostEqual(result["metrics"]["area"], 6.0)
+            vertices = result["objects"][0]["geometry"]["mesh"]["positions"]
+            self.assertTrue(vertices)
+            for vertex in vertices:
+                self.assertAlmostEqual(vertex["z"], distance)
+
+        destination = self.root / "offset.step"
+        ocp.export_step({"path": str(destination), "objects": expanded["objects"]})
+        restored = ocp.import_step({"path": str(destination)})
+        self.assertAlmostEqual(restored["metrics"]["volume"], 60.0, places=6)
+        with self.assertRaisesRegex(common.BridgeError, "greater than the tolerance"):
+            ocp.brep(dict(request, parameters={"distance": 0.0}))
+
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
         bridge.export_3dm({"path": str(path), "objects": [self.box()]})

@@ -16,6 +16,8 @@ from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer, BRepFilletAPI_MakeFille
 from OCP.BRepGProp import BRepGProp
 from OCP.BRepLib import BRepLib
 from OCP.BRepMesh import BRepMesh_IncrementalMesh
+from OCP.BRepOffset import BRepOffset_Skin
+from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeOffsetShape
 from OCP.BRepPrimAPI import (BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder,
                             BRepPrimAPI_MakeHalfSpace, BRepPrimAPI_MakeSphere)
 from OCP.BRepTools import BRepTools
@@ -23,6 +25,7 @@ from OCP.BRepBndLib import BRepBndLib
 from OCP.Bnd import Bnd_Box
 from OCP.GProp import GProp_GProps
 from OCP.Geom import Geom_BSplineCurve
+from OCP.GeomAbs import GeomAbs_Arc, GeomAbs_Intersection
 from OCP.IFSelect import IFSelect_RetDone
 from OCP.STEPControl import STEPControl_AsIs, STEPControl_Reader, STEPControl_Writer
 from OCP.TColgp import TColgp_Array1OfPnt
@@ -350,6 +353,25 @@ def brep(request):
         algorithm.Build()
         if not algorithm.IsDone():
             raise BridgeError("OpenCascade plane trim failed")
+        shape = algorithm.Shape()
+    elif operation == "offset":
+        if len(inputs) != 1:
+            raise BridgeError("Surface offset requires one B-rep object")
+        distance = number(parameters.get("distance", 1), "offset distance")
+        tolerance = number(parameters.get("tolerance", 1e-5), "offset tolerance", positive=True)
+        if abs(distance) <= tolerance:
+            raise BridgeError("Offset distance must be greater than the tolerance in either direction")
+        joins = {"sharp": GeomAbs_Intersection, "round": GeomAbs_Arc}
+        corner = parameters.get("corner", "sharp")
+        if not isinstance(corner, str) or corner not in joins:
+            raise BridgeError("Offset corner must be sharp or round")
+        source = shape_from_record(inputs[0], warnings, request.get("document"))
+        if next(explore(source, TopAbs_FACE), None) is None:
+            raise BridgeError("Select a B-rep with at least one face")
+        algorithm = BRepOffsetAPI_MakeOffsetShape()
+        algorithm.PerformByJoin(source, distance, tolerance, BRepOffset_Skin, False, False, joins[corner], True)
+        if not algorithm.IsDone():
+            raise BridgeError("OpenCascade surface offset failed. Try a smaller distance or the other corner option")
         shape = algorithm.Shape()
     elif operation in ("fillet", "chamfer"):
         if len(inputs) != 1:
