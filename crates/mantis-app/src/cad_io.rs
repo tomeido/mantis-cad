@@ -195,14 +195,17 @@ impl CadIo {
                             ("cylinder", "B-rep Cylinder"), ("union", "Boolean Union"),
                             ("difference", "Boolean Difference"), ("intersection", "Boolean Intersection"),
                             ("trim", "Trim with plane"), ("fillet", "Fillet edges"), ("chamfer", "Chamfer edges"),
-                            ("offset", "Offset surface"), ("shell", "Shell solid")];
+                            ("offset", "Offset surface"), ("shell", "Shell solid"),
+                            ("split_plane", "Split solid with plane")];
                         egui::ComboBox::from_id_salt("brep_operation").selected_text(OPS[self.operation].1)
                             .show_ui(ui, |ui| { for (index, (_, label)) in OPS.iter().enumerate() {
                                 ui.selectable_value(&mut self.operation, index, *label);
                             }});
                         let operation = OPS[self.operation].0;
                         ui.weak("B-rep dimensions use millimeters.");
-                        if self.operation <= 2 || operation == "trim" { vector_ui(ui, "Origin / center", &mut self.origin); }
+                        if self.operation <= 2 || matches!(operation, "trim" | "split_plane") {
+                            vector_ui(ui, "Origin / center", &mut self.origin);
+                        }
                         if operation == "box" { vector_ui(ui, "Size X / Y / Z", &mut self.size); }
                         if matches!(operation, "sphere" | "cylinder" | "fillet") {
                             ui.horizontal(|ui| { ui.label("Radius"); ui.add(egui::DragValue::new(&mut self.radius).speed(0.1).range(0.00001..=1e6)); });
@@ -238,8 +241,10 @@ impl CadIo {
                             ui.label("Faces to remove (zero-based indices)");
                             ui.text_edit_singleline(&mut self.shell_faces);
                         }
-                        if operation == "trim" {
+                        if matches!(operation, "trim" | "split_plane") {
                             vector_ui(ui, "Plane normal", &mut self.normal);
+                        }
+                        if operation == "trim" {
                             ui.checkbox(&mut self.keep_positive, "Keep the positive side of the plane");
                         }
                         if matches!(operation, "fillet" | "chamfer") {

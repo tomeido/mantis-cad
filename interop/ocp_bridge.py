@@ -383,6 +383,16 @@ def shell_solid(record, parameters, warnings, document):
     return algorithm.Shape()
 
 
+def intersect_half_space(source, face, origin, normal, direction):
+    reference = gp_Pnt(*(origin[axis] + direction * normal[axis] for axis in ("x", "y", "z")))
+    half_space = BRepPrimAPI_MakeHalfSpace(face, reference).Solid()
+    algorithm = BRepAlgoAPI_Common(source, half_space)
+    algorithm.Build()
+    if not algorithm.IsDone():
+        raise BridgeError("OpenCascade plane trim failed")
+    return algorithm.Shape()
+
+
 def brep(request):
     operation = request.get("operation")
     parameters = request.get("parameters") or {}
@@ -412,24 +422,36 @@ def brep(request):
                 raise BridgeError("OpenCascade Boolean operation failed")
             algorithm.SimplifyResult(True, True)
             shape = algorithm.Shape()
-    elif operation == "trim":
+    elif operation in ("trim", "split_plane"):
         if len(inputs) != 1:
-            raise BridgeError("Plane trim requires one object")
+            raise BridgeError("Plane trim requires one object" if operation == "trim" else "Plane split requires one closed solid")
         origin = point(parameters.get("origin", ZERO))
         normal = vector(parameters.get("normal", Z))
         keep = parameters.get("keep", "positive")
-        if keep not in ("positive", "negative"):
+        if operation == "trim" and keep not in ("positive", "negative"):
             raise BridgeError("Trim keep must be positive or negative")
-        direction = 1 if keep == "positive" else -1
         plane = gp_Pln(gp_Pnt(*xyz(origin)), gp_Dir(*xyz(normal)))
         face = BRepBuilderAPI_MakeFace(plane).Face()
-        reference = gp_Pnt(*(origin[axis] + direction * normal[axis] for axis in ("x", "y", "z")))
-        half_space = BRepPrimAPI_MakeHalfSpace(face, reference).Solid()
-        algorithm = BRepAlgoAPI_Common(shape_from_record(inputs[0], warnings, request.get("document")), half_space)
-        algorithm.Build()
-        if not algorithm.IsDone():
-            raise BridgeError("OpenCascade plane trim failed")
-        shape = algorithm.Shape()
+        source = shape_from_record(inputs[0], warnings, request.get("document"))
+        if operation == "trim":
+            direction = 1 if keep == "positive" else -1
+            shape = intersect_half_space(source, face, origin, normal, direction)
+        else:
+            solids = list(explore(source, TopAbs_SOLID))
+            if len(solids) != 1 or sum(1 for _ in explore(source, TopAbs_FACE)) != sum(1 for _ in explore(solids[0], TopAbs_FACE)):
+                raise BridgeError("Plane split requires one closed solid")
+            pieces, result = [], []
+            deflection = parameters.get("deflection", 0.05)
+            for name, direction in (("Negative", -1), ("Positive", 1)):
+                half = intersect_half_space(solids[0], face, origin, normal, direction)
+                candidates = list(explore(half, TopAbs_SOLID))
+                if not candidates:
+                    raise BridgeError("The cutting plane must leave solid pieces on both sides")
+                for index, piece in enumerate(candidates, 1):
+                    label = f"{name} side" if len(candidates) == 1 else f"{name} side {index}"
+                    result.append(shape_record(piece, label, deflection))
+                    pieces.append(piece)
+            return {"objects": result, "warnings": warnings, "metrics": metrics(compound(pieces))}
     elif operation == "offset":
         if len(inputs) != 1:
             raise BridgeError("Surface offset requires one B-rep object")
