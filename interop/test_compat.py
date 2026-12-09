@@ -1039,6 +1039,55 @@ class CompatibilityTests(unittest.TestCase):
         with self.assertRaisesRegex(common.BridgeError, "limit of 64 planes"):
             ocp.brep(dict(request, parameters={"spacing": .01}))
 
+    def test_brep_sweep_two_rails_matches_curved_boundaries_through_step(self):
+        def quarter(radius):
+            arc = rhino.Arc(rhino.Point3d(radius, 0, 0),
+                            rhino.Point3d(radius / math.sqrt(2), radius / math.sqrt(2), 0),
+                            rhino.Point3d(0, radius, 0))
+            return {"geometry": {"kind": "curve", "curve": bridge.curve_from_rhino(
+                rhino.NurbsCurve.CreateFromArc(arc))}}
+
+        def line(a, b):
+            return {"geometry": {"kind": "curve", "curve": {"Line": {"a": a, "b": b}}}}
+
+        objects = [quarter(1), quarter(3), line(p(1, 0), p(3, 0)), line(p(0, 1), p(0, 3))]
+        result = ocp.brep({"operation": "sweep_two", "objects": objects})
+        self.assertAlmostEqual(result["metrics"]["area"], 2 * math.pi, places=6)
+        self.assertEqual(result["metrics"]["volume"], 0)
+        boundary = ocp.brep({"operation": "duplicate_borders", "objects": result["objects"]})
+        outline, = boundary["objects"]
+        curves = outline["geometry"]["curve"]["PolyCurve"]["segments"]
+        self.assertEqual(len(curves), 4)
+        radii = []
+        for curve in curves:
+            native = bridge.curve_to_rhino(curve)
+            start, end = native.PointAtStart, native.PointAtEnd
+            radius = math.hypot(start.X, start.Y)
+            if math.isclose(radius, math.hypot(end.X, end.Y)):
+                position = native.PointAt((native.Domain.T0 + native.Domain.T1) / 2)
+                self.assertAlmostEqual(math.hypot(position.X, position.Y), radius)
+                radii.append(math.hypot(position.X, position.Y))
+        self.assertCountEqual([round(radius, 7) for radius in radii], [1., 3.])
+        path = self.root / "two-rail-sweep.step"
+        ocp.export_step({"path": str(path), "objects": result["objects"]})
+        self.assertAlmostEqual(ocp.import_step({"path": str(path)})["metrics"]["area"],
+                               2 * math.pi, places=6)
+
+    def test_brep_sweep_two_rails_extends_one_section_and_accepts_reversed_inputs(self):
+        def line(a, b):
+            return {"geometry": {"kind": "curve", "curve": {"Line": {"a": a, "b": b}}}}
+
+        first_rail = line(p(), p(0, 0, 4))
+        second_rail = line(p(3, 0, 4), p(2, 0, 0))
+        section = line(p(2.5, 0, 2), p(0, 0, 2))
+        request = {"operation": "sweep_two", "objects": [first_rail, second_rail, section]}
+        result = ocp.brep(request)
+        self.assertAlmostEqual(result["metrics"]["area"], 10)
+        self.assertEqual(result["metrics"]["faces"], 2)
+        far = line(p(2.5, 1, 2), p(0, 0, 2))
+        with self.assertRaisesRegex(common.BridgeError, "must touch both rails"):
+            ocp.brep(dict(request, objects=[first_rail, second_rail, far]))
+
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
         bridge.export_3dm({"path": str(path), "objects": [self.box()]})
