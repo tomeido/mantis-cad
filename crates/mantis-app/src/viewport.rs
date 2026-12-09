@@ -1605,6 +1605,59 @@ impl ViewportPanel {
         visible_selection(&self.scene, nodes)
     }
 
+    pub(crate) fn select_history_geometry(
+        &self,
+        doc: &Document,
+        selection: &BTreeSet<NodeId>,
+        parents: bool,
+        all: bool,
+    ) -> BTreeSet<NodeId> {
+        let mut links: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
+        for edge in &doc.display_graph().edges {
+            let nodes = (edge.from.0, edge.to.0);
+            let (origin, related) = if parents { (nodes.1, nodes.0) } else { nodes };
+            links.entry(origin).or_default().push(related);
+        }
+
+        let visible: BTreeSet<_> = self
+            .scene
+            .iter()
+            .filter(|item| !item.locked)
+            .map(|item| item.node)
+            .collect();
+        let mut pending = Vec::new();
+        if all {
+            for (node, outputs) in &doc.last_eval.outputs {
+                if outputs
+                    .iter()
+                    .any(|value| layers::contains_geometry(value, 0))
+                {
+                    pending.extend(links.get(node).into_iter().flatten().copied());
+                }
+            }
+        } else {
+            for node in selection {
+                pending.extend(links.get(node).into_iter().flatten().copied());
+            }
+        }
+
+        let mut selected = BTreeSet::new();
+        let mut visited = BTreeSet::new();
+        while let Some(node) = pending.pop() {
+            if !visited.insert(node) {
+                continue;
+            }
+            if visible.contains(&node) && (all || !selection.contains(&node)) {
+                selected.insert(node);
+                if !all {
+                    continue;
+                }
+            }
+            pending.extend(links.get(&node).into_iter().flatten().copied());
+        }
+        selected
+    }
+
     pub fn select_objects(
         &self,
         selection: &BTreeSet<NodeId>,

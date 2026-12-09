@@ -83,6 +83,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 객체 선택 | `SelAll`, `SelCrv`, `SelPt` | 전체 또는 형상 종류별로 표시된 객체 선택 |
 | 이전 선택 복원 | `SelPrev`, `SelPrev DeselectOthersBeforeSelect=No` | 직전 선택에서 여전히 표시되고 잠금이 풀린 객체를 다시 선택. `No`를 지정하면 현재 선택에 추가 |
 | 최근 편집 객체 선택 | `SelLast`, `SelLast DeselectOthersBeforeSelect=No` | 이 작업 공간을 연 뒤 마지막으로 만들거나 편집한 표시 객체를 선택. `No`를 지정하면 현재 선택에 추가 |
+| 작업 기록으로 선택 | `SelParents`, `SelChildren`, `SelObjectsWithHistory` | 선택 객체의 원본이나 연결된 결과, 또는 다른 형상을 입력으로 쓰는 표시 객체를 선택 |
 | 중복 객체 선택 | `SelDup`, `SelDupAll` | 같은 위치에서 형상이 일치하는 객체 선택. `SelDup`은 그룹마다 처음 만든 객체를 남기고 `SelDupAll`은 함께 선택 |
 | 크기별 선택 | `SelSmall 2`, `SelShortCrv 2` | 모델 단위로 지정한 값보다 경계 상자 대각선이 짧은 객체 또는 실제 길이가 짧은 곡선을 선택 |
 | 곡선 형태별 선택 | `SelPlanarCrv`, `SelLine`, `SelPolyline` | 한 평면에 놓인 곡선, 선과 곧은 단일 구간 곡선, 폴리라인을 선택 |
@@ -187,6 +188,12 @@ XZ, YZ, XY에 해당하는 평면을 사용합니다.
 `SelLast`는 가져온 객체나 여러 객체를 만든 한 번의 작업을 함께 선택합니다.
 변경된 입력에 연결된 형상도 포함하며, 숨겨졌거나 잠긴 객체는 선택에서 제외합니다.
 노드 배치, 레이어나 그룹 속성 변경은 최근 형상 편집 기록에 포함하지 않습니다.
+
+`SelParents`와 `SelChildren`은 연결을 따라 가장 가까운 표시 객체를 선택합니다.
+계속 같은 명령을 실행해 원본이나 결과의 다음 단계로 이동할 수 있습니다.
+`DeselectOthersBeforeSelect=No`는 원래 선택을 유지합니다. 선택을 비우고
+`SelParents All` 또는 `SelChildren All`을 실행하면 모델의 모든 원본 또는
+결과를 선택합니다.
 
 `SelChain`은 열린 곡선 하나를 선택한 상태에서 시작합니다. `Direction=Forward`는
 곡선의 끝점에서, `Direction=Backward`는 시작점에서 이어집니다. 기본값
