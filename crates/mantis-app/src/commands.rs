@@ -131,6 +131,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Split vertices along creases at or above the specified angle. ModifyNormals=No preserves smooth shading.",
     },
     CommandSpec {
+        name: "Smooth",
+        component: "smooth_mesh",
+        example: "Smooth 0.3 3 Axes=Z",
+        help: "Average neighboring mesh vertices by factor and step count. Choose Axes and FixBoundaries=Yes or No.",
+    },
+    CommandSpec {
         name: "ReduceMesh",
         component: "reduce_mesh",
         example: "ReduceMesh 50%",
@@ -1840,6 +1846,45 @@ fn execute_with_context(
     } else {
         None
     };
+    let mut smooth_axes = None;
+    let mut smooth_boundary = None;
+    if spec.name == "Smooth" {
+        let mut numeric = Vec::with_capacity(2);
+        for argument in args {
+            match argument.split_once('=') {
+                Some((key, value)) if key.eq_ignore_ascii_case("Axes") && smooth_axes.is_none() => {
+                    let lower = value.to_ascii_lowercase();
+                    if lower.is_empty()
+                        || !lower.bytes().all(|axis| matches!(axis, b'x' | b'y' | b'z'))
+                    {
+                        return Err("Smooth Axes must contain one or more of X, Y, and Z.".into());
+                    }
+                    smooth_axes =
+                        Some(['x', 'y', 'z'].map(
+                            |axis| {
+                                if lower.contains(axis) {
+                                    1.0
+                                } else {
+                                    0.0
+                                }
+                            },
+                        ));
+                }
+                Some((key, value))
+                    if key.eq_ignore_ascii_case("FixBoundaries") && smooth_boundary.is_none() =>
+                {
+                    smooth_boundary = Some(match value.to_ascii_lowercase().as_str() {
+                        "yes" => true,
+                        "no" => false,
+                        _ => return Err("Use FixBoundaries=Yes or FixBoundaries=No.".into()),
+                    });
+                }
+                Some((key, _)) => return Err(format!("Unknown or repeated option {key}.")),
+                None => numeric.push(argument),
+            }
+        }
+        args = numeric;
+    }
     let mut reduce_percent = false;
     let mut reduce_planar = false;
     if spec.name == "ReduceMesh" {
@@ -2224,6 +2269,7 @@ fn execute_with_context(
         "UnifyMeshNormals" => arity(&[0, 1])?,
         "Weld" => arity(&[1, 2])?,
         "Unweld" | "ReduceMesh" => arity(&[1])?,
+        "Smooth" => arity(&[0, 1, 2])?,
         "OffsetMesh" => arity(&[1, 2, 3])?,
         "PlanarSrf" => arity(&[0, 1])?,
         "Cap" | "FillMeshHoles" => arity(&[0, 1])?,
@@ -2654,6 +2700,7 @@ fn execute_with_context(
             | "Weld"
             | "Unweld"
             | "ReduceMesh"
+            | "Smooth"
             | "FillMeshHoles"
             | "FillMeshHole"
     );
@@ -3069,6 +3116,22 @@ fn execute_with_context(
                     recipe.wire(toggle, id, 2);
                 }
             }
+            "Smooth" => {
+                if let Some(&factor) = nums.first() {
+                    recipe.number(id, 1, factor, "smooth factor");
+                }
+                if let Some(&steps) = nums.get(1) {
+                    recipe.number(id, 2, steps, "smooth steps");
+                }
+                if let Some(axes) = smooth_axes {
+                    recipe.vector(id, 3, &axes, "world axes");
+                }
+                if let Some(boundary) = smooth_boundary {
+                    let toggle = recipe.add("bool_toggle");
+                    recipe.param(toggle, "value", ParamValue::Bool(boundary));
+                    recipe.wire(toggle, id, 4);
+                }
+            }
             "ReduceMesh" => {
                 recipe.number(id, 1, nums[0], "reduction amount");
                 for (port, enabled) in [(2, reduce_percent), (3, reduce_planar)] {
@@ -3378,6 +3441,7 @@ fn execute_with_context(
         "Weld",
         "Unweld",
         "ReduceMesh",
+        "Smooth",
         "UnifyMeshNormals",
         "RebuildMeshNormals",
         "Explode",
@@ -5478,7 +5542,8 @@ mod tests {
                 | "UnifyMeshNormals"
                 | "CullDegenerateMeshFaces"
                 | "Weld"
-                | "Unweld" => run(&mut d, &BTreeSet::new(), "Box 10 10 10"),
+                | "Unweld"
+                | "Smooth" => run(&mut d, &BTreeSet::new(), "Box 10 10 10"),
                 "ReduceMesh" => run(&mut d, &BTreeSet::new(), "Sphere 5"),
                 "Area" | "Volume" | "Section" | "Contour" | "ExtractWireframe" => {
                     run(&mut d, &BTreeSet::new(), "Box 1 2 3")

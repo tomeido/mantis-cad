@@ -46,6 +46,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 모서리 강조 | `ShowEdges Naked`, `ShowEdgesOff` | 선택 메시의 열린 모서리를 뷰포트에 강조하거나 해제 |
 | 모서리 확대 | `ZoomNaked All`, `ZoomNonManifold Next` | 전체 또는 한 모서리에 맞춰 확대하고 앞뒤 모서리로 이동 |
 | 메시 면 수 줄이기 | `ReduceMesh 200`, `ReduceMesh 50%` | 삼각형 수를 줄이고 열린 경계와 원본 작업 기록 보존 |
+| 메시 부드럽게 하기 | `Smooth 0.3 3`, `Smooth 0.3 3 Axes=Z` | 이웃 꼭짓점의 평균 쪽으로 형상을 조정하고 열린 모서리는 기본적으로 고정 |
 | 메시 법선 | `RebuildMeshNormals`, `UnifyMeshNormals` | 꼭짓점 법선을 다시 계산하거나 연결된 면의 방향을 정리 |
 | 방향 반전 | `Flip` | 곡선 방향 또는 메시 면과 꼭짓점 법선을 반전 |
 | 곡선 재구성 | `Rebuild 12 3` | 제어점 12개와 차수 3의 NURBS 곡선으로 근사 |
@@ -223,6 +224,11 @@ XZ, YZ, XY에 해당하는 평면을 사용합니다.
 `PlanarOnly=Yes`를 붙이면 같은 평면의 면만 단순화합니다. 열린 경계 꼭짓점은
 고정되고, 면을 뒤집거나 인접 관계를 바꾸지 않고 더 줄일 수 없으면 먼저 멈춥니다.
 [Rhino ReduceMesh 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/reducemesh.htm)
+
+`Smooth`는 선택한 메시의 꼭짓점 위치를 이웃 꼭짓점 기준으로 조정합니다.
+기본값은 강도 0.3과 한 단계입니다. `Axes=Z`처럼 월드 좌표의 이동 방향을 제한할
+수 있습니다. 열린 경계도 이동하려면 `FixBoundaries=No`를 지정합니다.
+[Rhino Smooth 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/smooth.htm)
 
 `FillMeshHoles`는 닫힌 경계 고리를 삼각형으로 메우며 원본 노드를
 작업 기록에 보존합니다. 공차를 생략하면 모델 단위로 0.0000001을 사용합니다.

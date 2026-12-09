@@ -16,6 +16,7 @@ mod mesh_check;
 mod mesh_normals;
 mod mesh_parts;
 mod mesh_reduce;
+mod mesh_smooth;
 mod mesh_weld;
 mod offset;
 mod sections;
@@ -27,6 +28,7 @@ pub use mesh_parts::{
     join_meshes, split_disjoint_mesh,
 };
 pub use mesh_reduce::reduce_mesh;
+pub use mesh_smooth::smooth_mesh;
 pub use mesh_weld::{unweld_mesh, weld_mesh};
 pub use offset::offset_mesh;
 pub use sections::MeshSections;
