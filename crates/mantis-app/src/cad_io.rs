@@ -118,6 +118,8 @@ pub struct CadIo {
     iso_u: f64,
     iso_v: f64,
     iso_ignore_trims: bool,
+    untrim_holes: String,
+    untrim_keep_curves: bool,
     drawing_view: usize,
     drawing_hidden: bool,
     drawing_tangent: bool,
@@ -185,6 +187,8 @@ impl Default for CadIo {
             iso_u: 0.5,
             iso_v: 0.5,
             iso_ignore_trims: false,
+            untrim_holes: String::new(),
+            untrim_keep_curves: false,
             drawing_view: 0,
             drawing_hidden: false,
             drawing_tangent: false,
@@ -286,7 +290,7 @@ impl CadIo {
                             ("section_brep", "B-rep Section"), ("contour_brep", "B-rep Contour"),
                             ("sweep_two", "B-rep Sweep 2 Rails"), ("planar_srf", "B-rep Planar Surface"),
                             ("intersect_objects", "B-rep Intersect"), ("pull_to_brep", "Pull onto B-rep face"),
-                            ("extract_isocurves", "Extract B-rep isocurves")];
+                            ("extract_isocurves", "Extract B-rep isocurves"), ("untrim_holes", "B-rep Untrim Holes")];
                         const SWEEP_TRANSITIONS: &[(&str, &str)] = &[
                             ("miter", "Miter"), ("round", "Round"), ("transformed", "Transformed")
                         ];
@@ -465,7 +469,7 @@ impl CadIo {
                             ui.checkbox(&mut self.drawing_hidden, "Include hidden lines");
                             ui.checkbox(&mut self.drawing_tangent, "Include tangent edges");
                         }
-                        if matches!(operation, "pull_to_brep" | "extract_isocurves") {
+                        if matches!(operation, "pull_to_brep" | "extract_isocurves" | "untrim_holes") {
                             ui.horizontal(|ui| {
                                 ui.label("Face index (0-based)");
                                 ui.add(egui::DragValue::new(&mut self.brep_face).range(0..=1_000_000));
@@ -497,6 +501,11 @@ impl CadIo {
                             }
                             ui.checkbox(&mut self.iso_ignore_trims, "Ignore trims");
                         }
+                        if operation == "untrim_holes" {
+                            ui.label("Hole indices (0-based, empty for all)");
+                            ui.add(egui::TextEdit::singleline(&mut self.untrim_holes).hint_text("0, 1"));
+                            ui.checkbox(&mut self.untrim_keep_curves, "Keep removed trim curves");
+                        }
                         ui.weak(match operation {
                             "duplicate_edges" => "Copies the edges of one object as editable curves.",
                             "duplicate_borders" => "Copies the free boundaries of the selected B-reps as editable curves.",
@@ -508,6 +517,7 @@ impl CadIo {
                             "intersect_objects" => "Select curves or B-reps to find their intersection curves and points.",
                             "pull_to_brep" => "Select source points or curves and one target B-rep.",
                             "extract_isocurves" => "Select one B-rep. The curves follow the selected face's UV directions.",
+                            "untrim_holes" => "Select one B-rep to create a face with selected holes removed.",
                             _ => "Creates an independent result with an exact B-rep and a mesh preview. Mesh inputs become faceted B-reps.",
                         });
                         if ui.add_enabled(doc.editable(), egui::Button::new("Run B-rep operation")).clicked() {
@@ -521,6 +531,7 @@ impl CadIo {
                             let indices = match operation {
                                 "fillet" | "chamfer" | "duplicate_edges" => parse_indices(&self.edges, "edge"),
                                 "shell" => parse_indices(&self.shell_faces, "face"),
+                                "untrim_holes" => parse_indices(&self.untrim_holes, "hole"),
                                 _ => Ok(Vec::new()),
                             };
                             match records.and_then(|r| indices.map(|e| (r, e))).and_then(|(r,e)| graph_revision(&doc.graph).map(|rev| (r,e,rev))) {
@@ -530,7 +541,11 @@ impl CadIo {
                                         "extrude_curve" => self.extrude_distance,
                                         _ => self.chamfer_distance,
                                     };
-                                    let index_key = if operation == "shell" { "faces" } else { "edges" };
+                                    let index_key = match operation {
+                                        "shell" => "faces",
+                                        "untrim_holes" => "holes",
+                                        _ => "edges",
+                                    };
                                     let tolerance = match operation {
                                         "offset" => self.offset_tolerance,
                                         "join_surfaces" => self.join_tolerance,
@@ -582,6 +597,7 @@ impl CadIo {
                                         "face_index":self.brep_face,
                                         "iso_direction":ISO_DIRECTIONS[self.iso_direction].0, "u":self.iso_u, "v":self.iso_v,
                                         "ignore_trims":self.iso_ignore_trims,
+                                        "keep_trim_curves":self.untrim_keep_curves,
                                         "keep":if self.keep_positive {"positive"} else {"negative"}, (index_key):indices});
                                     let request = json!({"operation":operation,"objects":objects,"document":document,"parameters":parameters});
                                     let hide_input = match operation {
@@ -595,7 +611,7 @@ impl CadIo {
                                         "cap_planar_holes" => !self.cap_keep_input,
                                         "duplicate_edges" | "duplicate_borders" | "project_to_brep" | "split_surface_curves"
                                             | "make_brep_drawing" | "section_brep" | "contour_brep" | "planar_srf"
-                                            | "intersect_objects" | "pull_to_brep" | "extract_isocurves" => false,
+                                            | "intersect_objects" | "pull_to_brep" | "extract_isocurves" | "untrim_holes" => false,
                                         _ => self.operation >= 3,
                                     };
                                     let hide = if !hide_input { Vec::new() } else if operation == "cap_planar_holes" {

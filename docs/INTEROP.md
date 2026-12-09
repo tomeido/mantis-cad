@@ -210,6 +210,10 @@ Series 개수, Divide Curve 분할 수, NURBS 차수, List Item 인덱스에 실
   절단 곡선을 투영해 열린 B-rep 곡면을 개별 조각으로 나눕니다. 접힌
   폴리서피스의 절단선 바깥에서 이어지는 면은 같은 조각으로 유지됩니다.
   [Rhino Split 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/split.htm)
+- **B-rep Untrim Holes**는 지정한 면의 안쪽 트림으로 생긴 구멍을 없애고 독립된 면을
+  만듭니다. 구멍 번호를 비우면 모두 제거하며, **Keep removed trim curves**를 켜면
+  제거한 경계를 편집 가능한 곡선으로 복제합니다.
+  [Rhino Untrim Holes 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/trim.htm#UntrimHoles)
 - **B-rep Make2D**는 작업 평면이나 위·정면·오른쪽 보기에서 보이는 모서리와
   윤곽을 세계 XY 평면의 편집 가능한 곡선으로 만듭니다. 숨은 선은 별도
   레이어에 표시할 수 있으며 접선 모서리를 포함하는 옵션도 있습니다.

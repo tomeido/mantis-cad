@@ -30,7 +30,7 @@ from OCP.BRepPrimAPI import (BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder,
                             BRepPrimAPI_MakeHalfSpace, BRepPrimAPI_MakePrism,
                             BRepPrimAPI_MakeRevol, BRepPrimAPI_MakeSphere)
 from OCP.BRepProj import BRepProj_Projection
-from OCP.BRepTools import BRepTools, BRepTools_WireExplorer
+from OCP.BRepTools import BRepTools, BRepTools_ReShape, BRepTools_WireExplorer
 from OCP.BRepBndLib import BRepBndLib
 from OCP.Bnd import Bnd_Box
 from OCP.GProp import GProp_GProps
@@ -674,6 +674,37 @@ def extract_isocurves(inputs, parameters, warnings, document):
     if not objects:
         raise BridgeError("No usable isocurve remained at the selected parameters")
     return {"objects": objects, "warnings": warnings}
+
+
+def untrim_face_holes(inputs, parameters, warnings, document):
+    if len(inputs) != 1:
+        raise BridgeError("Untrim Holes requires one B-rep object")
+    face = indexed_face(inputs[0], parameters, warnings, document, "Untrim Holes")
+    outer = BRepTools.OuterWire_s(face)
+    holes = [wire for wire in explore(face, TopAbs_WIRE) if not wire.IsSame(outer)]
+    if not holes:
+        raise BridgeError("The selected face has no interior trim boundaries")
+    indices = parameters.get("holes", [])
+    if not isinstance(indices, list) or any(type(index) is not int or not 0 <= index < len(holes) for index in indices):
+        raise BridgeError(f"Hole indices must identify the target face's {len(holes)} interior boundaries")
+    keep_trims = parameters.get("keep_trim_curves", False)
+    if type(keep_trims) is not bool:
+        raise BridgeError("Keep removed trim curves must be a boolean")
+    selected = sorted(set(indices)) if indices else range(len(holes))
+    reshaper = BRepTools_ReShape()
+    for index in selected:
+        reshaper.Remove(holes[index])
+    result = valid(reshaper.Apply(face))
+    objects = [shape_record(result, "Untrimmed face", parameters.get("deflection", 0.05))]
+    if keep_trims:
+        for index in selected:
+            curves = border_curve_parts(holes[index], True, warnings)
+            for curve in curves:
+                objects.append({"name": f"Removed trim {index}", "layer": "MantisCAD BRep",
+                                "geometry": {"kind": "curve", "curve": curve}})
+                if len(objects) > 10000:
+                    raise BridgeError("Untrim Holes exceeds the result geometry limit")
+    return {"objects": objects, "warnings": warnings, "metrics": metrics(result)}
 
 
 def axis_range(shape, direction):
@@ -1753,6 +1784,8 @@ def brep(request):
         return pull_to_brep(inputs, parameters, warnings, request.get("document"))
     elif operation == "extract_isocurves":
         return extract_isocurves(inputs, parameters, warnings, request.get("document"))
+    elif operation == "untrim_holes":
+        return untrim_face_holes(inputs, parameters, warnings, request.get("document"))
     elif operation == "split_surface_curves":
         return split_surface_curves(inputs, parameters, warnings, request.get("document"))
     elif operation == "make_brep_drawing":
