@@ -223,6 +223,35 @@ fn coordinates(values: &[&str]) -> Result<Vec3, String> {
     ))
 }
 
+fn rotated_plane(options: &[&str], current: Plane) -> Result<Plane, String> {
+    const USAGE: &str = "Use CPlane Rotate degrees with optional axis points x1 y1 z1 x2 y2 z2.";
+    let [degrees, points @ ..] = options else {
+        return Err(USAGE.into());
+    };
+    let (origin, direction) = match points {
+        [] => (current.origin, current.normal()),
+        [_, _, _, _, _, _] => {
+            let start = coordinates(&points[..3])?;
+            let end = coordinates(&points[3..])?;
+            let direction = (end - start).normalized();
+            if direction == Vec3::ZERO {
+                return Err(
+                    "The construction plane rotation needs two distinct axis points.".into(),
+                );
+            }
+            (start, direction)
+        }
+        _ => return Err(USAGE.into()),
+    };
+    let angle = coordinate(degrees)?.rem_euclid(360.0).to_radians();
+    let rotation = Mat4::rotation_axis(origin, direction, angle);
+    Ok(Plane {
+        origin: rotation.transform_point(current.origin),
+        x_axis: rotation.transform_vector(current.x_axis),
+        y_axis: rotation.transform_vector(current.y_axis),
+    })
+}
+
 pub(super) fn from_command(
     args: &[&str],
     current: Plane,
@@ -230,6 +259,7 @@ pub(super) fn from_command(
 ) -> Result<Option<Plane>, String> {
     let plane = match args.split_first() {
         Some((mode, [])) if mode.eq_ignore_ascii_case("reset") => return Ok(None),
+        Some((mode, args)) if mode.eq_ignore_ascii_case("rotate") => rotated_plane(args, current)?,
         Some((mode, [])) if mode.eq_ignore_ascii_case("view") => Plane {
             origin: current.origin,
             x_axis: camera.right(),
@@ -275,7 +305,7 @@ pub(super) fn from_command(
         }
         _ => {
             return Err(
-                "Use CPlane 3Point, Origin, View, World, Elevation, Through, Reset, Undo, or Redo."
+                "Use CPlane 3Point, Origin, View, World, Elevation, Through, Rotate, Reset, Undo, or Redo."
                     .into(),
             )
         }
@@ -325,6 +355,31 @@ mod tests {
             .set_construction_plane(&["Elevation", "1e12"])
             .is_err());
         assert_eq!(viewport.construction_plane(), aligned);
+    }
+
+    #[test]
+    fn rotates_the_construction_plane_around_its_normal_or_a_world_axis() {
+        let mut viewport = ViewportPanel::new();
+        let camera = viewport.camera;
+        viewport.set_construction_plane(&["Rotate", "90"]).unwrap();
+        let first = viewport.construction_plane();
+        assert_eq!(first.origin, Vec3::ZERO);
+        assert!(first.x_axis.distance(Vec3::Y) < 1e-9);
+        assert!(first.y_axis.distance(-Vec3::X) < 1e-9);
+        viewport
+            .set_construction_plane(&["Rotate", "90", "1", "0", "0", "1", "0", "1"])
+            .unwrap();
+        let second = viewport.construction_plane();
+        assert!(second.origin.distance(Vec3::new(1.0, -1.0, 0.0)) < 1e-9);
+        assert!(second.x_axis.distance(-Vec3::X) < 1e-9);
+        assert!(second.y_axis.distance(-Vec3::Y) < 1e-9);
+        assert_eq!(viewport.camera, camera);
+        assert!(viewport
+            .set_construction_plane(&["Rotate", "90", "1", "0", "0", "1", "0", "0"])
+            .is_err());
+        assert_eq!(viewport.construction_plane(), second);
+        viewport.set_construction_plane(&["Undo"]).unwrap();
+        assert_eq!(viewport.construction_plane(), first);
     }
 
     #[test]
