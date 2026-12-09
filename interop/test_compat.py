@@ -1245,6 +1245,49 @@ class CompatibilityTests(unittest.TestCase):
         self.assertEqual([record["name"] for record in result["objects"]], ["V isocurve"])
         self.assertIn("The U isocurve collapses at this parameter", result["warnings"])
 
+    def test_brep_untrim_holes_can_preserve_one_hole_and_duplicate_a_removed_trim(self):
+        plane = ocp.gp_Pln(ocp.gp_Pnt(0, 0, 2), ocp.gp_Dir(0, 0, 1))
+        outer = ocp.BRepBuilderAPI_MakeFace(plane, -5, 5, -5, 5).Face()
+        small = ocp.BRepBuilderAPI_MakeFace(plane, -3, -2, -1, 0).Face()
+        large = ocp.BRepBuilderAPI_MakeFace(plane, 1, 3, 0, 2).Face()
+        perforated = ocp.BRepAlgoAPI_Cut(outer, ocp.compound([small, large])).Shape()
+        request = {"operation": "untrim_holes", "objects": [ocp.shape_record(perforated, "Perforated plate")]}
+        full = ocp.brep(request)
+        self.assertAlmostEqual(full["metrics"]["area"], 100)
+        partial = ocp.brep(dict(request, parameters={"holes": [0, 0], "keep_trim_curves": True}))
+        self.assertIn(round(partial["metrics"]["area"], 6), [96, 99])
+        face, removed = partial["objects"]
+        self.assertEqual(len(list(ocp.explore(ocp.shape_from_record(face, []), ocp.TopAbs_WIRE))), 2)
+        curve = bridge.curve_to_rhino(removed["geometry"]["curve"])
+        self.assertTrue(curve.IsClosed)
+        self.assertAlmostEqual(curve.PointAtStart.Z, 2)
+        with self.assertRaisesRegex(common.BridgeError, "Hole indices"):
+            ocp.brep(dict(request, parameters={"holes": [2]}))
+
+    def test_brep_untrim_holes_restores_transformed_curved_face_through_step(self):
+        from OCP.GeomAbs import GeomAbs_Cylinder
+
+        cylinder = ocp.BRepPrimAPI_MakeCylinder(2, 4).Shape()
+        wall = next(face for face in ocp.explore(cylinder, ocp.TopAbs_FACE)
+                    if ocp.BRepAdaptor_Surface(ocp.TopoDS.Face_s(face)).GetType() == GeomAbs_Cylinder)
+        block = ocp.BRepPrimAPI_MakeBox(ocp.gp_Pnt(-3, -.4, 1), 2, .8, 2).Shape()
+        perforated = ocp.BRepAlgoAPI_Cut(wall, block).Shape()
+        location = ocp.gp_Trsf()
+        location.SetTranslation(ocp.gp_Vec(5, 6, 7))
+        positioned = ocp.BRepBuilderAPI_Transform(perforated, location, False).Shape()
+        original = ocp.shape_record(positioned, "Cylinder with window")
+        request = {"operation": "untrim_holes", "objects": [original]}
+        result = ocp.brep(request)
+        self.assertLess(ocp.metrics(positioned)["area"], result["metrics"]["area"])
+        self.assertAlmostEqual(result["metrics"]["area"], 16 * math.pi, places=6)
+        path = self.root / "untrimmed-cylinder.step"
+        ocp.export_step({"path": str(path), "objects": result["objects"]})
+        restored = ocp.import_step({"path": str(path)})
+        self.assertAlmostEqual(restored["metrics"]["area"], 16 * math.pi, places=6)
+        vertices = restored["objects"][0]["geometry"]["mesh"]["positions"]
+        self.assertAlmostEqual(min(vertex["z"] for vertex in vertices), 7)
+        self.assertAlmostEqual(max(vertex["z"] for vertex in vertices), 11)
+
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
         bridge.export_3dm({"path": str(path), "objects": [self.box()]})
