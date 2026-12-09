@@ -143,6 +143,13 @@ Series 개수, Divide Curve 분할 수, NURBS 차수, List Item 인덱스에 실
 입력 형상을 밀리미터로 변환하고 진단에 표시합니다. STEP도 밀리미터로 정규화합니다.
 
 - **B-rep Box / Sphere / Cylinder:** 크기·반지름·높이·원점을 지정합니다.
+- **B-rep Cone**은 원점, 축, 높이, 밑면과 윗면의 반지름으로 원뿔 또는 절두원뿔을
+  만듭니다. 윗면 반지름을 0으로 두면 꼭짓점이 생기며, **Cap cone ends**로
+  열린 면과 솔리드 중에서 선택합니다.
+  [Rhino Cone](https://docs.mcneel.com/rhino/8/help/en-us/commands/cone.htm),
+  [Rhino TruncatedCone](https://docs.mcneel.com/rhino/8/help/en-us/commands/truncatedcone.htm)
+- **B-rep Torus**는 중심과 축, 중심선 반지름과 관 단면 반지름으로 토러스를 만듭니다.
+  [Rhino Torus 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/torus.htm)
 - **Boolean Union / Difference / Intersection:** 그래프에서 대상 형상을
   선택합니다. Difference는 위쪽, 같은 높이에서는 왼쪽 노드를 본체로 삼습니다.
 - **Trim with plane:** 평면 원점과 법선, 보존할 쪽을 지정합니다.

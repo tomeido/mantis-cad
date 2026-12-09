@@ -26,9 +26,9 @@ from OCP.BRepOffset import BRepOffset_Skin
 from OCP.BRepOffsetAPI import (BRepOffsetAPI_MakeOffsetShape, BRepOffsetAPI_MakePipeShell,
                                BRepOffsetAPI_MakeThickSolid, BRepOffsetAPI_NormalProjection,
                                BRepOffsetAPI_ThruSections)
-from OCP.BRepPrimAPI import (BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder,
+from OCP.BRepPrimAPI import (BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCone, BRepPrimAPI_MakeCylinder,
                             BRepPrimAPI_MakeHalfSpace, BRepPrimAPI_MakePrism,
-                            BRepPrimAPI_MakeRevol, BRepPrimAPI_MakeSphere)
+                            BRepPrimAPI_MakeRevol, BRepPrimAPI_MakeSphere, BRepPrimAPI_MakeTorus)
 from OCP.BRepProj import BRepProj_Projection
 from OCP.BRepTools import BRepTools, BRepTools_ReShape, BRepTools_WireExplorer
 from OCP.BRepBndLib import BRepBndLib
@@ -1827,6 +1827,30 @@ def sweep_two_rails(inputs, parameters, warnings, document):
     return result
 
 
+def conical_primitive(parameters):
+    axis = gp_Ax2(gp_Pnt(*xyz(parameters.get("origin", ZERO))), gp_Dir(*xyz(vector(parameters.get("direction", Z)))))
+    bottom = number(parameters.get("radius", 1), "base radius", positive=True)
+    top = number(parameters.get("end_radius", 0), "top radius")
+    height = number(parameters.get("height", 1), "cone height", positive=True)
+    solid = parameters.get("solid", True)
+    if top < 0:
+        raise BridgeError("Cone top radius must be zero or positive")
+    if type(solid) is not bool:
+        raise BridgeError("Cone caps must be a boolean")
+    primitive = (BRepPrimAPI_MakeCylinder(axis, bottom, height) if top == bottom
+                 else BRepPrimAPI_MakeCone(axis, bottom, top, height))
+    return primitive.Shape() if solid else primitive.Face()
+
+
+def toroidal_primitive(parameters):
+    axis = gp_Ax2(gp_Pnt(*xyz(parameters.get("center", ZERO))), gp_Dir(*xyz(vector(parameters.get("direction", Z)))))
+    major = number(parameters.get("major_radius", 3), "major radius", positive=True)
+    minor = number(parameters.get("minor_radius", 1), "tube radius", positive=True)
+    if minor >= major:
+        raise BridgeError("Torus tube radius must be smaller than its major radius")
+    return BRepPrimAPI_MakeTorus(axis, major, minor).Shape()
+
+
 def brep(request):
     operation = request.get("operation")
     parameters = request.get("parameters") or {}
@@ -1843,6 +1867,10 @@ def brep(request):
     elif operation == "cylinder":
         axis = gp_Ax2(gp_Pnt(*xyz(parameters.get("origin", ZERO))), gp_Dir(*xyz(vector(parameters.get("direction", Z)))))
         shape = BRepPrimAPI_MakeCylinder(axis, number(parameters.get("radius", 1), "radius", positive=True), number(parameters.get("height", 1), "height", positive=True)).Shape()
+    elif operation == "cone":
+        shape = conical_primitive(parameters)
+    elif operation == "torus":
+        shape = toroidal_primitive(parameters)
     elif operation in ("union", "difference", "intersection"):
         if len(inputs) < 2 or len(inputs) > 64:
             raise BridgeError("Boolean operations require 2–64 objects")

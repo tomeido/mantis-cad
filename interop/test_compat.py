@@ -1349,6 +1349,50 @@ class CompatibilityTests(unittest.TestCase):
         with self.assertRaisesRegex(common.BridgeError, "constant radius"):
             ocp.brep(dict(request, parameters={"end_radius": 2}))
 
+    def test_brep_cone_and_frustum_keep_dimensions_along_custom_axis(self):
+        parameters = {"origin": p(1, 2, 3), "direction": p(0, 1, 0), "height": 4, "radius": 3}
+        request = {"operation": "cone", "parameters": parameters}
+        cone = ocp.brep(request)
+        self.assertEqual(cone["metrics"]["faces"], 2)
+        self.assertAlmostEqual(cone["metrics"]["volume"], 12 * math.pi)
+        frustum = ocp.brep(dict(request, parameters=dict(parameters, end_radius=1)))
+        self.assertAlmostEqual(frustum["metrics"]["volume"], 52 * math.pi / 3)
+        opened = ocp.brep(dict(request, parameters=dict(parameters, end_radius=1, solid=False)))
+        self.assertAlmostEqual(opened["metrics"]["area"], 4 * math.pi * math.sqrt(20))
+        self.assertEqual(opened["metrics"]["volume"], 0)
+        borders = ocp.brep({"operation": "duplicate_borders", "objects": opened["objects"]})
+        ends = []
+        for record in borders["objects"]:
+            curve = bridge.curve_to_rhino(record["geometry"]["curve"])
+            self.assertTrue(curve.IsClosed)
+            start = curve.PointAtStart
+            ends.append((round(start.Y, 7), round(math.hypot(start.X - 1, start.Z - 3), 7)))
+        self.assertCountEqual(ends, [(2, 3), (6, 1)])
+        with self.assertRaisesRegex(common.BridgeError, "zero or positive"):
+            ocp.brep(dict(request, parameters=dict(parameters, end_radius=-1)))
+
+    def test_brep_torus_preserves_analytic_surface_through_step(self):
+        from OCP.GeomAbs import GeomAbs_Torus
+
+        parameters = {"center": p(2, 3, 4), "direction": p(1, 0, 0), "major_radius": 4, "minor_radius": 1}
+        request = {"operation": "torus", "parameters": parameters}
+        result = ocp.brep(request)
+        self.assertAlmostEqual(result["metrics"]["volume"], 8 * math.pi**2)
+        self.assertAlmostEqual(result["metrics"]["area"], 16 * math.pi**2)
+        path = self.root / "torus.step"
+        ocp.export_step({"path": str(path), "objects": result["objects"]})
+        restored = ocp.import_step({"path": str(path)})
+        shape = ocp.shape_from_record(restored["objects"][0], [])
+        face, = list(ocp.explore(shape, ocp.TopAbs_FACE))
+        surface = ocp.BRepAdaptor_Surface(ocp.TopoDS.Face_s(face))
+        self.assertEqual(surface.GetType(), GeomAbs_Torus)
+        torus = surface.Torus()
+        self.assertAlmostEqual(torus.Location().Distance(ocp.gp_Pnt(2, 3, 4)), 0)
+        self.assertAlmostEqual(abs(torus.Axis().Direction().X()), 1)
+        self.assertAlmostEqual(restored["metrics"]["volume"], 8 * math.pi**2)
+        with self.assertRaisesRegex(common.BridgeError, "smaller"):
+            ocp.brep(dict(request, parameters=dict(parameters, minor_radius=4)))
+
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
         bridge.export_3dm({"path": str(path), "objects": [self.box()]})
