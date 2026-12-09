@@ -50,6 +50,30 @@ fn point_profile(
 pub(crate) fn all() -> Vec<Arc<dyn Component>> {
     vec![
         Arc::new(FnComponent {
+            type_name: "edit_curve_control_point",
+            label: "Edit Curve Control Point",
+            category: "Curve",
+            inputs: || {
+                vec![
+                    PortSpec::item("curve", ValueKind::Curve),
+                    PortSpec::item_default("index", ValueKind::Number, Value::Number(1.0)),
+                    PortSpec::item("position", ValueKind::Vector),
+                ]
+            },
+            outputs: || vec![PortSpec::item("curve", ValueKind::Curve)],
+            eval: |inputs, _| {
+                let curve = util::curve(inputs, 0, "curve")?;
+                let index = util::finite(inputs, 1, "index")?;
+                if index < 1.0 || index.fract() != 0.0 {
+                    return Err("Enter a whole control point index starting at 1.".into());
+                }
+                let point = util::vector(inputs, 2, "position")?;
+                Ok(vec![Value::Curve(Arc::new(
+                    curve.with_control_vertex(index as usize - 1, point)?,
+                ))])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "insert_curve_knot",
             label: "Insert Curve Knot",
             category: "Curve",

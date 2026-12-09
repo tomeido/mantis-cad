@@ -127,6 +127,35 @@ impl NurbsCurve {
             && self.knots.windows(2).all(|pair| pair[0] <= pair[1])
     }
 
+    fn set_control_vertex(&mut self, index: usize, point: Vec3) -> Result<(), String> {
+        if !self.has_valid_data() {
+            return Err("The NURBS control points, knots or weights are invalid.".into());
+        }
+        let total = self.control_points.len();
+        let degree = self.degree;
+        let clamped_start = self.knots[0] == self.knots[degree];
+        let clamped_end = self.knots[total] == self.knots[total + degree];
+        let periodic = !clamped_start
+            && !clamped_end
+            && total > 2 * degree
+            && self.control_points[..degree] == self.control_points[total - degree..]
+            && self.weights[..degree] == self.weights[total - degree..]
+            && self.point_at(0.0).distance(self.point_at(1.0))
+                < 1e-9 * BBox::from_points(&self.control_points).diagonal().max(1.0);
+        let seam = clamped_start && clamped_end && coincident_curve_endpoints(&self.control_points);
+        let count = total - if periodic { degree } else { usize::from(seam) };
+        if index >= count {
+            return Err(control_vertex_range(count));
+        }
+        self.control_points[index] = point;
+        if periodic && index < degree {
+            self.control_points[count + index] = point;
+        } else if seam && index == 0 {
+            self.control_points[total - 1] = point;
+        }
+        Ok(())
+    }
+
     /// Build a spline using `points` as its control points. Use
     /// [`Curve::interpolate`] to specify points along the spline itself.
     /// Degree is clamped to points.len()-1. Panics never; returns None if
@@ -310,6 +339,16 @@ impl NurbsCurve {
         }
         samples
     }
+}
+
+fn coincident_curve_endpoints(points: &[Vec3]) -> bool {
+    points.len() > 2
+        && points[0].distance(points[points.len() - 1])
+            < 1e-9 * BBox::from_points(points).diagonal().max(1.0)
+}
+
+fn control_vertex_range(count: usize) -> String {
+    format!("The control point index must be between 1 and {count}.")
 }
 
 /// Effective vertex list of a polyline for evaluation: if `closed` and the
@@ -945,6 +984,62 @@ impl Curve {
         Ok(points)
     }
 
+    /// Move a control vertex by its zero-based index, treating a shared seam as one vertex.
+    pub fn with_control_vertex(&self, index: usize, point: Vec3) -> Result<Curve, String> {
+        if !point.is_finite() {
+            return Err("Enter a finite control point position.".into());
+        }
+        let mut spline = match self {
+            Curve::Line { a, b } => {
+                return match index {
+                    0 => Ok(Curve::Line { a: point, b: *b }),
+                    1 => Ok(Curve::Line { a: *a, b: point }),
+                    _ => Err(control_vertex_range(2)),
+                };
+            }
+            Curve::Polyline { points, closed } => {
+                if points.len() < 2 {
+                    return Err("The polyline needs at least two control points.".into());
+                }
+                let seam = coincident_curve_endpoints(points);
+                let count = points.len() - usize::from(seam);
+                if index >= count {
+                    return Err(control_vertex_range(count));
+                }
+                let mut points = points.clone();
+                points[index] = point;
+                if seam && index == 0 {
+                    points[count] = point;
+                }
+                return Ok(Curve::Polyline {
+                    points,
+                    closed: *closed,
+                });
+            }
+            Curve::Nurbs(curve) => curve.clone(),
+            Curve::Circle { plane, radius } => {
+                arc_to_nurbs(plane, *radius, 0.0, std::f64::consts::TAU)
+            }
+            Curve::Arc {
+                plane,
+                radius,
+                start_angle,
+                end_angle,
+            } => {
+                let sweep = (end_angle - start_angle).abs();
+                if !sweep.is_finite() || sweep > std::f64::consts::TAU + 1e-8 {
+                    return Err("Edit arcs of at most one revolution.".into());
+                }
+                arc_to_nurbs(plane, *radius, *start_angle, *end_angle)
+            }
+            Curve::PolyCurve(_) => {
+                return Err("Explode the joined curve to edit a segment's control points.".into())
+            }
+        };
+        spline.set_control_vertex(index, point)?;
+        Ok(Curve::Nurbs(spline))
+    }
+
     /// Join consecutive control vertices into a polyline with the source closure.
     pub fn control_polygon(&self) -> Result<Curve, String> {
         let mut points = self.control_vertices()?;
@@ -1204,6 +1299,54 @@ mod tests {
         let t0 = c.tangent_at(0.0);
         let t1 = c.tangent_at(1.0);
         assert!(t0.distance(t1) < 1e-3, "tangent seam {:?} {:?}", t0, t1);
+    }
+
+    #[test]
+    fn editing_curve_control_vertices_keeps_periodic_and_rational_seams() {
+        let vertices = [
+            Vec3::new(0., 0., 0.),
+            Vec3::new(5., 0., 0.),
+            Vec3::new(5., 3., 0.),
+            Vec3::new(0., 3., 0.),
+        ];
+        let source = NurbsCurve::from_points(&vertices, 2, true).unwrap();
+        let destination = Vec3::new(-1., 0., 2.);
+        let periodic = Curve::Nurbs(source.clone());
+        let result = periodic.with_control_vertex(0, destination).unwrap();
+        assert!(result.is_closed());
+        let Curve::Nurbs(edited) = result else {
+            panic!("expected NURBS")
+        };
+        assert_eq!(edited.control_points[0], destination);
+        assert_eq!(edited.control_points[vertices.len()], destination);
+        assert_eq!(edited.control_points[1..vertices.len()], vertices[1..]);
+        assert_eq!(edited.knots, source.knots);
+        assert_eq!(edited.weights, source.weights);
+        assert!(periodic
+            .with_control_vertex(vertices.len(), destination)
+            .is_err());
+
+        let circle = Curve::Circle {
+            plane: Plane::world_xy(),
+            radius: 3.,
+        };
+        let result = circle.with_control_vertex(0, destination).unwrap();
+        assert!(result.is_closed());
+        assert_eq!(result.point_at(0.), destination);
+        assert_eq!(result.point_at(1.), destination);
+        let Curve::Nurbs(edited) = result else {
+            panic!("expected NURBS")
+        };
+        assert!((edited.weights[1] - 0.5_f64.sqrt()).abs() < 1e-12);
+        assert!(circle.with_control_vertex(8, destination).is_err());
+
+        let polyline = Curve::Polyline {
+            points: vertices.into_iter().chain([vertices[0]]).collect(),
+            closed: false,
+        };
+        let result = polyline.with_control_vertex(0, destination).unwrap();
+        assert!(result.is_closed());
+        assert_eq!(result.control_vertices().unwrap()[4], destination);
     }
 
     #[test]

@@ -102,6 +102,7 @@ const FROZEN_TYPE_NAMES: &[&str] = &[
     "curve_radius",
     "rebuild_curve",
     "refit_curve",
+    "edit_curve_control_point",
     "rectangle",
     "extract_control_polygon",
     "end_points",
