@@ -692,6 +692,8 @@ const VIEW_COMMANDS: &[CommandSpec] = &[
     CommandSpec { name: "SelLayerNumber", component: "", example: "SelLayerNumber 0", help: "Select visible objects by the layer order shown by Layer list. The default layer is 0." },
     CommandSpec { name: "Invert", component: "", example: "Invert", help: "Select visible geometry outside the current selection." },
     CommandSpec { name: "SelCrv", component: "", example: "SelCrv", help: "Select all visible curves." },
+    CommandSpec { name: "SelShortCrv", component: "", example: "SelShortCrv 2", help: "Select visible curves shorter than the given length in model units." },
+    CommandSpec { name: "SelSmall", component: "", example: "SelSmall 2", help: "Select visible objects whose bounding-box diagonal is smaller than the given size." },
     CommandSpec { name: "SelOpenCrv", component: "", example: "SelOpenCrv", help: "Select visible open curves." },
     CommandSpec { name: "SelClosedCrv", component: "", example: "SelClosedCrv", help: "Select visible closed curves." },
     CommandSpec { name: "SelMesh", component: "", example: "SelMesh", help: "Select visible meshes." },
@@ -1069,6 +1071,8 @@ impl CommandPalette {
                             | "SelNone"
                             | "Invert"
                             | "SelCrv"
+                            | "SelShortCrv"
+                            | "SelSmall"
                             | "SelOpenCrv"
                             | "SelClosedCrv"
                             | "SelMesh"
