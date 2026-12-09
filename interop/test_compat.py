@@ -2108,7 +2108,7 @@ class CompatibilityTests(unittest.TestCase):
         saved_rational = rhino.File3dm.Read(str(path)).Objects[0].Geometry.Faces[0].ToNurbsSurface()
         self.assertTrue(saved_rational.IsRational)
 
-    def test_match_surface_boundary_refines_different_axes_and_preserves_exact_3dm(self):
+    def test_match_surface_boundary_preserves_position_and_tangent_in_3dm(self):
         def grid(coordinates, counts, degrees):
             points = [{"geometry": {"kind": "point", "point": p(*xyz)}} for xyz in coordinates]
             record, = ocp.brep({"operation": "surface_control_point_grid", "objects": points,
@@ -2121,7 +2121,7 @@ class CompatibilityTests(unittest.TestCase):
         source = ocp.shape_record(moving_face, "Moving sheet")
         source["layer"] = "Design"
         vertices = [(4, 2, 0), (5, 1.5, 1), (4, .6, .6), (4, 0, 0)]
-        reference = grid([(x + d, y, z) for d in (0, 2) for x, y, z in vertices], [4, 2], [2, 1])
+        reference = grid([(x + d, y, z + .3*d) for d in (0, 2) for x, y, z in vertices], [4, 2], [2, 1])
         reference_face, guide = ocp.standalone_nurbs_face([reference], [], None, "Reference fixture")
         guide.InsertUKnot(.28, 1, 0, False)
         guide.SetPole(2, 1, guide.Pole(2, 1), .75)
@@ -2147,6 +2147,28 @@ class CompatibilityTests(unittest.TestCase):
         invalid = dict(request["parameters"], moving_side="invalid")
         with self.assertRaisesRegex(common.BridgeError, "Choose a U minimum"):
             ocp.brep(dict(request, parameters=invalid))
+
+        strength = .65
+        tangent_request = dict(request["parameters"], continuity="tangency", tangent_scale=strength)
+        tangent = ocp.brep(dict(request, parameters=tangent_request))
+        path = self.root / "tangent-surface.3dm"
+        bridge.export_3dm({"path": str(path), "objects": tangent["objects"]})
+        imported = bridge.import_3dm({"path": str(path)})
+        _, restored = ocp.standalone_nurbs_face(imported["objects"], [], imported["document"], "Restored tangent match")
+        self.assertEqual((restored.UDegree(), restored.VDegree()), (2, 2))
+        for i in range(21):
+            t = i / 20
+            point, du, dv = ocp.gp_Pnt(), ocp.gp_Vec(), ocp.gp_Vec()
+            reference_point, reference_du, reference_dv = ocp.gp_Pnt(), ocp.gp_Vec(), ocp.gp_Vec()
+            restored.D1(1, t, point, du, dv)
+            guide.D1(1 - t, 0, reference_point, reference_du, reference_dv)
+            self.assertLess(point.Distance(reference_point), 1e-10)
+            self.assertLess(du.Crossed(reference_dv).Magnitude(), 1e-9)
+            self.assertGreater(du.Dot(reference_dv), 0.)
+            self.assertAlmostEqual(du.Magnitude() / reference_dv.Magnitude(), strength, places=9)
+            self.assertLess(restored.Value(0, t).Distance(moving.Value(0, t)), 1e-10)
+        with self.assertRaisesRegex(common.BridgeError, "tangent scale"):
+            ocp.brep(dict(request, parameters=dict(tangent_request, tangent_scale=0)))
 
     def test_fillet_adjacent_surfaces_creates_exact_rounded_patch_and_joined_step(self):
         def face(corners):

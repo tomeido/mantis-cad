@@ -166,6 +166,8 @@ pub struct CadIo {
     surface_control_weight: f64,
     match_boundary_sides: [usize; 2],
     match_reverse_reference: bool,
+    match_tangent: bool,
+    match_tangent_scale: f64,
     grid_counts: [u32; 2],
     grid_degrees: [u32; 2],
     grid_keep_points: bool,
@@ -276,6 +278,8 @@ impl Default for CadIo {
             surface_control_weight: 1.,
             match_boundary_sides: [1, 0],
             match_reverse_reference: false,
+            match_tangent: false,
+            match_tangent_scale: 1.,
             grid_counts: [4; 2],
             grid_degrees: [3; 2],
             grid_keep_points: true,
@@ -836,6 +840,12 @@ impl CadIo {
                                 });
                             }
                             ui.checkbox(&mut self.match_reverse_reference, "Reverse reference direction");
+                            ui.horizontal(|ui| {
+                                ui.checkbox(&mut self.match_tangent, "Match tangency");
+                                ui.label("Tangent scale");
+                                ui.add_enabled(self.match_tangent,
+                                    egui::DragValue::new(&mut self.match_tangent_scale).range(0.000001..=1e6).speed(0.05));
+                            });
                             ui.checkbox(&mut self.refine_copy, "Keep original visible");
                         }
                         if matches!(operation, "surface_control_point_grid" | "surface_through_point_grid") {
@@ -877,7 +887,7 @@ impl CadIo {
                             "extract_isocurves" => "Select one B-rep. The curves follow the selected face's UV directions.",
                             "extract_surface_control_points" => "Select one standalone NURBS face to copy its control points in UV order.",
                             "edit_surface_control_point" => "Select one standalone NURBS face and specify the control point by its one-based U and V indices.",
-                            "match_surface_boundary" => "Select two standalone NURBS faces. The first face in graph order is adjusted to match the reference boundary's position.",
+                            "match_surface_boundary" => "Select two standalone NURBS faces. The first face in graph order is adjusted to match the reference boundary.",
                             "insert_surface_knots" => "Select a standalone, nonperiodic NURBS face with four complete UV sides.",
                             "split_surface_at_isocurves" => "Select one standalone NURBS face. Choose the normalized U or V coordinates where the face will split.",
                             "extend_nurbs_surface" => "Select one standalone NURBS face. Choose the boundary to extend.",
@@ -1028,6 +1038,10 @@ impl CadIo {
                                         parameters["moving_side"] = json!(SURFACE_SIDES[self.match_boundary_sides[0]].0);
                                         parameters["reference_side"] = json!(SURFACE_SIDES[self.match_boundary_sides[1]].0);
                                         parameters["reverse_reference"] = json!(self.match_reverse_reference);
+                                        if self.match_tangent {
+                                            parameters["continuity"] = json!("tangency");
+                                            parameters["tangent_scale"] = json!(self.match_tangent_scale);
+                                        }
                                     } else if matches!(operation, "surface_control_point_grid" | "surface_through_point_grid") {
                                         parameters["counts"] = json!(self.grid_counts);
                                         if operation == "surface_control_point_grid" {
