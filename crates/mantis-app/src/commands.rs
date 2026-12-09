@@ -6159,6 +6159,19 @@ mod tests {
         for spec in COMMANDS {
             let mut d = doc();
             let selection = match spec.name {
+                "SrfControlPtGrid" | "SrfPtGrid" => {
+                    let (u_count, v_count) = if spec.name == "SrfControlPtGrid" {
+                        (3, 2)
+                    } else {
+                        (4, 3)
+                    };
+                    (0..v_count)
+                        .flat_map(|v| (0..u_count).map(move |u| (u, v)))
+                        .flat_map(|(u, v)| {
+                            run(&mut d, &BTreeSet::new(), &format!("Point {u} {v} 0"))
+                        })
+                        .collect()
+                }
                 "SetPt" | "Align" => run(&mut d, &BTreeSet::new(), "Point 2 3 4"),
                 "CloseCrv" => run(&mut d, &BTreeSet::new(), "Polyline 0 0 0 4 0 0 4 3 0"),
                 "Block" => run(&mut d, &BTreeSet::new(), "Box 1 2 3"),
