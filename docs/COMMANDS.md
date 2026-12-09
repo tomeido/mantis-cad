@@ -82,6 +82,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 객체 숨기기·격리 | `Hide`, `Show`, `Isolate`, `Unisolate` | 작업 중 뷰포트에 표시할 형상 제어 |
 | 객체 선택 | `SelAll`, `SelCrv`, `SelPt` | 전체 또는 형상 종류별로 표시된 객체 선택 |
 | 이전 선택 복원 | `SelPrev`, `SelPrev DeselectOthersBeforeSelect=No` | 직전 선택에서 여전히 표시되고 잠금이 풀린 객체를 다시 선택. `No`를 지정하면 현재 선택에 추가 |
+| 중복 객체 선택 | `SelDup`, `SelDupAll` | 같은 위치에서 형상이 일치하는 객체 선택. `SelDup`은 그룹마다 처음 만든 객체를 남기고 `SelDupAll`은 함께 선택 |
 | 레이어별 선택 | `SelLayer Fixtures`, `SelLayer Pick`, `SelLayerNumber 0` | 레이어 이름, 뷰포트에서 클릭한 객체 또는 `Layer list` 순서로 레이어를 지정해 표시된 객체 선택. 기본 레이어는 번호 0 |
 | 메시 상태별 선택 | `SelOpenMesh`, `SelClosedMesh`, `SelNonManifold` | 보이는 메시 중 열린 경계가 있는 메시, 모서리가 닫힌 메시, 세 면 이상이 만나는 모서리가 있는 메시를 선택 |
 | 이름 있는 선택 | `NamedSelections save Fixture curves` | 표시된 선택 객체를 저장하고 다시 선택 |

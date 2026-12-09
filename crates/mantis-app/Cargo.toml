@@ -11,6 +11,7 @@ mantis-chain = { workspace = true }
 mantis-protocol = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 quick-xml = "0.39.4"
 eframe = { workspace = true, features = ["persistence"] }
 egui = { workspace = true }

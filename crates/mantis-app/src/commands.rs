@@ -686,6 +686,8 @@ const VIEW_COMMANDS: &[CommandSpec] = &[
     CommandSpec { name: "SelAll", component: "", example: "SelAll", help: "Select all visible geometry." },
     CommandSpec { name: "SelNone", component: "", example: "SelNone", help: "Clear the selection." },
     CommandSpec { name: "SelPrev", component: "", example: "SelPrev", help: "Restore the previous selection. Use DeselectOthersBeforeSelect=No to add it to the current selection." },
+    CommandSpec { name: "SelDup", component: "", example: "SelDup", help: "Select coincident copies while retaining the first-created object in each match." },
+    CommandSpec { name: "SelDupAll", component: "", example: "SelDupAll", help: "Select all visible objects with matching geometry at the same location." },
     CommandSpec { name: "SelLayer", component: "", example: "SelLayer Fixtures", help: "Select visible objects by layer name. Use SelLayer Pick to click an object on the layer." },
     CommandSpec { name: "SelLayerNumber", component: "", example: "SelLayerNumber 0", help: "Select visible objects by the layer order shown by Layer list. The default layer is 0." },
     CommandSpec { name: "Invert", component: "", example: "Invert", help: "Select visible geometry outside the current selection." },
@@ -1149,6 +1151,16 @@ impl CommandPalette {
                             message: format!("Checked {count} mesh object(s)."),
                         }
                     })
+                }
+                Ok((spec, options)) if matches!(spec.name, "SelDup" | "SelDupAll") => {
+                    if options.is_empty() {
+                        let selection =
+                            viewport.select_duplicate_objects(doc, spec.name == "SelDupAll");
+                        let message = format!("Selected {} object(s).", selection.len());
+                        Ok(CommandResult { selection, message })
+                    } else {
+                        Err(format!("{} takes no arguments.", spec.name))
+                    }
                 }
                 Ok(_) => {
                     let layer = viewport.active_layer(&doc.graph);
