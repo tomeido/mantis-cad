@@ -2527,6 +2527,7 @@ fn execute_with_context(
             | "CloseCrv"
             | "Mirror"
             | "Flip"
+            | "CullDegenerateMeshFaces"
     );
     for source in sources {
         let component = if mesh_join {
@@ -4265,9 +4266,19 @@ mod tests {
 
     #[test]
     fn cull_degenerate_mesh_faces_repairs_a_projection_and_is_undoable() {
+        use crate::viewport::{layers, ViewportPanel};
         let mut d = doc();
+        let mut viewport = ViewportPanel::new();
         let box_nodes = run(&mut d, &BTreeSet::new(), "Box 2 3 4");
         let flattened = run(&mut d, &box_nodes, "ProjectToCPlane xy");
+        viewport
+            .layer_command(&mut d, &BTreeSet::new(), &["add", "Repairs"])
+            .unwrap();
+        viewport
+            .change_layer(&mut d, &flattened, "Repairs")
+            .unwrap();
+        let source_layer =
+            layers::membership(&d.graph, &d.graph.nodes[flattened.first().unwrap()]).unwrap();
         let source = first(&mut d, &flattened).as_mesh().unwrap();
         let before = mantis_kernel::solid::check_mesh(&source, 1e-7).unwrap();
         assert_eq!(before.triangles, 12);
@@ -4280,6 +4291,10 @@ mod tests {
         assert_eq!(after.degenerate_triangles, 0);
         assert_eq!(after.duplicate_triangles, before.duplicate_triangles);
         assert_eq!(mesh.bbox(), source.bbox());
+        assert_eq!(
+            layers::membership(&d.graph, &d.graph.nodes[repaired.first().unwrap()]),
+            Some(source_layer)
+        );
         assert!(!d.graph.nodes[flattened.first().unwrap()].preview());
         d.undo_pending().unwrap();
         assert_eq!(d.pending, before_ops);
