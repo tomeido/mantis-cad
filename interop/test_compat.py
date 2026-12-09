@@ -1630,6 +1630,49 @@ class CompatibilityTests(unittest.TestCase):
         original_centroid = ocp.surface_properties(tilted).CentreOfMass()
         self.assertLess(ocp.surface_properties(restored[1]).CentreOfMass().Distance(original_centroid), 1e-6)
 
+    def test_insert_surface_knots_adds_control_rows_without_changing_rational_geometry(self):
+        def quarter(radius):
+            arc = rhino.Arc(rhino.Point3d(radius, 0, 0),
+                            rhino.Point3d(radius / math.sqrt(2), radius / math.sqrt(2), 0),
+                            rhino.Point3d(0, radius, 0))
+            return {"geometry": {"kind": "curve", "curve": bridge.curve_from_rhino(
+                rhino.NurbsCurve.CreateFromArc(arc))}}
+
+        def line(a, b):
+            return {"geometry": {"kind": "curve", "curve": {"Line": {"a": a, "b": b}}}}
+
+        rails = [quarter(1), quarter(3), line(p(1, 0), p(3, 0)), line(p(0, 1), p(0, 3))]
+        original, = ocp.brep({"operation": "sweep_two", "objects": rails})["objects"]
+        original = dict(original, name="Trim panel", layer="Profiles")
+        request = {"operation": "insert_surface_knots", "objects": [original]}
+        refined, = ocp.brep(dict(request, parameters={"u": 0.24, "v": 0.63}))["objects"]
+        self.assertEqual((refined["name"], refined["layer"]), ("Trim panel", "Profiles"))
+        source, edited = [ocp.BRep_Tool.Surface_s(ocp.TopoDS.Face_s(ocp.decode_shape(record["source"]["data"])))
+                          for record in (original, refined)]
+        self.assertEqual((edited.NbUPoles(), edited.NbVPoles()), (source.NbUPoles() + 1, source.NbVPoles() + 1))
+        vertical, = ocp.brep(dict(request, parameters={"iso_direction": "v", "v": 0.63}))["objects"]
+        vertical_face = ocp.TopoDS.Face_s(ocp.decode_shape(vertical["source"]["data"]))
+        vertical_surface = ocp.BRep_Tool.Surface_s(vertical_face)
+        self.assertEqual((vertical_surface.NbUPoles(), vertical_surface.NbVPoles()),
+                         (source.NbUPoles(), source.NbVPoles() + 1))
+        u0, u1, v0, v1 = source.Bounds()
+        for u in (u0, u0 + .24 * (u1 - u0), u1):
+            for v in (v0, v0 + .63 * (v1 - v0), v1):
+                self.assertLess(edited.Value(u, v).Distance(source.Value(u, v)), 1e-12)
+
+        path = self.root / "refined-nurbs.3dm"
+        bridge.export_3dm({"path": str(path), "objects": [refined]})
+        patch = rhino.File3dm.Read(str(path)).Objects[0].Geometry
+        self.assertIsInstance(patch, rhino.Brep)
+        self.assertTrue(patch.Faces[0].ToNurbsSurface().IsRational)
+        restored = bridge.import_3dm({"path": str(path)})
+        shape = ocp.shape_from_record(restored["objects"][0], [], restored["document"])
+        self.assertAlmostEqual(ocp.surface_area(shape), 2 * math.pi, delta=1e-7)
+        with self.assertRaisesRegex(common.BridgeError, "strictly inside"):
+            ocp.brep(dict(request, parameters={"iso_direction": "v", "v": 1}))
+        with self.assertRaisesRegex(common.BridgeError, "standalone NURBS face"):
+            ocp.brep(dict(request, objects=[self.box()]))
+
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
         bridge.export_3dm({"path": str(path), "objects": [self.skewed_prism()]})

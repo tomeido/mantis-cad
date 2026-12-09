@@ -148,6 +148,7 @@ pub struct CadIo {
     iso_u: f64,
     iso_v: f64,
     iso_ignore_trims: bool,
+    surface_knot_copy: bool,
     untrim_holes: String,
     untrim_keep_curves: bool,
     extract_faces: String,
@@ -236,6 +237,7 @@ impl Default for CadIo {
             iso_u: 0.5,
             iso_v: 0.5,
             iso_ignore_trims: false,
+            surface_knot_copy: false,
             untrim_holes: String::new(),
             untrim_keep_curves: false,
             extract_faces: "0".into(),
@@ -348,7 +350,7 @@ impl CadIo {
                             ("extract_isocurves", "Extract B-rep isocurves"), ("untrim_holes", "B-rep Untrim Holes"),
                             ("extract_surfaces", "Extract B-rep Surfaces"), ("pipe_curves", "B-rep Pipe"),
                             ("cone", "B-rep Cone"), ("torus", "B-rep Torus"), ("transform_brep", "Transform B-reps"),
-                            ("measure_brep", "Measure B-reps")];
+                            ("measure_brep", "Measure B-reps"), ("insert_surface_knots", "Insert Surface Knots")];
                         const SWEEP_TRANSITIONS: &[(&str, &str)] = &[
                             ("miter", "Miter"), ("round", "Round"), ("transformed", "Transformed")
                         ];
@@ -630,7 +632,7 @@ impl CadIo {
                                     .speed(0.00001).range(0.0000001..=1e6));
                             });
                         }
-                        if operation == "extract_isocurves" {
+                        if matches!(operation, "extract_isocurves" | "insert_surface_knots") {
                             egui::ComboBox::from_id_salt("brep_iso_direction")
                                 .selected_text(ISO_DIRECTIONS[self.iso_direction].1)
                                 .show_ui(ui, |ui| {
@@ -638,8 +640,9 @@ impl CadIo {
                                         ui.selectable_value(&mut self.iso_direction, index, *label);
                                     }
                                 });
-                            for (direction, label, parameter) in [(0, "Normalized V", &mut self.iso_v),
-                                (1, "Normalized U", &mut self.iso_u)] {
+                            let (u_direction, v_direction) = if operation == "insert_surface_knots" { (0, 1) } else { (1, 0) };
+                            for (direction, label, parameter) in [(v_direction, "Normalized V", &mut self.iso_v),
+                                (u_direction, "Normalized U", &mut self.iso_u)] {
                                 if self.iso_direction == direction || self.iso_direction == 2 {
                                     ui.horizontal(|ui| {
                                         ui.label(label);
@@ -647,7 +650,11 @@ impl CadIo {
                                     });
                                 }
                             }
-                            ui.checkbox(&mut self.iso_ignore_trims, "Ignore trims");
+                            if operation == "extract_isocurves" {
+                                ui.checkbox(&mut self.iso_ignore_trims, "Ignore trims");
+                            } else {
+                                ui.checkbox(&mut self.surface_knot_copy, "Keep original visible");
+                            }
                         }
                         if operation == "untrim_holes" {
                             ui.label("Hole indices (0-based, empty for all)");
@@ -670,6 +677,7 @@ impl CadIo {
                             "intersect_objects" => "Select curves or B-reps to find their intersection curves and points.",
                             "pull_to_brep" => "Select source points or curves and one target B-rep.",
                             "extract_isocurves" => "Select one B-rep. The curves follow the selected face's UV directions.",
+                            "insert_surface_knots" => "Select a standalone, nonperiodic NURBS face with four complete UV sides.",
                             "untrim_holes" => "Select one B-rep to create a face with selected holes removed.",
                             "extract_surfaces" => "Select one B-rep. Turning off Copy faces separates the faces from the original.",
                             "pipe_curves" => "Select one or more rail curves to create pipes.",
@@ -784,6 +792,7 @@ impl CadIo {
                                         "cap_planar_holes" => !self.cap_keep_input,
                                         "extract_surfaces" => !self.extract_copy,
                                         "transform_brep" => !self.transform_copy,
+                                        "insert_surface_knots" => !self.surface_knot_copy,
                                         "duplicate_edges" | "duplicate_borders" | "project_to_brep" | "split_surface_curves"
                                             | "make_brep_drawing" | "section_brep" | "contour_brep" | "planar_srf"
                                             | "intersect_objects" | "pull_to_brep" | "extract_isocurves" | "untrim_holes"
