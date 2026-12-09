@@ -6,6 +6,7 @@
 
 mod boundary_selection;
 mod construction_plane;
+mod curvature_graph;
 mod curve_chain_selection;
 mod curve_grips;
 mod curve_snap;
@@ -23,6 +24,7 @@ mod transform_handles;
 
 use crate::state::Document;
 pub use construction_plane::{ConstructionPlanes, NamedConstructionPlanes};
+use curvature_graph::CurvatureGraph;
 use curve_grips::CurveGrips;
 pub(crate) use drawing::CoordinateAxes;
 use drawing::{Drawing, SnapPreview, Tool};
@@ -1431,6 +1433,7 @@ pub struct ViewportPanel {
     pub named_views: NamedViewportViews,
     pub named_selections: NamedSelections,
     edge_overlay: Option<EdgeOverlay>,
+    curvature_graph: Option<CurvatureGraph>,
     curve_grips: CurveGrips,
     drawing: Drawing,
     transform_handles: TransformHandles,
@@ -1461,6 +1464,7 @@ impl ViewportPanel {
             named_views: NamedViewportViews::default(),
             named_selections: NamedSelections::default(),
             edge_overlay: None,
+            curvature_graph: None,
             curve_grips: CurveGrips::default(),
             drawing: Drawing::default(),
             transform_handles: TransformHandles::default(),
@@ -1485,6 +1489,9 @@ impl ViewportPanel {
         let items = collect_scene(graph, &doc.last_eval, &self.object_visibility);
         if let Some(edges) = &mut self.edge_overlay {
             edges.refresh(&items);
+        }
+        if let Some(graph) = &mut self.curvature_graph {
+            graph.refresh(&items);
         }
         self.curve_grips.refresh(&items, selection);
         self.selection_bbox = selection_bounds(&items, selection);
@@ -1818,6 +1825,28 @@ impl ViewportPanel {
 
     pub fn clear_edge_overlay(&mut self) {
         self.edge_overlay = None;
+    }
+
+    pub fn curvature_graph_command(
+        &mut self,
+        command: &str,
+        options: &[&str],
+        selection: &BTreeSet<NodeId>,
+    ) -> Result<String, String> {
+        if command == "CurvatureGraphOff" {
+            if !options.is_empty() {
+                return Err("CurvatureGraphOff takes no arguments.".into());
+            }
+            self.curvature_graph = None;
+            return Ok("Curvature graph hidden.".into());
+        }
+        let graph = CurvatureGraph::new(selection, options, &self.scene)?;
+        let message = format!(
+            "Curvature graph shown for {} curve(s).",
+            graph.curve_count()
+        );
+        self.curvature_graph = Some(graph);
+        Ok(message)
     }
 
     pub fn zoom_mesh_edges(
@@ -2459,6 +2488,9 @@ impl ViewportPanel {
             edges.paint(&painter, &project);
             overlay.push_str(" · ");
             overlay.push_str(&edges.status());
+        }
+        if let Some(graph) = &self.curvature_graph {
+            graph.paint(&painter, &ViewportProjection::new(&self.camera, rect));
         }
         if self.curve_grips.enabled {
             self.curve_grips
