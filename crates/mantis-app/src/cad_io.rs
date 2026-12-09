@@ -81,6 +81,7 @@ pub struct CadIo {
     offset_round: bool,
     offset_solid: bool,
     offset_keep_input: bool,
+    split_keep_input: bool,
     shell_thickness: f64,
     shell_faces: String,
     height: f64,
@@ -110,6 +111,7 @@ impl Default for CadIo {
             offset_round: false,
             offset_solid: false,
             offset_keep_input: true,
+            split_keep_input: true,
             shell_thickness: 1.,
             shell_faces: String::new(),
             height: 10.,
@@ -196,7 +198,7 @@ impl CadIo {
                             ("difference", "Boolean Difference"), ("intersection", "Boolean Intersection"),
                             ("trim", "Trim with plane"), ("fillet", "Fillet edges"), ("chamfer", "Chamfer edges"),
                             ("offset", "Offset surface"), ("shell", "Shell solid"),
-                            ("split_plane", "Split solid with plane")];
+                            ("split_plane", "Split solid with plane"), ("split_solid", "Boolean Split")];
                         egui::ComboBox::from_id_salt("brep_operation").selected_text(OPS[self.operation].1)
                             .show_ui(ui, |ui| { for (index, (_, label)) in OPS.iter().enumerate() {
                                 ui.selectable_value(&mut self.operation, index, *label);
@@ -257,6 +259,10 @@ impl CadIo {
                         if operation == "difference" {
                             ui.weak("Difference uses the topmost, then leftmost selected node as the body. The other nodes are cutters.");
                         }
+                        if operation == "split_solid" {
+                            ui.weak("The first selected solid in top-to-bottom, left-to-right graph order is the target. The remaining solids cut it.");
+                            ui.checkbox(&mut self.split_keep_input, "Keep input visible");
+                        }
                         ui.weak("Creates an independent result with an exact B-rep and a mesh preview. Mesh inputs become faceted B-reps.");
                         if ui.add_enabled(doc.editable(), egui::Button::new("Run B-rep operation")).clicked() {
                             let records = if self.operation <= 2 { Ok((Vec::new(), None)) }
@@ -278,7 +284,11 @@ impl CadIo {
                                         "solid":self.offset_solid, "thickness":self.shell_thickness,
                                         "keep":if self.keep_positive {"positive"} else {"negative"}, (index_key):indices});
                                     let request = json!({"operation":operation,"objects":objects,"document":document,"parameters":parameters});
-                                    let hide_input = self.operation >= 3 && (operation != "offset" || !self.offset_keep_input);
+                                    let hide_input = match operation {
+                                        "offset" => !self.offset_keep_input,
+                                        "split_solid" => !self.split_keep_input,
+                                        _ => self.operation >= 3,
+                                    };
                                     let hide = if hide_input { selection.iter().copied().collect() } else { Vec::new() };
                                     self.start(workspace, hide, JobContext::Brep(revision), move |cancel| bridge("brep", request, cancel).map(Outcome::Geometry));
                                 }

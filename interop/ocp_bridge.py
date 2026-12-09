@@ -6,7 +6,8 @@ import io
 import math
 
 from OCP.BRep import BRep_Builder, BRep_Tool
-from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
+from OCP.BRepAlgoAPI import (BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse,
+                            BRepAlgoAPI_Splitter)
 from OCP.BRepBuilderAPI import (BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace,
                                BRepBuilderAPI_MakePolygon, BRepBuilderAPI_MakeSolid,
                                BRepBuilderAPI_MakeWire, BRepBuilderAPI_Sewing,
@@ -393,6 +394,42 @@ def intersect_half_space(source, face, origin, normal, direction):
     return algorithm.Shape()
 
 
+def split_closed_solid(inputs, parameters, warnings, document):
+    if not 2 <= len(inputs) <= 64:
+        raise BridgeError("Boolean Split requires one target and 1–63 cutting solids")
+
+    solids = []
+    for record in inputs:
+        source = shape_from_record(record, warnings, document)
+        members = list(explore(source, TopAbs_SOLID))
+        if len(members) != 1 or sum(1 for _ in explore(source, TopAbs_FACE)) != sum(
+                1 for _ in explore(members[0], TopAbs_FACE)):
+            raise BridgeError("Boolean Split requires one closed solid per input")
+        solids.append(members[0])
+
+    targets, cutters = TopTools_ListOfShape(), TopTools_ListOfShape()
+    targets.Append(solids[0])
+    for solid in solids[1:]:
+        cutters.Append(solid)
+    splitter = BRepAlgoAPI_Splitter()
+    splitter.SetArguments(targets)
+    splitter.SetTools(cutters)
+    splitter.SetNonDestructive(True)
+    splitter.SetRunParallel(False)
+    splitter.Build()
+    if not splitter.IsDone():
+        raise BridgeError("OpenCascade Boolean Split failed")
+
+    result = valid(splitter.Shape())
+    pieces = list(explore(result, TopAbs_SOLID))
+    if len(pieces) < 2:
+        raise BridgeError("The cutting solids did not divide the target into separate pieces")
+    deflection = parameters.get("deflection", 0.05)
+    objects = [shape_record(piece, f"Split solid {index}", deflection)
+               for index, piece in enumerate(pieces, 1)]
+    return {"objects": objects, "warnings": warnings, "metrics": metrics(result)}
+
+
 def brep(request):
     operation = request.get("operation")
     parameters = request.get("parameters") or {}
@@ -422,6 +459,8 @@ def brep(request):
                 raise BridgeError("OpenCascade Boolean operation failed")
             algorithm.SimplifyResult(True, True)
             shape = algorithm.Shape()
+    elif operation == "split_solid":
+        return split_closed_solid(inputs, parameters, warnings, request.get("document"))
     elif operation in ("trim", "split_plane"):
         if len(inputs) != 1:
             raise BridgeError("Plane trim requires one object" if operation == "trim" else "Plane split requires one closed solid")
