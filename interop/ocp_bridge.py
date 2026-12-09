@@ -1061,22 +1061,42 @@ def compatible_boundary_knots(first, second, tolerance):
                     for i in range(1, first.NbKnots() + 1)))
 
 
-def match_surface_tangency(moving, moving_side, reference, reference_side, guide, flip, tolerance, strength):
-    along_u = reference_side.startswith("v")
+def refine_surface_boundary(surface, side, guide, flip, tolerance):
+    along_u = side.startswith("v")
     if flip:
-        (reference.UReverse if along_u else reference.VReverse)()
-    edge = surface_boundary_curve(reference, reference_side)
-    if (guide.NbPoles() * (reference.NbVPoles() if along_u else reference.NbUPoles())) > MAX_VERTICES:
-        raise BridgeError("The tangent match would exceed the control-point limit")
+        (surface.UReverse if along_u else surface.VReverse)()
+    edge = surface_boundary_curve(surface, side)
+    other_count = surface.NbVPoles() if along_u else surface.NbUPoles()
+    if guide.NbPoles() * other_count > MAX_VERTICES:
+        raise BridgeError("The refined surface would exceed the control-point limit")
     knots = rescaled_boundary_knots(edge, guide.FirstParameter(), guide.LastParameter())
-    (reference.SetUKnots if along_u else reference.SetVKnots)(knots)
+    (surface.SetUKnots if along_u else surface.SetVKnots)(knots)
     degree = guide.Degree()
-    reference.IncreaseDegree(degree if along_u else reference.UDegree(),
-                             reference.VDegree() if along_u else degree)
-    insert_boundary_knots(guide, reference.InsertUKnots if along_u else reference.InsertVKnots, tolerance)
-    if not compatible_boundary_knots(surface_boundary_curve(reference, reference_side), guide, tolerance):
-        raise BridgeError("The tangent reference could not be refined to the matched boundary knots")
+    surface.IncreaseDegree(degree if along_u else surface.UDegree(), surface.VDegree() if along_u else degree)
+    insert_boundary_knots(guide, surface.InsertUKnots if along_u else surface.InsertVKnots, tolerance)
+    if not compatible_boundary_knots(surface_boundary_curve(surface, side), guide, tolerance):
+        raise BridgeError("The reference could not be refined to the common boundary knots")
 
+
+def boundary_tangent_control(surface, side, guide, index, factor):
+    boundary = boundary_pole_index(surface, side, index)
+    adjacent = boundary_pole_index(surface, side, index, inward=1)
+    weight = guide.Weight(index)
+    w0, w1 = surface.Weight(*boundary), surface.Weight(*adjacent)
+    w = weight - factor * (w1 - w0)
+    if not math.isfinite(w) or w <= 0:
+        raise BridgeError("Use a smaller tangent scale to preserve positive NURBS weights")
+    p0, p1, seam = surface.Pole(*boundary), surface.Pole(*adjacent), guide.Pole(index)
+    # Scale the transverse difference in homogeneous coordinates for rational boundaries.
+    coords = [(weight * component - factor * (w1 * next_value - w0 * edge_value)) / w
+              for component, edge_value, next_value in zip(seam.Coord(), p0.Coord(), p1.Coord())]
+    if not all(math.isfinite(coordinate) for coordinate in coords):
+        raise BridgeError("The tangent scale produced a nonfinite control point")
+    return gp_Pnt(*coords), w
+
+
+def match_surface_tangency(moving, moving_side, reference, reference_side, guide, flip, tolerance, strength):
+    refine_surface_boundary(reference, reference_side, guide, flip, tolerance)
     transverse_u = moving_side.startswith("u")
     transverse_count = moving.NbUPoles() if transverse_u else moving.NbVPoles()
     if transverse_count == 2:
@@ -1087,20 +1107,8 @@ def match_surface_tangency(moving, moving_side, reference, reference_side, guide
     reference_interval = boundary_derivative_interval(reference, reference_side)
     factor = strength * moving_interval / reference_interval
     for i in range(1, guide.NbPoles() + 1):
-        boundary = boundary_pole_index(reference, reference_side, i)
-        adjacent = boundary_pole_index(reference, reference_side, i, inward=1)
-        weight = guide.Weight(i)
-        w0, w1 = reference.Weight(*boundary), reference.Weight(*adjacent)
-        w = weight - factor * (w1 - w0)
-        if not math.isfinite(w) or w <= 0:
-            raise BridgeError("The tangent match needs a smaller tangent scale to preserve positive NURBS weights")
-        p0, p1, seam = reference.Pole(*boundary), reference.Pole(*adjacent), guide.Pole(i)
-        coords = [(weight * component - factor * (w1 * next_value - w0 * edge_value)) / w
-                  for component, edge_value, next_value in zip(seam.Coord(), p0.Coord(), p1.Coord())]
-        if not all(math.isfinite(coordinate) for coordinate in coords):
-            raise BridgeError("The tangent scale produced a nonfinite control point")
-        point = gp_Pnt(*coords)
-        moving.SetPole(*boundary_pole_index(moving, moving_side, i, inward=1), point, w)
+        point, weight = boundary_tangent_control(reference, reference_side, guide, i, factor)
+        moving.SetPole(*boundary_pole_index(moving, moving_side, i, inward=1), point, weight)
 
 
 def match_surface_boundary(inputs, parameters, warnings, document):
@@ -1144,6 +1152,66 @@ def match_surface_boundary(inputs, parameters, warnings, document):
         strength = number(parameters.get("tangent_scale", 1.), "tangent scale", positive=True)
         match_surface_tangency(moving, moving_side, reference, reference_side, guide, flip, tolerance, strength)
     return refined_nurbs_result(face, moving, inputs[0], parameters, warnings)
+
+
+def blend_surface_boundaries(inputs, parameters, warnings, document):
+    if len(inputs) != 2:
+        raise BridgeError("Blend Surface Boundaries needs two standalone NURBS faces")
+    _, first = standalone_nurbs_face(inputs[:1], warnings, document, "Blend Surface Boundaries")
+    _, second = standalone_nurbs_face(inputs[1:], warnings, document, "Blend Surface Boundaries")
+    first_side = parameters.get("moving_side", "u_max")
+    second_side = parameters.get("reference_side", "u_min")
+    first_guide, second_guide = surface_boundary_curve(first, first_side), surface_boundary_curve(second, second_side)
+    flip = parameters.get("reverse_reference", False)
+    if type(flip) is not bool:
+        raise BridgeError("Reverse reference must be true or false")
+    scales = parameters.get("tangent_scales", [.5, .5])
+    if not isinstance(scales, list) or len(scales) != 2:
+        raise BridgeError("Enter one tangent scale for each surface boundary")
+    first_scale, second_scale = (number(scale, "tangent scale", positive=True) for scale in scales)
+    if flip:
+        second_guide.Reverse()
+    first_parameter, last_parameter = first_guide.FirstParameter(), first_guide.LastParameter()
+    second_guide.SetKnots(rescaled_boundary_knots(second_guide, first_parameter, last_parameter))
+    degree = max(first_guide.Degree(), second_guide.Degree())
+    first_count = first_guide.NbPoles() + (degree - first_guide.Degree()) * (first_guide.NbKnots() - 1)
+    second_count = second_guide.NbPoles() + (degree - second_guide.Degree()) * (second_guide.NbKnots() - 1)
+    if 4 * (first_count + second_count - degree - 1) > MAX_VERTICES:
+        raise BridgeError("The blend would exceed the control-point limit")
+    first_guide.IncreaseDegree(degree)
+    second_guide.IncreaseDegree(degree)
+    tolerance = (last_parameter - first_parameter) * 1e-12
+    insert_boundary_knots(second_guide, first_guide.InsertKnots, tolerance)
+    insert_boundary_knots(first_guide, second_guide.InsertKnots, tolerance)
+    if not compatible_boundary_knots(first_guide, second_guide, tolerance):
+        raise BridgeError("The blend boundaries could not be refined to compatible knots")
+    refine_surface_boundary(first, first_side, first_guide, False, tolerance)
+    refine_surface_boundary(second, second_side, second_guide, flip, tolerance)
+    factor_first = first_scale / (3 * boundary_derivative_interval(first, first_side))
+    factor_second = second_scale / (3 * boundary_derivative_interval(second, second_side))
+    count = first_guide.NbPoles()
+    poles, weights = TColgp_Array2OfPnt(1, 4, 1, count), TColStd_Array2OfReal(1, 4, 1, count)
+    for i in range(1, count + 1):
+        first_control = boundary_tangent_control(first, first_side, first_guide, i, factor_first)
+        second_control = boundary_tangent_control(second, second_side, second_guide, i, factor_second)
+        row = [(first_guide.Pole(i), first_guide.Weight(i)), first_control,
+               second_control, (second_guide.Pole(i), second_guide.Weight(i))]
+        for j, (point, weight) in enumerate(row, 1):
+            poles.SetValue(j, i, point)
+            weights.SetValue(j, i, weight)
+    u_knots, u_counts = spline_knots([0.] * 4 + [1.] * 4)
+    v_knots, v_counts = spline_knots(first_guide.KnotSequence())
+    surface = Geom_BSplineSurface(poles, weights, u_knots, v_knots, u_counts, v_counts, 3, degree, False, False)
+    builder = BRepBuilderAPI_MakeFace(surface, Precision.Confusion_s())
+    if not builder.IsDone():
+        raise BridgeError("OpenCascade could not build the blend surface")
+    result = valid(builder.Face())
+    if surface_area(result) <= Precision.Confusion_s()**2:
+        raise BridgeError("The two boundaries enclose no blend surface area")
+    record = shape_record(result, "Surface blend", parameters.get("deflection", 0.05))
+    if inputs[0].get("layer") and inputs[0].get("layer") == inputs[1].get("layer"):
+        record["layer"] = inputs[0]["layer"]
+    return {"objects": [record], "warnings": warnings, "metrics": metrics(result)}
 
 
 def split_surface_at_isocurves(inputs, parameters, warnings, document):
@@ -3057,6 +3125,8 @@ def brep(request):
         return edit_surface_control_point(inputs, parameters, warnings, request.get("document"))
     elif operation == "match_surface_boundary":
         return match_surface_boundary(inputs, parameters, warnings, request.get("document"))
+    elif operation == "blend_surface_boundaries":
+        return blend_surface_boundaries(inputs, parameters, warnings, request.get("document"))
     elif operation == "insert_surface_knots":
         return insert_surface_knots(inputs, parameters, warnings, request.get("document"))
     elif operation == "split_surface_at_isocurves":

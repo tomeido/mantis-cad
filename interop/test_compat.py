@@ -2170,6 +2170,54 @@ class CompatibilityTests(unittest.TestCase):
         with self.assertRaisesRegex(common.BridgeError, "tangent scale"):
             ocp.brep(dict(request, parameters=dict(tangent_request, tangent_scale=0)))
 
+    def test_blend_surface_boundaries_keeps_both_positions_and_tangents_in_3dm(self):
+        def grid(coordinates, counts, degrees):
+            points = [{"geometry": {"kind": "point", "point": p(*xyz)}} for xyz in coordinates]
+            record, = ocp.brep({"operation": "surface_control_point_grid", "objects": points,
+                                "parameters": {"counts": counts, "degrees": degrees}})["objects"]
+            record["layer"] = "Design"
+            return record
+
+        first = grid([(x, y, .2*x) for y in (0, 1, 2) for x in (0, 3)], [2, 3], [1, 1])
+        reference = [(6, 2, 0), (7, 1.5, 1), (6, .6, .6), (6, 0, 0)]
+        second = grid([(x + d, y, z + .3*d) for d in (0, 2) for x, y, z in reference], [4, 2], [2, 1])
+        second_face, second_surface = ocp.standalone_nurbs_face([second], [], None, "Second fixture")
+        second_surface.InsertUKnot(.28, 1, 0, False)
+        second_surface.SetPole(2, 1, second_surface.Pole(2, 1), .75)
+        second = ocp.shape_record(ocp.refined_nurbs_face(second_face, second_surface), "Second sheet")
+        second["layer"] = "Design"
+        _, first_surface = ocp.standalone_nurbs_face([first], [], None, "First fixture")
+        request = {"operation": "blend_surface_boundaries", "objects": [first, second],
+                   "parameters": {"moving_side": "u_max", "reference_side": "v_min",
+                                  "reverse_reference": True, "tangent_scales": [.4, .7]}}
+        result = ocp.brep(request)
+        self.assertEqual(result["metrics"]["faces"], 1)
+        self.assertEqual(result["objects"][0]["layer"], "Design")
+        path = self.root / "surface-blend.3dm"
+        bridge.export_3dm({"path": str(path), "objects": result["objects"]})
+        imported = bridge.import_3dm({"path": str(path)})
+        _, blend = ocp.standalone_nurbs_face(imported["objects"], [], imported["document"], "Reopened blend")
+        self.assertEqual((blend.UDegree(), blend.VDegree()), (3, 2))
+        self.assertTrue(blend.IsURational() or blend.IsVRational())
+        for i in range(21):
+            t = i / 20
+            start, du_start, end, du_end = ocp.gp_Pnt(), ocp.gp_Vec(), ocp.gp_Pnt(), ocp.gp_Vec()
+            a, du_a, b, dv_b = ocp.gp_Pnt(), ocp.gp_Vec(), ocp.gp_Pnt(), ocp.gp_Vec()
+            blend.D1(0, t, start, du_start, ocp.gp_Vec())
+            blend.D1(1, t, end, du_end, ocp.gp_Vec())
+            first_surface.D1(1, t, a, du_a, ocp.gp_Vec())
+            second_surface.D1(1 - t, 0, b, ocp.gp_Vec(), dv_b)
+            self.assertLess(start.Distance(a), 1e-10)
+            self.assertLess(end.Distance(b), 1e-10)
+            self.assertLess(du_start.Crossed(du_a).Magnitude(), 1e-9)
+            self.assertLess(du_end.Crossed(dv_b).Magnitude(), 1e-9)
+            self.assertGreater(du_start.Dot(du_a), 0.)
+            self.assertGreater(du_end.Dot(dv_b), 0.)
+            self.assertAlmostEqual(du_start.Magnitude() / du_a.Magnitude(), .4, places=9)
+            self.assertAlmostEqual(du_end.Magnitude() / dv_b.Magnitude(), .7, places=9)
+        with self.assertRaisesRegex(common.BridgeError, "one tangent scale for each"):
+            ocp.brep(dict(request, parameters={"tangent_scales": [.5]}))
+
     def test_fillet_adjacent_surfaces_creates_exact_rounded_patch_and_joined_step(self):
         def face(corners):
             points = [{"geometry": {"kind": "point", "point": p(*xyz)}} for xyz in corners]

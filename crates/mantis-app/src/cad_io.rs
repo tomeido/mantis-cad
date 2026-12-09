@@ -164,10 +164,11 @@ pub struct CadIo {
     surface_control_offset: [f64; 3],
     surface_control_set_weight: bool,
     surface_control_weight: f64,
-    match_boundary_sides: [usize; 2],
-    match_reverse_reference: bool,
+    surface_boundary_sides: [usize; 2],
+    reverse_surface_reference: bool,
     match_tangent: bool,
     match_tangent_scale: f64,
+    blend_tangent_scales: [f64; 2],
     grid_counts: [u32; 2],
     grid_degrees: [u32; 2],
     grid_keep_points: bool,
@@ -276,10 +277,11 @@ impl Default for CadIo {
             surface_control_offset: [0.; 3],
             surface_control_set_weight: false,
             surface_control_weight: 1.,
-            match_boundary_sides: [1, 0],
-            match_reverse_reference: false,
+            surface_boundary_sides: [1, 0],
+            reverse_surface_reference: false,
             match_tangent: false,
             match_tangent_scale: 1.,
+            blend_tangent_scales: [0.5; 2],
             grid_counts: [4; 2],
             grid_degrees: [3; 2],
             grid_keep_points: true,
@@ -406,7 +408,7 @@ impl CadIo {
                             ("split_surface_at_isocurves", "Split at Isocurves"), ("refit_curves", "Refit Curves"),
                             ("extend_nurbs_surface", "Extend Surface"), ("extract_surface_control_points", "Extract Surface Control Points"),
                             ("edit_surface_control_point", "Edit Surface Control Point"),
-                            ("match_surface_boundary", "Match Surface Boundary")];
+                            ("match_surface_boundary", "Match Surface Boundary"), ("blend_surface_boundaries", "Blend Surface Boundaries")];
                         const SWEEP_TRANSITIONS: &[(&str, &str)] = &[
                             ("miter", "Miter"), ("round", "Round"), ("transformed", "Transformed")
                         ];
@@ -827,8 +829,13 @@ impl CadIo {
                             });
                             ui.checkbox(&mut self.refine_copy, "Keep original visible");
                         }
-                        if operation == "match_surface_boundary" {
-                            for (label, side) in ["Moving boundary", "Reference boundary"].into_iter().zip(&mut self.match_boundary_sides) {
+                        if matches!(operation, "match_surface_boundary" | "blend_surface_boundaries") {
+                            let labels = if operation == "blend_surface_boundaries" {
+                                ["First boundary", "Second boundary"]
+                            } else {
+                                ["Moving boundary", "Reference boundary"]
+                            };
+                            for (label, side) in labels.into_iter().zip(&mut self.surface_boundary_sides) {
                                 ui.horizontal(|ui| {
                                     ui.label(label);
                                     egui::ComboBox::from_id_salt(label).selected_text(SURFACE_SIDES[*side].1)
@@ -839,14 +846,23 @@ impl CadIo {
                                         });
                                 });
                             }
-                            ui.checkbox(&mut self.match_reverse_reference, "Reverse reference direction");
-                            ui.horizontal(|ui| {
-                                ui.checkbox(&mut self.match_tangent, "Match tangency");
-                                ui.label("Tangent scale");
-                                ui.add_enabled(self.match_tangent,
-                                    egui::DragValue::new(&mut self.match_tangent_scale).range(0.000001..=1e6).speed(0.05));
-                            });
-                            ui.checkbox(&mut self.refine_copy, "Keep original visible");
+                            ui.checkbox(&mut self.reverse_surface_reference, "Reverse second boundary direction");
+                            if operation == "blend_surface_boundaries" {
+                                ui.horizontal(|ui| {
+                                    for (label, scale) in ["First tangent scale", "Second tangent scale"].into_iter().zip(&mut self.blend_tangent_scales) {
+                                        ui.label(label);
+                                        ui.add(egui::DragValue::new(scale).range(0.000001..=1e6).speed(0.05));
+                                    }
+                                });
+                            } else {
+                                ui.horizontal(|ui| {
+                                    ui.checkbox(&mut self.match_tangent, "Match tangency");
+                                    ui.label("Tangent scale");
+                                    ui.add_enabled(self.match_tangent,
+                                        egui::DragValue::new(&mut self.match_tangent_scale).range(0.000001..=1e6).speed(0.05));
+                                });
+                                ui.checkbox(&mut self.refine_copy, "Keep original visible");
+                            }
                         }
                         if matches!(operation, "surface_control_point_grid" | "surface_through_point_grid") {
                             for (axis, (count, degree)) in ["U points", "V points"].into_iter()
@@ -888,6 +904,7 @@ impl CadIo {
                             "extract_surface_control_points" => "Select one standalone NURBS face to copy its control points in UV order.",
                             "edit_surface_control_point" => "Select one standalone NURBS face and specify the control point by its one-based U and V indices.",
                             "match_surface_boundary" => "Select two standalone NURBS faces. The first face in graph order is adjusted to match the reference boundary.",
+                            "blend_surface_boundaries" => "Select two standalone NURBS faces in graph order. The blend joins the chosen boundaries with matching tangents.",
                             "insert_surface_knots" => "Select a standalone, nonperiodic NURBS face with four complete UV sides.",
                             "split_surface_at_isocurves" => "Select one standalone NURBS face. Choose the normalized U or V coordinates where the face will split.",
                             "extend_nurbs_surface" => "Select one standalone NURBS face. Choose the boundary to extend.",
@@ -1034,11 +1051,13 @@ impl CadIo {
                                         if self.surface_control_set_weight {
                                             parameters["weight"] = json!(self.surface_control_weight);
                                         }
-                                    } else if operation == "match_surface_boundary" {
-                                        parameters["moving_side"] = json!(SURFACE_SIDES[self.match_boundary_sides[0]].0);
-                                        parameters["reference_side"] = json!(SURFACE_SIDES[self.match_boundary_sides[1]].0);
-                                        parameters["reverse_reference"] = json!(self.match_reverse_reference);
-                                        if self.match_tangent {
+                                    } else if matches!(operation, "match_surface_boundary" | "blend_surface_boundaries") {
+                                        parameters["moving_side"] = json!(SURFACE_SIDES[self.surface_boundary_sides[0]].0);
+                                        parameters["reference_side"] = json!(SURFACE_SIDES[self.surface_boundary_sides[1]].0);
+                                        parameters["reverse_reference"] = json!(self.reverse_surface_reference);
+                                        if operation == "blend_surface_boundaries" {
+                                            parameters["tangent_scales"] = json!(self.blend_tangent_scales);
+                                        } else if self.match_tangent {
                                             parameters["continuity"] = json!("tangency");
                                             parameters["tangent_scale"] = json!(self.match_tangent_scale);
                                         }
@@ -1068,7 +1087,7 @@ impl CadIo {
                                         "duplicate_edges" | "duplicate_borders" | "project_to_brep" | "split_surface_curves"
                                             | "make_brep_drawing" | "section_brep" | "contour_brep" | "planar_srf"
                                             | "intersect_objects" | "pull_to_brep" | "extract_isocurves" | "extract_surface_control_points" | "untrim_holes"
-                                            | "pipe_curves" | "measure_brep" | "surface_from_corners" | "surface_from_edge_curves" => false,
+                                            | "pipe_curves" | "measure_brep" | "surface_from_corners" | "surface_from_edge_curves" | "blend_surface_boundaries" => false,
                                         _ => !primitive,
                                     };
                                     let hide = if !hide_input { Vec::new() } else if operation == "cap_planar_holes" {
