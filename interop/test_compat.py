@@ -81,6 +81,43 @@ class CompatibilityTests(unittest.TestCase):
         self.assertTrue(result["preserved_document"])
         self.assertEqual(source.read_bytes(), output.read_bytes())
 
+    def test_authored_block_placements_remain_native_rhino_instances(self):
+        member = {
+            "name": "Bracket member",
+            "geometry": {"kind": "curve", "curve": {"Line": {"a": p(), "b": p(2)}}},
+        }
+        destination = self.root / "authored-blocks.3dm"
+        request = {
+            "path": str(destination),
+            "objects": [],
+            "blocks": {
+                "definitions": {"bracket": {"name": "Bracket", "members": [member]}},
+                "placements": [
+                    {"definition": "bracket", "name": "Bracket", "transform": [
+                        [1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1],
+                    ]},
+                    {"definition": "bracket", "name": "Scaled Bracket", "layer": "Assembly", "transform": [
+                        [0, 2, 0, 0], [-2, 0, 0, 0], [0, 0, 2, 0], [11, 2, 0, 1],
+                    ]},
+                ],
+            },
+        }
+        result = bridge.export_3dm(request)
+        self.assertEqual(result["written"], 2)
+        doc = rhino.File3dm.Read(str(destination))
+        self.assertEqual(len(doc.InstanceDefinitions), 1)
+        definition = doc.InstanceDefinitions[0]
+        self.assertEqual(definition.Name, "Bracket")
+        instances = {obj.Attributes.Name: obj for obj in doc.Objects
+                     if isinstance(obj.Geometry, rhino.InstanceReference)}
+        self.assertEqual(set(instances), {"Bracket", "Scaled Bracket"})
+        for obj in instances.values():
+            self.assertEqual(obj.Geometry.ParentIdefId, definition.Id)
+        placed = instances["Scaled Bracket"]
+        self.assertEqual(doc.Layers.FindIndex(placed.Attributes.LayerIndex).Name, "Assembly")
+        matrix = placed.Geometry.Xform
+        self.assertEqual((matrix.M03, matrix.M13, matrix.M10, matrix.M01), (11, 2, 2, -2))
+
     def test_layer_styles_and_hierarchy_survive_export(self):
         source = self.fixture()
         source_bytes = source.read_bytes()

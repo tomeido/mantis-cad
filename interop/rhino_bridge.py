@@ -292,8 +292,85 @@ def import_3dm(request):
     return {"objects": objects, "warnings": warnings, "document": metadata}
 
 
+def add_authored_blocks(document, blocks, layers, warnings):
+    definitions = blocks.get("definitions", {})
+    if not isinstance(definitions, dict) or len(definitions) > MAX_OBJECTS:
+        raise BridgeError("Block definitions must be an object with at most 10000 entries")
+    placements = bounded_list(blocks.get("placements", []), MAX_OBJECTS, "block placements")
+    indices = {}
+    names = {item.Name.casefold() for item in document.InstanceDefinitions if item.Name}
+    member_count = 0
+
+    def attributes(record):
+        name = record.get("name", "")
+        layer_name = record.get("layer", "") or "Default"
+        if any(not isinstance(value, str) or len(value) > 1024 for value in (name, layer_name)):
+            raise BridgeError("Block names and layers must be strings of at most 1024 characters")
+        if layer_name not in layers:
+            layer = rhino.Layer()
+            layer.Name = layer_name.split("::")[-1]
+            index = document.Layers.Add(layer)
+            if index < 0:
+                raise BridgeError(f"Rhino could not create block layer {layer_name}")
+            layers[layer_name] = index
+        value = rhino.ObjectAttributes()
+        value.Name = name
+        value.LayerIndex = layers[layer_name]
+        return value
+
+    for key, definition in definitions.items():
+        if not isinstance(definition, dict):
+            raise BridgeError("Each block definition must contain a name and geometry")
+        name = definition.get("name")
+        if not isinstance(name, str) or not name.strip() or len(name) > 100:
+            raise BridgeError("Block definitions need a name of 1 to 100 characters")
+        folded = name.casefold()
+        if folded in names:
+            raise BridgeError(f"A Rhino block named {name} already exists. Rename the model block before export.")
+        members = records({"objects": definition.get("members", [])})
+        member_count += len(members)
+        if not members or member_count > MAX_OBJECTS:
+            raise BridgeError("Block definitions need geometry and support at most 10000 members across the file")
+        geometry = tuple(geometry_to_rhino(member["geometry"], warnings) for member in members)
+        styles = tuple(attributes(member) for member in members)
+        index = document.InstanceDefinitions.Add(
+            name, "", "", "", rhino.Point3d(0, 0, 0), geometry, styles
+        )
+        if index < 0:
+            raise BridgeError(f"Rhino could not create block {name}")
+        indices[key] = document.InstanceDefinitions[index].Id
+        names.add(folded)
+
+    for placement in placements:
+        if not isinstance(placement, dict) or not isinstance(placement.get("definition"), str):
+            raise BridgeError("Each block placement must reference a block definition")
+        definition = indices.get(placement["definition"])
+        if definition is None:
+            raise BridgeError("Block placement references an unknown definition")
+        columns = bounded_list(placement.get("transform", []), 4, "transform columns")
+        if len(columns) != 4:
+            raise BridgeError("Block transforms require four columns")
+        matrix = rhino.Transform.Identity()
+        for column, values in enumerate(columns):
+            if not isinstance(values, list) or len(values) != 4:
+                raise BridgeError("Block transform columns require four numbers")
+            for row, value in enumerate(values):
+                entry = number(value, "block transform coordinate")
+                if row == 3 and entry != (1.0 if column == 3 else 0.0):
+                    raise BridgeError("Block transforms must be affine")
+                setattr(matrix, f"M{row}{column}", entry)
+        reference = rhino.InstanceReference(definition, matrix)
+        if not document.Objects.AddInstanceObject(reference, attributes(placement)).int:
+            raise BridgeError("Rhino could not add a block instance")
+    return len(placements)
+
+
 def export_3dm(request):
     objects = records(request)
+    blocks = request.get("blocks", {})
+    if not isinstance(blocks, dict):
+        raise BridgeError("Blocks must be an object")
+    has_blocks = bool(blocks.get("definitions") or blocks.get("placements"))
     metadata = request.get("document") or {}
     if not isinstance(metadata, dict):
         raise BridgeError("document metadata must be an object")
@@ -310,7 +387,7 @@ def export_3dm(request):
                 or any(type(value) is not int or not 0 <= value <= 255 for value in color)):
             raise BridgeError("Layer colors must contain three integers from 0 to 255")
     original = decode_base64(metadata["source_3dm_base64"]) if metadata.get("source_3dm_base64") else None
-    if original and not styles and metadata.get("objects_sha256") == fingerprint(objects):
+    if original and not styles and not has_blocks and metadata.get("objects_sha256") == fingerprint(objects):
         if rhino.File3dm.FromByteArray(original) is None:
             raise BridgeError("Preserved document source is invalid")
         path = atomic_export(request, (".3dm",), lambda target: target.write_bytes(original))
@@ -359,6 +436,7 @@ def export_3dm(request):
             parent.Color = (*style["color"], 255)
         parent.Visible = style["visible"]
     warnings = []
+    placed = add_authored_blocks(document, blocks, layers, warnings)
     for record in objects:
         source = record.get("source") or {}
         attributes = rhino.ObjectAttributes()
@@ -408,4 +486,4 @@ def export_3dm(request):
         if not document.Write(str(target), 8):
             raise BridgeError("Rhino failed to write the .3dm document")
     path = atomic_export(request, (".3dm",), write)
-    return {"written": len(objects), "path": path, "warnings": warnings, "preserved_document": False}
+    return {"written": len(objects) + placed, "path": path, "warnings": warnings, "preserved_document": False}
