@@ -73,7 +73,7 @@ pub struct NurbsCurve {
     pub knots: Vec<f64>,
 }
 
-const MAX_DEGREE: usize = 11;
+pub(crate) const MAX_DEGREE: usize = 11;
 const MAX_POINTS: usize = 100;
 
 /// Evaluate the local nonzero B-spline basis over the normalized domain.
