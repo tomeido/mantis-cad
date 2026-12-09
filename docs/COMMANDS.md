@@ -483,6 +483,11 @@ CATIA식 모델 탐색·주요 치수 편집과 Alias식 제브라·곡선 품�
 `Right`, `Left`를 선택하면 월드 좌표축에 정렬된 정투영으로 전환합니다. 정투영에서
 드래그하면 뷰를 이동하고, 스크롤로 확대·축소하며 `F`로 전체 형상을 맞춥니다.
 방향과 확대 상태는 현재 기기의 작업공간에 저장됩니다.
+
+`Plan`은 현재 작업 평면을 위에서 내려다보는 정투영으로 전환합니다.
+`SetView CPlane Front` 또는 뷰포트 방향 메뉴의 **CPlane → Front**는 현재 투영 방식을
+유지하면서 작업 평면의 앞쪽을 보여 줍니다. `Top`, `Bottom`, `Back`, `Right`, `Left`도
+같은 방식으로 지정할 수 있습니다.
 [Rhino SetView](https://docs.mcneel.com/rhino/8/help/en-us/commands/plan.htm)
 
 `CPlane 3Point 0 0 1 1 0 1 0 1 2`는 세 세계 좌표를 원점, X축 위의 점,
@@ -490,6 +495,19 @@ Y축 쪽의 점으로 사용해 현재 뷰의 작업 평면을 설정합니다. 
 이 평면을 따릅니다. `CPlane origin x y z`는 축을 유지한 채 원점을 옮기고,
 `CPlane reset`은 현재 뷰의 기본 작업 평면을 복원합니다. 각 뷰의 작업 평면은
 현재 기기의 작업공간에 저장됩니다.
+
+| 명령 | 동작 |
+| --- | --- |
+| `CPlane World Front`, `CPlane View` | 지정한 세계 평면이나 현재 카메라 화면에 평행하게 정렬 |
+| `CPlane Elevation 2`, `CPlane Through 0 0 5` | 현재 Z축 방향으로 이동하거나 지정한 세계 좌표를 지나도록 이동 |
+| `CPlane XAxis 0 0 0 1 0 0`, `CPlane ZAxis 0 0 0 0 1 1` | 첫 점을 원점으로 두고 둘째 점으로 X축 또는 Z축 방향 지정 |
+| `CPlane Vertical 0 0 0 1 0 0` | 두 점으로 방향을 잡고 현재 작업 평면에 수직인 평면 설정 |
+| `CPlane Rotate 45` | 현재 Z축으로 회전. 회전 각도 뒤에 두 XYZ 점을 붙이면 그 두 점을 잇는 축으로 회전 |
+| `CPlane Curve 0.25` | 선택한 곡선의 0~1 매개변수 위치에서 접선에 수직인 평면 설정. 기본값은 0.5 |
+| `CPlane Object` | 선택한 원·호의 중심과 시작 방향 또는 평면 표면의 면적 중심과 법선에 정렬 |
+| `CPlane Undo`, `CPlane Redo` | 현재 뷰의 작업 평면 변경을 취소하거나 다시 적용 |
+
+[Rhino CPlane](https://docs.mcneel.com/rhino/8/help/en-us/commands/cplane.htm)
 
 뷰포트의 `Select` 메뉴에서 점·선·폴리라인·사각형·원을 그릴 수 있습니다.
 `Polyline`은 꼭짓점을 클릭한 뒤 `Enter`로 끝내거나 첫 꼭짓점을 다시 클릭해 닫습니다.

@@ -703,7 +703,7 @@ const VIEW_COMMANDS: &[CommandSpec] = &[
         name: "CPlane",
         component: "viewport_construction_plane",
         example: "CPlane 3Point 0 0 1 1 0 1 0 1 2",
-        help: "Set the working plane with 3Point, XAxis, ZAxis, Vertical, Curve, Object, Origin, View, World, Elevation, Through, Rotate, or Reset. Undo and Redo restore earlier choices in this view.",
+        help: "Set the working plane with 3Point, XAxis, ZAxis, Vertical, Curve, Object, Origin, View, World, Elevation, Through, Rotate, or Reset. Object aligns to a selected circle, arc, or planar surface. Undo and Redo restore earlier choices in this view.",
     },
     CommandSpec {
         name: "Ortho",
