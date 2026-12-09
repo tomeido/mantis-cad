@@ -2193,38 +2193,48 @@ impl ViewportPanel {
         let Some((mode, values)) = options.split_first() else {
             return self.set_construction_plane(options);
         };
-        if !mode.eq_ignore_ascii_case("curve") {
+        let plane = if mode.eq_ignore_ascii_case("curve") {
+            const USAGE: &str = "Use CPlane Curve with a normalized parameter from 0 to 1.";
+            let parameter = match values {
+                [] => 0.5,
+                [value] => value
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|parameter| (0.0..=1.0).contains(parameter))
+                    .ok_or(USAGE)?,
+                _ => return Err(USAGE.into()),
+            };
+            let curve = self
+                .selected_construction_curve(selection)
+                .ok_or("Select one visible curve for CPlane Curve.")?;
+            construction_plane::perpendicular_to_curve(curve, parameter, self.construction_plane())?
+        } else if mode.eq_ignore_ascii_case("object") {
+            if !values.is_empty() {
+                return Err("Use CPlane Object after selecting one visible circle or arc.".into());
+            }
+            let curve = self
+                .selected_construction_curve(selection)
+                .ok_or("Select one visible circle or arc for CPlane Object.")?;
+            construction_plane::aligned_to_circular_curve(curve)?
+        } else {
             return self.set_construction_plane(options);
-        }
-        const USAGE: &str = "Use CPlane Curve with a normalized parameter from 0 to 1.";
-        let parameter = match values {
-            [] => 0.5,
-            [value] => value
-                .parse::<f64>()
-                .ok()
-                .filter(|parameter| (0.0..=1.0).contains(parameter))
-                .ok_or(USAGE)?,
-            _ => return Err(USAGE.into()),
         };
-        const SOURCE: &str = "Select one visible curve for CPlane Curve.";
-        if selection.len() != 1 {
-            return Err(SOURCE.into());
-        }
-        let mut curves = self.scene.iter().filter_map(|item| match &item.geom {
-            SceneGeom::Curve(curve) if selection.contains(&item.node) => Some(curve.as_ref()),
-            _ => None,
-        });
-        let curve = curves.next().ok_or(SOURCE)?;
-        if curves.next().is_some() {
-            return Err(SOURCE.into());
-        }
-        let plane = construction_plane::perpendicular_to_curve(
-            curve,
-            parameter,
-            self.construction_plane(),
-        )?;
         self.apply_construction_plane(Some(plane));
         Ok(())
+    }
+
+    fn selected_construction_curve(&self, selection: &BTreeSet<NodeId>) -> Option<&Curve> {
+        let mut selection = selection.iter();
+        let node = selection.next()?;
+        if selection.next().is_some() {
+            return None;
+        }
+        let mut curves = self.scene.iter().filter_map(|item| match &item.geom {
+            SceneGeom::Curve(curve) if item.node == *node => Some(curve.as_ref()),
+            _ => None,
+        });
+        let curve = curves.next()?;
+        curves.next().is_none().then_some(curve)
     }
 
     pub fn set_construction_plane(&mut self, options: &[&str]) -> Result<(), String> {
@@ -2736,6 +2746,67 @@ mod tests {
         assert_eq!(viewport.construction_plane(), plane);
         viewport.set_construction_plane(&["Undo"]).unwrap();
         assert_eq!(viewport.construction_plane(), Plane::world_xy());
+    }
+
+    #[test]
+    fn object_construction_plane_follows_the_center_and_start_of_circular_curves() {
+        let mut viewport = ViewportPanel::new();
+        let camera = viewport.camera;
+        let plane = Plane {
+            origin: Vec3::new(2.0, 3.0, 4.0),
+            x_axis: Vec3::Y,
+            y_axis: Vec3::Z,
+        };
+        let circle = NodeId(17);
+        let arc = NodeId(18);
+        let line = NodeId(19);
+        viewport.scene = [
+            (circle, Curve::Circle { plane, radius: 4.0 }),
+            (
+                arc,
+                Curve::Arc {
+                    plane,
+                    radius: 4.0,
+                    start_angle: std::f64::consts::FRAC_PI_2,
+                    end_angle: 0.0,
+                },
+            ),
+            (
+                line,
+                Curve::Line {
+                    a: Vec3::ZERO,
+                    b: Vec3::X,
+                },
+            ),
+        ]
+        .into_iter()
+        .map(|(node, curve)| SceneItem {
+            node,
+            geom: SceneGeom::Curve(Arc::new(curve)),
+            locked: false,
+        })
+        .collect();
+        viewport
+            .construction_plane_command(&["Object"], &BTreeSet::from([circle]))
+            .unwrap();
+        assert_eq!(viewport.construction_plane(), plane);
+        viewport
+            .construction_plane_command(&["Object"], &BTreeSet::from([arc]))
+            .unwrap();
+        let aligned = viewport.construction_plane();
+        assert_eq!(aligned.origin, plane.origin);
+        assert!(aligned.x_axis.distance(Vec3::Z) < 1e-12);
+        assert!(aligned.y_axis.distance(Vec3::Y) < 1e-12);
+        assert!(aligned.normal().distance(-Vec3::X) < 1e-12);
+        for selection in [BTreeSet::from([line]), BTreeSet::from([circle, arc])] {
+            assert!(viewport
+                .construction_plane_command(&["Object"], &selection)
+                .is_err());
+        }
+        assert_eq!(viewport.construction_plane(), aligned);
+        assert_eq!(viewport.camera, camera);
+        viewport.set_construction_plane(&["Undo"]).unwrap();
+        assert_eq!(viewport.construction_plane(), plane);
     }
 
     #[test]
