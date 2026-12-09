@@ -56,7 +56,7 @@ from OCP.TopLoc import TopLoc_Location
 from OCP.TopoDS import TopoDS, TopoDS_Compound, TopoDS_Iterator, TopoDS_Shape, TopoDS_Shell
 from OCP.TopTools import (TopTools_FormatVersion_VERSION_3, TopTools_HSequenceOfShape,
                           TopTools_IndexedMapOfShape, TopTools_ListOfShape)
-from OCP.gp import gp_Ax1, gp_Ax2, gp_Ax3, gp_Dir, gp_Lin, gp_Pln, gp_Pnt, gp_Trsf, gp_Vec
+from OCP.gp import gp_Ax1, gp_Ax2, gp_Ax3, gp_Circ, gp_Dir, gp_Lin, gp_Pln, gp_Pnt, gp_Trsf, gp_Vec
 
 from common import (BridgeError, MAX_TRIANGLES, MAX_VERTICES, atomic_export,
                     decode_base64, mesh_data, number, point, read_file, records,
@@ -1578,6 +1578,15 @@ def revolve_curves(inputs, parameters, warnings, document):
     return {"objects": objects, "warnings": warnings, "metrics": metrics(result)}
 
 
+def sweep_transition(parameters):
+    transitions = {"miter": BRepBuilderAPI_RightCorner, "round": BRepBuilderAPI_RoundCorner,
+                   "transformed": BRepBuilderAPI_Transformed}
+    transition = parameters.get("transition", "miter")
+    if not isinstance(transition, str) or transition not in transitions:
+        raise BridgeError("Sweep corner transition must be miter, round, or transformed")
+    return transitions[transition]
+
+
 def sweep_one_rail(inputs, parameters, warnings, document):
     import rhino_bridge
     if not 2 <= len(inputs) <= 64:
@@ -1590,16 +1599,12 @@ def sweep_one_rail(inputs, parameters, warnings, document):
     perpendicular = parameters.get("perpendicular", False)
     if type(solid) is not bool or type(perpendicular) is not bool:
         raise BridgeError("Sweep solid and perpendicular options must be boolean")
-    transitions = {"miter": BRepBuilderAPI_RightCorner, "round": BRepBuilderAPI_RoundCorner,
-                   "transformed": BRepBuilderAPI_Transformed}
-    transition = parameters.get("transition", "miter")
-    if not isinstance(transition, str) or transition not in transitions:
-        raise BridgeError("Sweep corner transition must be miter, round, or transformed")
+    transition = sweep_transition(parameters)
     scale = rhino_bridge.unit_scale_to_mm(document, warnings)
     builder = BRepOffsetAPI_MakePipeShell(curve_wire(rail["curve"], scale))
     fixed_axis = parameters.get("fixed_axis")
     builder.SetMode(False if fixed_axis is None else gp_Dir(*xyz(vector(fixed_axis))))
-    builder.SetTransitionMode(transitions[transition])
+    builder.SetTransitionMode(transition)
     builder.SetTolerance(tolerance, tolerance)
 
     closed = None
@@ -1628,6 +1633,64 @@ def sweep_one_rail(inputs, parameters, warnings, document):
     if solid and not builder.MakeSolid():
         raise BridgeError("OpenCascade could not cap the sweep")
     return valid(builder.Shape())
+
+
+def pipe_profile(edge, at_start, radius):
+    curve = BRepAdaptor_Curve(edge)
+    reversed_edge = edge.Orientation() == TopAbs_REVERSED
+    parameter = curve.FirstParameter() if at_start != reversed_edge else curve.LastParameter()
+    position, tangent = gp_Pnt(), gp_Vec()
+    curve.D1(parameter, position, tangent)
+    if tangent.Magnitude() <= Precision.Confusion_s():
+        raise BridgeError("A pipe rail endpoint needs a usable tangent")
+    if reversed_edge:
+        tangent.Reverse()
+    circle = gp_Circ(gp_Ax2(position, gp_Dir(tangent)), radius)
+    return BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(circle).Edge()).Wire()
+
+
+def pipe_curves(inputs, parameters, warnings, document):
+    import rhino_bridge
+
+    if not 1 <= len(inputs) <= 64:
+        raise BridgeError("Pipe requires 1–64 rail curves")
+    radius = number(parameters.get("radius", 1), "start radius", positive=True)
+    end_radius = number(parameters.get("end_radius", radius), "end radius", positive=True)
+    cap = parameters.get("cap", True)
+    if type(cap) is not bool:
+        raise BridgeError("Flat caps must be a boolean")
+    transition = sweep_transition(parameters)
+    tolerance = number(parameters.get("tolerance", 1e-5), "pipe tolerance", positive=True)
+    scale = rhino_bridge.unit_scale_to_mm(document, warnings)
+    parts, objects = [], []
+    for index, record in enumerate(inputs, 1):
+        geometry = record["geometry"]
+        if geometry.get("kind") != "curve":
+            raise BridgeError("Pipe needs curve rails")
+        wire = curve_wire(geometry["curve"], scale)
+        closed = BRep_Tool.IsClosed_s(wire)
+        if closed and radius != end_radius:
+            raise BridgeError(f"Closed pipe rail {index} requires a constant radius")
+        path = BRepOffsetAPI_MakePipeShell(wire)
+        path.SetMode(False)
+        path.SetTolerance(tolerance, tolerance)
+        path.SetTransitionMode(transition)
+        edges = BRepTools_WireExplorer(wire)
+        last = edges.Current()
+        path.Add(pipe_profile(last, True, radius), False, True)
+        if radius != end_radius:
+            while edges.More():
+                last = edges.Current()
+                edges.Next()
+            path.Add(pipe_profile(last, False, end_radius), False, True)
+        path.Build()
+        if not path.IsDone() or ((closed or cap) and not path.MakeSolid()):
+            raise BridgeError(f"OpenCascade could not build pipe {index} at the requested radii")
+        shape = valid(path.Shape())
+        parts.append(shape)
+        name = record.get("name") or f"rail {index}"
+        objects.append(shape_record(shape, f"Pipe {name}"[:1024], parameters.get("deflection", 0.05)))
+    return {"objects": objects, "warnings": warnings, "metrics": metrics(compound(parts))}
 
 
 def open_sweep_spline(data, scale, tolerance):
@@ -1805,6 +1868,8 @@ def brep(request):
         return revolve_curves(inputs, parameters, warnings, request.get("document"))
     elif operation == "sweep_one":
         shape = sweep_one_rail(inputs, parameters, warnings, request.get("document"))
+    elif operation == "pipe_curves":
+        return pipe_curves(inputs, parameters, warnings, request.get("document"))
     elif operation == "sweep_two":
         shape = sweep_two_rails(inputs, parameters, warnings, request.get("document"))
     elif operation == "planar_srf":

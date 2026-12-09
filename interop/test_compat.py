@@ -1319,6 +1319,36 @@ class CompatibilityTests(unittest.TestCase):
                               [ocp.TopAbs_FACE, ocp.TopAbs_SHELL, ocp.TopAbs_SOLID])
         self.assertAlmostEqual(result["metrics"]["volume"], 24)
 
+    def test_brep_pipe_supports_flat_open_and_tapered_ends(self):
+        rail = {"name": "Axis", "geometry": {"kind": "curve", "curve": {"Line": {"a": p(0, 0, 4), "b": p()}}}}
+        request = {"operation": "pipe_curves", "objects": [rail]}
+        solid = ocp.brep(request)
+        self.assertEqual(solid["objects"][0]["name"], "Pipe Axis")
+        self.assertEqual(solid["metrics"]["faces"], 3)
+        self.assertAlmostEqual(solid["metrics"]["volume"], 4 * math.pi)
+        uncapped = ocp.brep(dict(request, parameters={"cap": False}))
+        self.assertEqual(uncapped["metrics"]["volume"], 0)
+        self.assertEqual(len(ocp.brep({"operation": "duplicate_borders", "objects": uncapped["objects"]})["objects"]), 2)
+        tapered = ocp.brep(dict(request, parameters={"end_radius": 2}))
+        path = self.root / "tapered-pipe.step"
+        ocp.export_step({"path": str(path), "objects": tapered["objects"]})
+        restored = ocp.import_step({"path": str(path)})
+        self.assertAlmostEqual(restored["metrics"]["volume"], 28 * math.pi / 3, places=6)
+        section = ocp.brep({"operation": "section_brep", "objects": restored["objects"],
+                            "parameters": {"origin": p(0, 0, 1)}})
+        curve, = [bridge.curve_to_rhino(record["geometry"]["curve"]) for record in section["objects"]]
+        self.assertAlmostEqual(curve.PointAtStart.DistanceTo(rhino.Point3d(0, 0, 1)), 1.75)
+
+    def test_brep_pipe_closes_circular_rails_with_constant_radius(self):
+        plane = {"origin": p(), "x_axis": p(1), "y_axis": p(0, 1)}
+        circle = {"geometry": {"kind": "curve", "curve": {"Circle": {"radius": 4, "plane": plane}}}}
+        request = {"operation": "pipe_curves", "objects": [circle], "parameters": {"cap": False}}
+        result = ocp.brep(request)
+        self.assertAlmostEqual(result["metrics"]["volume"], 8 * math.pi**2, places=5)
+        self.assertAlmostEqual(result["metrics"]["area"], 16 * math.pi**2, places=5)
+        with self.assertRaisesRegex(common.BridgeError, "constant radius"):
+            ocp.brep(dict(request, parameters={"end_radius": 2}))
+
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
         bridge.export_3dm({"path": str(path), "objects": [self.box()]})

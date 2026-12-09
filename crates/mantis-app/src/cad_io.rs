@@ -122,6 +122,10 @@ pub struct CadIo {
     untrim_keep_curves: bool,
     extract_faces: String,
     extract_copy: bool,
+    pipe_radius: f64,
+    pipe_taper: bool,
+    pipe_end_radius: f64,
+    pipe_cap: bool,
     drawing_view: usize,
     drawing_hidden: bool,
     drawing_tangent: bool,
@@ -193,6 +197,10 @@ impl Default for CadIo {
             untrim_keep_curves: false,
             extract_faces: "0".into(),
             extract_copy: true,
+            pipe_radius: 1.,
+            pipe_taper: false,
+            pipe_end_radius: 0.5,
+            pipe_cap: true,
             drawing_view: 0,
             drawing_hidden: false,
             drawing_tangent: false,
@@ -295,7 +303,7 @@ impl CadIo {
                             ("sweep_two", "B-rep Sweep 2 Rails"), ("planar_srf", "B-rep Planar Surface"),
                             ("intersect_objects", "B-rep Intersect"), ("pull_to_brep", "Pull onto B-rep face"),
                             ("extract_isocurves", "Extract B-rep isocurves"), ("untrim_holes", "B-rep Untrim Holes"),
-                            ("extract_surfaces", "Extract B-rep Surfaces")];
+                            ("extract_surfaces", "Extract B-rep Surfaces"), ("pipe_curves", "B-rep Pipe")];
                         const SWEEP_TRANSITIONS: &[(&str, &str)] = &[
                             ("miter", "Miter"), ("round", "Round"), ("transformed", "Transformed")
                         ];
@@ -436,6 +444,30 @@ impl CadIo {
                             });
                             ui.checkbox(&mut self.sweep_keep_input, "Keep input visible");
                         }
+                        if operation == "pipe_curves" {
+                            ui.horizontal(|ui| {
+                                ui.label("Radius");
+                                ui.add(egui::DragValue::new(&mut self.pipe_radius).range(0.00001..=1e6).speed(0.1));
+                            });
+                            ui.checkbox(&mut self.pipe_taper, "Use different end radius");
+                            if self.pipe_taper {
+                                ui.horizontal(|ui| {
+                                    ui.label("End radius");
+                                    ui.add(egui::DragValue::new(&mut self.pipe_end_radius).range(0.00001..=1e6).speed(0.1));
+                                });
+                            }
+                            ui.checkbox(&mut self.pipe_cap, "Flat caps on open rails");
+                            ui.horizontal(|ui| {
+                                ui.label("Corners");
+                                egui::ComboBox::from_id_salt("brep_pipe_transition")
+                                    .selected_text(SWEEP_TRANSITIONS[self.sweep_transition].1)
+                                    .show_ui(ui, |ui| {
+                                        for (index, (_, label)) in SWEEP_TRANSITIONS.iter().enumerate() {
+                                            ui.selectable_value(&mut self.sweep_transition, index, *label);
+                                        }
+                                    });
+                            });
+                        }
                         if operation == "cap_planar_holes" {
                             ui.horizontal(|ui| {
                                 ui.label("Boundary tolerance");
@@ -529,6 +561,7 @@ impl CadIo {
                             "extract_isocurves" => "Select one B-rep. The curves follow the selected face's UV directions.",
                             "untrim_holes" => "Select one B-rep to create a face with selected holes removed.",
                             "extract_surfaces" => "Select one B-rep. Turning off Copy faces separates the faces from the original.",
+                            "pipe_curves" => "Select one or more rail curves to create pipes.",
                             _ => "Creates an independent result with an exact B-rep and a mesh preview. Mesh inputs become faceted B-reps.",
                         });
                         if ui.add_enabled(doc.editable(), egui::Button::new("Run B-rep operation")).clicked() {
@@ -592,9 +625,15 @@ impl CadIo {
                                         3 => Plane { origin: Vec3::ZERO, x_axis: Vec3::Y, y_axis: Vec3::Z },
                                         _ => construction_plane,
                                     };
+                                    let (radius, end_radius) = if operation == "pipe_curves" {
+                                        (self.pipe_radius, if self.pipe_taper { self.pipe_end_radius } else { self.pipe_radius })
+                                    } else {
+                                        (self.radius, self.radius)
+                                    };
                                     let parameters = json!({"origin": xyz(self.origin), "center":xyz(self.origin),
                                         "size":xyz(self.size), "direction":xyz(direction), "normal":xyz(self.normal),
-                                        "radius":self.radius, "distance":distance, "height":self.height,
+                                        "radius":radius, "end_radius":end_radius, "cap":self.pipe_cap,
+                                        "distance":distance, "height":self.height,
                                         "tolerance":tolerance, "corner":if self.offset_round {"round"} else {"sharp"},
                                         "solid":create_solid, "ruled":self.loft_ruled, "both_sides":self.extrude_both_sides,
                                         "start_angle":self.revolve_start, "sweep_angle":self.revolve_sweep,
@@ -625,7 +664,8 @@ impl CadIo {
                                         "extract_surfaces" => !self.extract_copy,
                                         "duplicate_edges" | "duplicate_borders" | "project_to_brep" | "split_surface_curves"
                                             | "make_brep_drawing" | "section_brep" | "contour_brep" | "planar_srf"
-                                            | "intersect_objects" | "pull_to_brep" | "extract_isocurves" | "untrim_holes" => false,
+                                            | "intersect_objects" | "pull_to_brep" | "extract_isocurves" | "untrim_holes"
+                                            | "pipe_curves" => false,
                                         _ => self.operation >= 3,
                                     };
                                     let hide = if !hide_input { Vec::new() } else if operation == "cap_planar_holes" {
