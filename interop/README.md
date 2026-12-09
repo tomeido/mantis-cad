@@ -37,6 +37,7 @@ sh setup.sh --uninstall    # 설치한 모듈 제거
 - **Surface from Corners**는 경계를 따라 배치한 세 점이나 네 점으로 평면을 만들고, 네 점이 한 평면에 있지 않으면 쌍선형 NURBS 면을 만듭니다.
 - **Control Point Grid**는 행으로 배치한 점을 NURBS 제어점으로 사용합니다. U·V의 제어점 개수와 차수를 각각 지정할 수 있습니다.
 - **Surface through Point Grid**는 각 행을 U 방향, 행의 순서를 V 방향으로 사용해 입력한 모든 점을 통과하는 NURBS 면을 만듭니다.
+- **Surface from Edge Curves**는 열린 곡선 두 개 사이에 면을 만들거나, 열린 곡선 세 개 또는 네 개가 만든 닫힌 경계를 따라 편집 가능한 NURBS 면을 만듭니다. B-rep의 모서리는 **Duplicate B-rep edges**로 곡선을 만든 뒤 선택할 수 있습니다.
 - STEP은 형상을 보존하지만 어셈블리 이름, 색상, 비형상 메타데이터는 가져오지 않습니다. Rhino/Grasshopper 전체 명령이나 플러그인 실행을 제공하지 않습니다. `.gh` 바이너리는 별도 Grasshopper 모듈을 사용합니다.
 - 기존 출력 파일은 덮어쓰지 않습니다. JSON 요청/응답은 64 MiB, 개별 입력/출력 CAD 파일은 32 MiB로 제한됩니다. 느리거나 복잡한 작업은 앱에서 취소할 수 있습니다.
 

@@ -370,7 +370,8 @@ impl CadIo {
                             ("elevate_surface_degree", "Increase Surface Degree"), ("elevate_curve_degree", "Increase Curve Degree"),
                             ("remove_curve_knot", "Remove Curve Knot"), ("remove_surface_knots", "Remove Surface Knots"),
                             ("reorient_surface", "Surface Direction"), ("surface_from_corners", "Surface from Corners"),
-                            ("surface_control_point_grid", "Control Point Grid"), ("surface_through_point_grid", "Surface through Point Grid")];
+                            ("surface_control_point_grid", "Control Point Grid"), ("surface_through_point_grid", "Surface through Point Grid"),
+                            ("surface_from_edge_curves", "Surface from Edge Curves")];
                         const SWEEP_TRANSITIONS: &[(&str, &str)] = &[
                             ("miter", "Miter"), ("round", "Round"), ("transformed", "Transformed")
                         ];
@@ -769,6 +770,7 @@ impl CadIo {
                             "surface_from_corners" => "Select three or four point nodes in boundary order. Nodes are read top to bottom, then left to right.",
                             "surface_control_point_grid" => "Arrange the selected point nodes in rows. U runs across each row, V down the rows.",
                             "surface_through_point_grid" => "Arrange the selected points in rows. The surface passes through each point.",
+                            "surface_from_edge_curves" => "Select two open profiles, or three or four open curves that form a closed boundary.",
                             "untrim_holes" => "Select one B-rep to create a face with selected holes removed.",
                             "extract_surfaces" => "Select one B-rep. Turning off Copy faces separates the faces from the original.",
                             "pipe_curves" => "Select one or more rail curves to create pipes.",
@@ -907,7 +909,7 @@ impl CadIo {
                                         "duplicate_edges" | "duplicate_borders" | "project_to_brep" | "split_surface_curves"
                                             | "make_brep_drawing" | "section_brep" | "contour_brep" | "planar_srf"
                                             | "intersect_objects" | "pull_to_brep" | "extract_isocurves" | "untrim_holes"
-                                            | "pipe_curves" | "measure_brep" | "surface_from_corners" => false,
+                                            | "pipe_curves" | "measure_brep" | "surface_from_corners" | "surface_from_edge_curves" => false,
                                         _ => !primitive,
                                     };
                                     let hide = if !hide_input { Vec::new() } else if operation == "cap_planar_holes" {
