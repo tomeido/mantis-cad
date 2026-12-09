@@ -2022,6 +2022,50 @@ class CompatibilityTests(unittest.TestCase):
         self.assertEqual([p(item.Geometry.Location.X, item.Geometry.Location.Y, item.Geometry.Location.Z)
                           for item in saved.Objects], positions)
 
+    def test_edit_surface_control_point_preserves_exact_control_net_in_3dm(self):
+        points = [{"geometry": {"kind": "point", "point": p(x, y, z)}}
+                  for y in (0, 2) for x, z in ((0, 0), (2, 1), (4, 0))]
+        records = ocp.brep({"operation": "surface_control_point_grid", "objects": points,
+                            "parameters": {"counts": [3, 2], "degrees": [2, 1]}})["objects"]
+        face, original = ocp.standalone_nurbs_face(records, [], None, "Control point fixture")
+        face.Reverse()
+        record = ocp.shape_record(face, "Control sheet")
+        record["layer"] = "Design"
+        request = {"operation": "edit_surface_control_point", "objects": [record]}
+        result = ocp.brep(dict(request, parameters={"u_index": 2, "v_index": 2,
+                                                   "offset": p(0, 0, 2), "weight": .5}))
+        edited, = result["objects"]
+        self.assertEqual((edited["name"], edited["layer"]), ("Control sheet", "Design"))
+        _, surface = ocp.standalone_nurbs_face([edited], [], None, "Edited control sheet")
+        self.assertEqual((surface.UDegree(), surface.VDegree(), surface.Bounds()),
+                         (original.UDegree(), original.VDegree(), original.Bounds()))
+        for v in (1, 2):
+            for u in (1, 2, 3):
+                expected = original.Pole(u, v)
+                if (u, v) == (2, 2):
+                    expected.Translate(ocp.gp_Vec(0, 0, 2))
+                self.assertLess(surface.Pole(u, v).Distance(expected), 1e-12)
+                self.assertEqual(surface.Weight(u, v), .5 if (u, v) == (2, 2) else 1.)
+
+        move = ocp.brep(dict(request, objects=[edited], parameters={"u_index": 2, "v_index": 2, "offset": p(0, 0, 1)}))
+        _, moved = ocp.standalone_nurbs_face(move["objects"], [], None, "Moved rational control sheet")
+        self.assertEqual(moved.Weight(2, 2), .5)
+        self.assertAlmostEqual(moved.Pole(2, 2).Z(), 4.)
+
+        path = self.root / "edited-control-point.3dm"
+        bridge.export_3dm({"path": str(path), "objects": [edited]})
+        saved = rhino.File3dm.Read(str(path)).Objects[0].Geometry.Faces[0]
+        self.assertTrue(saved.OrientationIsReversed)
+        self.assertAlmostEqual(saved.ToNurbsSurface().Points[1, 1].W, .5)
+        for u in (0., .2, .7, 1.):
+            for v in (0., .6, 1.):
+                self.assertLess(saved.PointAt(u, v).DistanceTo(rhino.Point3d(*surface.Value(u, v).Coord())), 1e-12)
+        for parameters, error in [({"u_index": 4}, "Control point U"),
+                                  ({"weight": 0}, "control point weight"),
+                                  ({}, "offset or a different weight")]:
+            with self.subTest(parameters=parameters), self.assertRaisesRegex(common.BridgeError, error):
+                ocp.brep(dict(request, parameters=parameters))
+
     def test_extend_nurbs_surface_keeps_original_region_and_exports_editable_3dm(self):
         def make_surface(bulge):
             points = [{"geometry": {"kind": "point", "point": p(x, y, z)}}

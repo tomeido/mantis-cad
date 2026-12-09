@@ -987,6 +987,23 @@ def extract_surface_control_points(inputs, warnings, document):
     return result
 
 
+def edit_surface_control_point(inputs, parameters, warnings, document):
+    face, surface = standalone_nurbs_face(inputs, warnings, document, "Edit Surface Control Point")
+    u, v = parameters.get("u_index", 1), parameters.get("v_index", 1)
+    nu, nv = surface.NbUPoles(), surface.NbVPoles()
+    if type(u) is not int or type(v) is not int or not (1 <= u <= nu and 1 <= v <= nv):
+        raise BridgeError(f"Control point U must be 1–{nu} and V must be 1–{nv}")
+    offset = xyz(parameters.get("offset", ZERO))
+    current_weight = surface.Weight(u, v)
+    weight = number(parameters.get("weight", current_weight), "control point weight", positive=True)
+    if not any(offset) and weight == current_weight:
+        raise BridgeError("Enter a control point offset or a different weight")
+    pole = surface.Pole(u, v).Translated(gp_Vec(*offset))
+    edited = surface.Copy()
+    edited.SetPole(u, v, pole, weight)
+    return refined_nurbs_result(face, edited, inputs[0], parameters, warnings)
+
+
 def split_surface_at_isocurves(inputs, parameters, warnings, document):
     face, surface = standalone_nurbs_face(inputs, warnings, document, "Split at Isocurves")
     direction = parameters.get("iso_direction", "both")
@@ -2854,6 +2871,8 @@ def brep(request):
         return extract_isocurves(inputs, parameters, warnings, request.get("document"))
     elif operation == "extract_surface_control_points":
         return extract_surface_control_points(inputs, warnings, request.get("document"))
+    elif operation == "edit_surface_control_point":
+        return edit_surface_control_point(inputs, parameters, warnings, request.get("document"))
     elif operation == "insert_surface_knots":
         return insert_surface_knots(inputs, parameters, warnings, request.get("document"))
     elif operation == "split_surface_at_isocurves":
