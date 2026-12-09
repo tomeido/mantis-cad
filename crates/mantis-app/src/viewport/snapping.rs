@@ -4,12 +4,14 @@ use super::{
     SceneItem, ViewportProjection,
 };
 use mantis_kernel::{Curve, Plane, Vec3};
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::f64::consts::{FRAC_PI_2, PI};
 
 pub(super) const SNAP_DISTANCE: f32 = 9.0;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(super) enum Snap {
     #[default]
     Off,
@@ -24,6 +26,99 @@ pub(super) enum Snap {
     NearCurves,
     Perpendicular,
     Tangent,
+}
+
+impl Snap {
+    pub const MODES: [Self; 11] = [
+        Self::Grid,
+        Self::Endpoints,
+        Self::Midpoints,
+        Self::Centers,
+        Self::Quadrants,
+        Self::Vertices,
+        Self::MeshEdges,
+        Self::Intersections,
+        Self::NearCurves,
+        Self::Perpendicular,
+        Self::Tangent,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Grid => "Grid",
+            Self::Endpoints => "Points and curve endpoints",
+            Self::Midpoints => "Curve midpoints",
+            Self::Centers => "Curve centers",
+            Self::Quadrants => "Curve quadrants",
+            Self::Vertices => "Mesh vertices",
+            Self::MeshEdges => "Near mesh edges",
+            Self::Intersections => "Curve intersections",
+            Self::NearCurves => "Near curves",
+            Self::Perpendicular => "Perpendicular to curves",
+            Self::Tangent => "Tangent to curves",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Off => "Snap off",
+            Self::Grid => "Snap to grid",
+            Self::Endpoints => "Snap to endpoints",
+            Self::Midpoints => "Snap to midpoints",
+            Self::Centers => "Snap to centers",
+            Self::Quadrants => "Snap to quadrants",
+            Self::Vertices => "Snap to mesh vertices",
+            Self::MeshEdges => "Snap to mesh edges",
+            Self::Intersections => "Snap to intersections",
+            Self::NearCurves => "Snap along curves",
+            Self::Perpendicular => "Snap perpendicular to curves",
+            Self::Tangent => "Snap tangent to curves",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "Vec<Snap>", into = "Vec<Snap>")]
+pub(super) struct SnapModes(u16);
+
+impl SnapModes {
+    pub fn is_empty(&self) -> bool {
+        self.0 == 0
+    }
+
+    pub fn contains(self, mode: Snap) -> bool {
+        self.0 & (1 << mode as u16) != 0
+    }
+
+    pub fn set(&mut self, mode: Snap, enabled: bool) {
+        if mode != Snap::Off {
+            let bit = 1 << mode as u16;
+            self.0 = (self.0 & !bit) | if enabled { bit } else { 0 };
+        }
+    }
+
+    pub fn active(self) -> impl Iterator<Item = Snap> {
+        Snap::MODES
+            .into_iter()
+            .filter(move |mode| self.contains(*mode))
+    }
+}
+
+impl From<Vec<Snap>> for SnapModes {
+    fn from(modes: Vec<Snap>) -> Self {
+        let mut active = Self::default();
+        for mode in modes {
+            active.set(mode, true);
+        }
+        active
+    }
+}
+
+impl From<SnapModes> for Vec<Snap> {
+    fn from(modes: SnapModes) -> Self {
+        modes.active().collect()
+    }
 }
 
 pub(super) enum SnapTarget {
@@ -333,12 +428,34 @@ fn polyline_center(mut points: &[Vec3]) -> Option<Vec3> {
     Some(origin + sum / points.len() as f64)
 }
 
+pub(super) struct SnapMatch {
+    pub point: Vec3,
+    via_guide: bool,
+    distance: f32,
+    depth: f64,
+}
+
+pub(super) fn keep_closer(best: &mut Option<SnapMatch>, candidate: Option<SnapMatch>) {
+    if let Some(candidate) = candidate {
+        if best.as_ref().is_none_or(|previous| {
+            (previous.via_guide && !candidate.via_guide)
+                || (previous.via_guide == candidate.via_guide
+                    && (candidate.distance < previous.distance - 0.1
+                        || ((candidate.distance - previous.distance).abs() <= 0.1
+                            && candidate.depth < previous.depth)))
+        }) {
+            *best = Some(candidate);
+        }
+    }
+}
+
+#[cfg(test)]
 pub(super) fn nearest(
     project: &ViewportProjection,
     targets: &[SnapTarget],
     pointer: egui::Pos2,
 ) -> Option<Vec3> {
-    nearest_target(project, targets, pointer, None)
+    closest(project, targets, pointer, None).map(|candidate| candidate.point)
 }
 
 #[derive(Clone, Copy)]
@@ -347,6 +464,7 @@ pub(super) enum CurveRelation {
     Tangent,
 }
 
+#[cfg(test)]
 pub(super) fn constrained_curve_point(
     project: &ViewportProjection,
     targets: &[SnapTarget],
@@ -354,16 +472,16 @@ pub(super) fn constrained_curve_point(
     relation: CurveRelation,
     reference: Vec3,
 ) -> Option<Vec3> {
-    nearest_target(project, targets, pointer, Some((relation, reference)))
+    closest(project, targets, pointer, Some((relation, reference))).map(|candidate| candidate.point)
 }
 
-fn nearest_target(
+pub(super) fn closest(
     project: &ViewportProjection,
     targets: &[SnapTarget],
     pointer: egui::Pos2,
     constraint: Option<(CurveRelation, Vec3)>,
-) -> Option<Vec3> {
-    let mut best: Option<(bool, f32, f64, Vec3)> = None;
+) -> Option<SnapMatch> {
+    let mut best = None;
     for target in targets {
         let (point, guide) = match target {
             SnapTarget::Point { point, guide } => (*point, guide.as_slice()),
@@ -420,18 +538,19 @@ fn nearest_target(
             point_distance
         };
         let depth = project.depth(point);
-        if distance <= SNAP_DISTANCE
-            && best.is_none_or(|(guide, previous, previous_depth, _)| {
-                (guide && !by_guide)
-                    || (guide == by_guide
-                        && (distance < previous - 0.1
-                            || ((distance - previous).abs() <= 0.1 && depth < previous_depth)))
-            })
-        {
-            best = Some((by_guide, distance, depth, point));
+        if distance <= SNAP_DISTANCE {
+            keep_closer(
+                &mut best,
+                Some(SnapMatch {
+                    point,
+                    via_guide: by_guide,
+                    distance,
+                    depth,
+                }),
+            );
         }
     }
-    best.map(|(_, _, _, point)| point)
+    best
 }
 
 #[cfg(test)]

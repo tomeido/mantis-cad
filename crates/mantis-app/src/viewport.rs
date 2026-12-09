@@ -44,6 +44,8 @@ pub struct DrawingSettings {
     pub object_snaps_disabled: bool,
     pub snap_to_locked: bool,
     pub planar: bool,
+    #[serde(skip_serializing_if = "snapping::SnapModes::is_empty")]
+    snap_modes: snapping::SnapModes,
 }
 
 impl Default for DrawingSettings {
@@ -58,6 +60,7 @@ impl Default for DrawingSettings {
             object_snaps_disabled: false,
             snap_to_locked: true,
             planar: false,
+            snap_modes: snapping::SnapModes::default(),
         }
     }
 }
@@ -1393,7 +1396,7 @@ impl ViewportPanel {
         self.selection_bbox = selection_bounds(&items, selection);
         let plane = self.construction_plane();
         self.drawing
-            .refresh_snaps(&items, plane, self.drawing_settings.snap_to_locked);
+            .refresh_snaps(&items, plane, self.drawing_settings);
         self.scene = items;
         self.refresh_batches(graph, selection);
     }
@@ -1922,11 +1925,7 @@ impl ViewportPanel {
                         ortho,
                         drawing_settings,
                     ) {
-                        Some((_, SnapPreview::Free))
-                            if self.drawing.intersection_search_pending(drawing_settings) =>
-                        {
-                            None
-                        }
+                        None if self.drawing.intersection_search_pending(drawing_settings) => None,
                         Some((point, _)) => match self.drawing.place(point, &plane) {
                             Ok(action) => action.map(ViewportEvent::Draw),
                             Err(error) => Some(ViewportEvent::InvalidDraw(error)),
@@ -2214,7 +2213,8 @@ impl ViewportPanel {
         };
         self.drawing_settings.snap_to_locked = enabled;
         let plane = self.construction_plane();
-        self.drawing.refresh_snaps(&self.scene, plane, enabled);
+        self.drawing
+            .refresh_snaps(&self.scene, plane, self.drawing_settings);
         Ok(if enabled {
             "Snapping to locked objects on."
         } else {
