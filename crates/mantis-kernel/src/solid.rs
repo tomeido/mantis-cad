@@ -25,7 +25,7 @@ pub use mesh_parts::{
     cull_degenerate_mesh_faces, extract_duplicate_mesh_faces, extract_nonmanifold_mesh_faces,
     join_meshes, split_disjoint_mesh,
 };
-pub use mesh_weld::weld_mesh;
+pub use mesh_weld::{unweld_mesh, weld_mesh};
 pub use offset::offset_mesh;
 pub use sections::MeshSections;
 

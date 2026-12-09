@@ -42,6 +42,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 중복 메시 면 추출 | `ExtractDuplicateMeshFaces`, `ExtractDuplicateMeshFaces 0.00001` | 메시 하나에서 겹친 삼각형의 첫 면을 남기고 나머지를 별도 메시로 추출 |
 | 비다양체 주변 면 추출 | `ExtractNonManifoldMeshEdges`, `ExtractNonManifoldMeshEdges MinimumFaceCount=4` | 지정한 수 이상의 면이 공유하는 모서리에 붙은 면을 별도 메시로 분리 |
 | 메시 꼭짓점 결합 | `Weld 90`, `Weld 180 0.000001` | 공유 모서리의 면 방향 차이가 지정 각도 이하면 끝점을 합치고 법선을 다시 계산 |
+| 메시 모서리 분리 | `Unweld 45`, `Unweld 45 ModifyNormals=No` | 면 방향 차이가 지정 각도 이상인 모서리에서 꼭짓점을 나누고 기존 위치를 보존 |
 | 모서리 강조 | `ShowEdges Naked`, `ShowEdgesOff` | 선택 메시의 열린 모서리를 뷰포트에 강조하거나 해제 |
 | 모서리 확대 | `ZoomNaked All`, `ZoomNonManifold Next` | 전체 또는 한 모서리에 맞춰 확대하고 앞뒤 모서리로 이동 |
 | 메시 법선 | `RebuildMeshNormals`, `UnifyMeshNormals` | 꼭짓점 법선을 다시 계산하거나 연결된 면의 방향을 정리 |
@@ -208,6 +209,11 @@ XZ, YZ, XY에 해당하는 평면을 사용합니다.
 기본값은 모델 단위로 0.0000001입니다. 한 점에서만 만나는 메시 조각은
 별도 꼭짓점을 유지합니다.
 [Rhino Weld 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/weld.htm)
+
+`Unweld`는 각 모서리 양쪽의 꼭짓점을 같은 위치에 따로 두어 꺾인 면을 살립니다.
+기본값은 분리된 면의 방향에 맞게 법선을 다시 계산합니다.
+`ModifyNormals=No`를 지정하면 원래의 부드러운 음영을 유지합니다.
+[Rhino Unweld 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/weld.htm#Unweld)
 
 `SelLast`는 가져온 객체나 여러 객체를 만든 한 번의 작업을 함께 선택합니다.
 변경된 입력에 연결된 형상도 포함하며, 숨겨졌거나 잠긴 객체는 선택에서 제외합니다.

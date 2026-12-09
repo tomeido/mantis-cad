@@ -150,6 +150,7 @@ const FROZEN_TYPE_NAMES: &[&str] = &[
     "extract_duplicate_mesh_faces",
     "extract_nonmanifold_mesh_faces",
     "weld_mesh",
+    "unweld_mesh",
     "split_disjoint_mesh",
     "rebuild_mesh_normals",
     "unify_mesh_normals",

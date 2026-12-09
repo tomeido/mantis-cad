@@ -125,6 +125,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Merge vertices on shared mesh edges at or below the specified angle in degrees. Optionally supply a vertex tolerance.",
     },
     CommandSpec {
+        name: "Unweld",
+        component: "unweld_mesh",
+        example: "Unweld 45",
+        help: "Split vertices along creases at or above the specified angle. ModifyNormals=No preserves smooth shading.",
+    },
+    CommandSpec {
         name: "RebuildMeshNormals",
         component: "rebuild_mesh_normals",
         example: "RebuildMeshNormals",
@@ -1802,6 +1808,20 @@ fn execute_with_context(
     }
     let selection = &*crate::viewport::object_locks::unlocked_selection(&doc.graph, selection);
     let (spec, mut args) = parse(input)?;
+    let unweld_normals = if spec.name == "Unweld" && args.len() == 2 {
+        let option = args.pop().unwrap().to_ascii_lowercase();
+        Some(match option.as_str() {
+            "modifynormals=yes" => true,
+            "modifynormals=no" => false,
+            _ => {
+                return Err(
+                    "Use Unweld with an angle and optional ModifyNormals=Yes or =No.".into(),
+                )
+            }
+        })
+    } else {
+        None
+    };
     let extracting_nonmanifold = spec.name == "ExtractNonManifoldMeshEdges";
     let (minimum_faces, hanging_only) = if extracting_nonmanifold {
         let options = nonmanifold_face_options(&args)?;
@@ -2169,6 +2189,7 @@ fn execute_with_context(
         "Pull" => arity(&[0, 1])?,
         "UnifyMeshNormals" => arity(&[0, 1])?,
         "Weld" => arity(&[1, 2])?,
+        "Unweld" => arity(&[1])?,
         "OffsetMesh" => arity(&[1, 2, 3])?,
         "PlanarSrf" => arity(&[0, 1])?,
         "Cap" => arity(&[0, 1])?,
@@ -2596,6 +2617,7 @@ fn execute_with_context(
             | "ExtractDuplicateMeshFaces"
             | "ExtractNonManifoldMeshEdges"
             | "Weld"
+            | "Unweld"
     );
     for source in sources {
         let component = if mesh_join {
@@ -2992,6 +3014,14 @@ fn execute_with_context(
                     recipe.number(id, 2, tolerance, "vertex tolerance");
                 }
             }
+            "Unweld" => {
+                recipe.number(id, 1, nums[0].to_radians(), "crease angle");
+                if let Some(modify_normals) = unweld_normals {
+                    let toggle = recipe.add("bool_toggle");
+                    recipe.param(toggle, "value", ParamValue::Bool(modify_normals));
+                    recipe.wire(toggle, id, 2);
+                }
+            }
             "SubCrv" => {
                 recipe.number(id, 1, nums[0], "start parameter");
                 recipe.number(id, 2, nums[1], "end parameter");
@@ -3289,6 +3319,7 @@ fn execute_with_context(
         "ExtractDuplicateMeshFaces",
         "ExtractNonManifoldMeshEdges",
         "Weld",
+        "Unweld",
         "UnifyMeshNormals",
         "RebuildMeshNormals",
         "Explode",
@@ -4375,6 +4406,30 @@ mod tests {
     }
 
     #[test]
+    fn unweld_command_splits_vertices_and_keeps_smooth_normals_when_requested() {
+        let mut d = doc();
+        let box_nodes = run(&mut d, &BTreeSet::new(), "Box 2 3 4");
+        let source = run(&mut d, &box_nodes, "Weld 90");
+        let smooth = first(&mut d, &source).as_mesh().unwrap();
+        assert_eq!(smooth.vertex_count(), 8);
+        let repaired = run(&mut d, &source, "Unweld 45 ModifyNormals=No");
+        let unwelded = first(&mut d, &repaired).as_mesh().unwrap();
+        assert_eq!(unwelded.vertex_count(), 24);
+        assert_eq!(unwelded.triangle_count(), smooth.triangle_count());
+        for (position, normal) in unwelded.positions.iter().zip(&unwelded.normals) {
+            let original = smooth
+                .positions
+                .iter()
+                .position(|point| point == position)
+                .unwrap();
+            assert_eq!(*normal, smooth.normals[original]);
+        }
+        assert!(!d.graph.nodes[source.first().unwrap()].preview());
+        d.undo_pending().unwrap();
+        assert!(d.graph.nodes[source.first().unwrap()].preview());
+    }
+
+    #[test]
     fn weld_command_respects_degrees_and_keeps_an_undoable_source() {
         let mut d = doc();
         let source = run(&mut d, &BTreeSet::new(), "Box 2 3 4");
@@ -5364,7 +5419,8 @@ mod tests {
                 | "RebuildMeshNormals"
                 | "UnifyMeshNormals"
                 | "CullDegenerateMeshFaces"
-                | "Weld" => run(&mut d, &BTreeSet::new(), "Box 10 10 10"),
+                | "Weld"
+                | "Unweld" => run(&mut d, &BTreeSet::new(), "Box 10 10 10"),
                 "Area" | "Volume" | "Section" | "Contour" | "ExtractWireframe" => {
                     run(&mut d, &BTreeSet::new(), "Box 1 2 3")
                 }
