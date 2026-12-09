@@ -8,7 +8,7 @@ import math
 
 from OCP.BRep import BRep_Builder, BRep_Tool
 from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
-from OCP.BRepAlgoAPI import (BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse,
+from OCP.BRepAlgoAPI import (BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse, BRepAlgoAPI_Section,
                             BRepAlgoAPI_Splitter)
 from OCP.BRepBuilderAPI import (BRepBuilderAPI_FindPlane, BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace,
                                BRepBuilderAPI_MakePolygon, BRepBuilderAPI_MakeSolid,
@@ -45,11 +45,12 @@ from OCP.STEPControl import STEPControl_AsIs, STEPControl_Reader, STEPControl_Wr
 from OCP.TColgp import TColgp_Array1OfPnt, TColgp_Array2OfPnt
 from OCP.TColStd import TColStd_Array1OfInteger, TColStd_Array1OfReal, TColStd_Array2OfReal
 from OCP.TopAbs import (TopAbs_COMPOUND, TopAbs_EDGE, TopAbs_FACE, TopAbs_REVERSED,
-                        TopAbs_SHELL, TopAbs_SOLID, TopAbs_WIRE)
+                        TopAbs_SHELL, TopAbs_SOLID, TopAbs_VERTEX, TopAbs_WIRE)
 from OCP.TopExp import TopExp, TopExp_Explorer
 from OCP.TopLoc import TopLoc_Location
 from OCP.TopoDS import TopoDS, TopoDS_Compound, TopoDS_Iterator, TopoDS_Shape, TopoDS_Shell
-from OCP.TopTools import TopTools_FormatVersion_VERSION_3, TopTools_IndexedMapOfShape, TopTools_ListOfShape
+from OCP.TopTools import (TopTools_FormatVersion_VERSION_3, TopTools_HSequenceOfShape,
+                          TopTools_IndexedMapOfShape, TopTools_ListOfShape)
 from OCP.gp import gp_Ax1, gp_Ax2, gp_Dir, gp_Lin, gp_Pln, gp_Pnt, gp_Trsf, gp_Vec
 
 from common import (BridgeError, MAX_TRIANGLES, MAX_VERTICES, atomic_export,
@@ -754,6 +755,79 @@ def make_brep_drawing(inputs, parameters, warnings, document):
             "document": {"units": 2, "format": "Make2D", "model_layer_styles": layers}}
 
 
+def section_geometry(shape, plane, warnings):
+    section = BRepAlgoAPI_Section(shape, plane, False)
+    section.SetRunParallel(False)
+    section.Approximation(True)
+    section.Build()
+    if not section.IsDone():
+        raise BridgeError("OpenCascade could not intersect the B-rep with the section plane")
+    result = section.Shape()
+    edges, wires = TopTools_HSequenceOfShape(), TopTools_HSequenceOfShape()
+    endpoints = TopTools_IndexedMapOfShape()
+    for edge in unique_edges(result):
+        if not BRep_Tool.Degenerated_s(edge):
+            edges.Append(edge)
+            TopExp.MapShapes_s(edge, TopAbs_VERTEX, endpoints)
+    ShapeAnalysis_FreeBounds.ConnectEdgesToWires_s(edges, 1e-7, True, wires)
+    for index in range(1, wires.Length() + 1):
+        wire = TopoDS.Wire_s(wires.Value(index))
+        for curve in border_curve_parts(wire, BRep_Tool.IsClosed_s(wire), warnings):
+            yield {"kind": "curve", "curve": curve}
+
+    vertices = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(result, TopAbs_VERTEX, vertices)
+    for index in range(1, vertices.Extent() + 1):
+        vertex = vertices.FindKey(index)
+        if not endpoints.Contains(vertex):
+            point = BRep_Tool.Pnt_s(TopoDS.Vertex_s(vertex))
+            yield {"kind": "point", "point": {"x": point.X(), "y": point.Y(), "z": point.Z()}}
+
+
+def section_breps(inputs, parameters, warnings, document, contour):
+    if not 1 <= len(inputs) <= 64:
+        raise BridgeError("Section and Contour require 1–64 B-rep objects")
+    origin = gp_Pnt(*xyz(point(parameters.get("origin", ZERO))))
+    normal = gp_Dir(*xyz(vector(parameters.get("direction", Z))))
+    direction = gp_Vec(normal)
+    location = gp_Vec(gp_Pnt(), origin).Dot(direction)
+    tolerance = 1e-7
+    targets = []
+    for record in inputs:
+        target = shape_from_record(record, warnings, document)
+        if next(explore(target, TopAbs_FACE), None) is None:
+            raise BridgeError("Section and Contour require B-rep objects with faces")
+        targets.append((target, axis_range(target, normal)))
+    if contour:
+        spacing = number(parameters.get("spacing", 1), "contour spacing", positive=True)
+        lower = (min(bounds[0] for _, bounds in targets) - location - tolerance) / spacing
+        upper = (max(bounds[1] for _, bounds in targets) - location + tolerance) / spacing
+        if not math.isfinite(lower) or not math.isfinite(upper) or upper - lower >= 65:
+            raise BridgeError("Contour exceeds the limit of 64 planes. Increase spacing")
+        first, last = math.ceil(lower), math.floor(upper)
+        if last - first >= 64:
+            raise BridgeError("Contour exceeds the limit of 64 planes. Increase spacing")
+        offsets = [index * spacing for index in range(first, last + 1)]
+    else:
+        offsets = [0.]
+
+    objects = []
+    for offset in offsets:
+        plane = gp_Pln(origin.Translated(direction.Multiplied(offset)), normal)
+        name = f"Contour {offset:g}" if contour else "B-rep section"
+        level = location + offset
+        for target, (lower, upper) in targets:
+            if not lower - tolerance <= level <= upper + tolerance:
+                continue
+            for geometry in section_geometry(target, plane, warnings):
+                objects.append({"name": name, "layer": "MantisCAD BRep", "geometry": geometry})
+                if len(objects) > 10000:
+                    raise BridgeError("Section or Contour exceeds the result geometry limit")
+    if not objects:
+        raise BridgeError("The cutting planes did not intersect any selected B-rep")
+    return {"objects": objects, "warnings": warnings}
+
+
 def shape_record(shape, name, deflection=0.05):
     valid(shape)
     source = encode_shape(shape)  # Excludes triangulations; exact B-rep stays compact.
@@ -1336,6 +1410,9 @@ def brep(request):
         return split_surface_curves(inputs, parameters, warnings, request.get("document"))
     elif operation == "make_brep_drawing":
         return make_brep_drawing(inputs, parameters, warnings, request.get("document"))
+    elif operation in ("section_brep", "contour_brep"):
+        return section_breps(inputs, parameters, warnings, request.get("document"),
+                             operation == "contour_brep")
     elif operation in ("trim", "split_plane"):
         if len(inputs) != 1:
             raise BridgeError("Plane trim requires one object" if operation == "trim" else "Plane split requires one closed solid")
