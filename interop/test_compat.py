@@ -1886,6 +1886,44 @@ class CompatibilityTests(unittest.TestCase):
         with self.assertRaisesRegex(common.BridgeError, "below its control-point count"):
             ocp.brep(dict(request, parameters={"counts": [3, 2], "degrees": [3, 1]}))
 
+    def test_refit_surface_reduces_controls_within_tolerance_in_rhino(self):
+        points = [{"geometry": {"kind": "point", "point": p(x, y, height * (1 + y/2))}}
+                  for y in (0, 2) for x, height in ((0, 0), (2, 2), (4, 0))]
+        initial = ocp.brep({"operation": "surface_control_point_grid", "objects": points,
+                            "parameters": {"counts": [3, 2], "degrees": [2, 1]}})["objects"][0]
+        face, surface = ocp.standalone_nurbs_face([initial], [], None, "Test fixture")
+        for knot in (.2, .4, .6, .8):
+            surface.InsertUKnot(knot, 1, 0.)
+            surface.InsertVKnot(knot, 1, 0.)
+        refined = ocp.BRepBuilderAPI_MakeFace(surface, 1e-7).Face()
+        refined.Reverse()
+        source = ocp.shape_record(refined, "Refit source")
+        source["layer"] = "Design"
+        options = {"degree_u": 2, "degree_v": 1, "tolerance": .0001}
+        request = {"operation": "refit_nurbs_surface", "objects": [source], "parameters": options}
+        result = ocp.brep(request)
+        refit = result["metrics"]["surface_refit"]
+        self.assertEqual((refit["before"], refit["after"]), (42, 6))
+        self.assertLess(refit["deviation"], options["tolerance"])
+        record, = result["objects"]
+        self.assertEqual((record["name"], record["layer"]), ("Refit source", "Design"))
+
+        path = self.root / "refit-surface.3dm"
+        bridge.export_3dm({"path": str(path), "objects": [record]})
+        patch = rhino.File3dm.Read(str(path)).Objects[0].Geometry
+        self.assertIsInstance(patch, rhino.Brep)
+        saved_face = patch.Faces[0]
+        self.assertTrue(saved_face.OrientationIsReversed)
+        saved = saved_face.ToNurbsSurface()
+        self.assertEqual((saved.Points.CountU, saved.Points.CountV, saved.OrderU, saved.OrderV), (3, 2, 3, 2))
+        for u in (.05, .3, .5, .7, .95):
+            for v in (.05, .5, .95):
+                self.assertLess(saved.PointAt(u, v).DistanceTo(rhino.Point3d(*surface.Value(u, v).Coord())), 1e-10)
+        with self.assertRaisesRegex(common.BridgeError, "did not reach the requested tolerance"):
+            ocp.brep(dict(request, parameters=dict(options, degree_u=1)))
+        with self.assertRaisesRegex(common.BridgeError, "did not reduce the number of control points"):
+            ocp.brep(dict(request, objects=[initial]))
+
     def test_surface_through_point_grid_interpolates_every_input_sample(self):
         coordinates = [p(x, y, x*x/4 + y*y/3) for y in (0, 1, 3) for x in (0, 2, 5)]
         points = [{"geometry": {"kind": "point", "point": coordinate}} for coordinate in coordinates]

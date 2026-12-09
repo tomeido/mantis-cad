@@ -30,6 +30,7 @@ sh setup.sh --uninstall    # 설치한 모듈 제거
 - 구, 전체 원기둥·원뿔·절두원뿔·토러스, 직육면체, 구멍을 포함한 단일 평면, U·V 경계가 직사각형인 비주기 NURBS 단일 면은 편집 가능한 Rhino B-rep으로 저장합니다. 그 밖의 OpenCascade 형상에는 Rhino 메시와 정확한 BREP 원본을 함께 씁니다. Rhino에서 메시가 수정되면 이전 BREP 데이터는 폐기됩니다.
 - CAD 도구의 **Insert Surface Knots**에서 직사각형 U·V 경계를 가진 단일 비주기 NURBS 면의 형상을 유지하면서 제어점 행이나 열을 추가할 수 있습니다.
 - 같은 면에 **Increase Surface Degree**를 실행하면 형상과 매개변수화가 유지됩니다. U 또는 V 차수를 `0`으로 입력하면 해당 방향의 차수를 유지합니다.
+- **Refit Surface**는 같은 종류의 면에서 U·V 최대 차수와 mm 단위 허용오차 안에서 제어점 수를 줄입니다. 결과에 제어점 수 변화와 추정 편차가 표시됩니다.
 - **Increase Curve Degree**는 곡선의 형상을 유지하면서 차수를 높입니다. 기존 NURBS 곡선의 매개변수 범위도 유지됩니다.
 - **Remove Curve Knot**은 NURBS 곡선의 지정한 매개변수에 가장 가까운 내부 매듭을 제거합니다. 허용오차를 넘으면 형상을 변경하지 않습니다.
 - **Remove Surface Knots**는 직사각형 U·V 경계를 가진 단일 비주기 NURBS 면에서 허용오차 안의 내부 매듭을 U, V 또는 두 방향에서 제거합니다.
