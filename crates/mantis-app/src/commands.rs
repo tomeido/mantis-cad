@@ -4,6 +4,7 @@
 mod align;
 mod block_manager;
 mod explode_block;
+mod replace_block;
 
 use crate::state::Document;
 use crate::util::new_node_id;
@@ -95,6 +96,12 @@ const COMMANDS: &[CommandSpec] = &[
         component: "",
         example: "ExplodeBlock",
         help: "Separate selected block instances into editable objects. Optional AllBlocks and GroupOutput=Yes.",
+    },
+    CommandSpec {
+        name: "ReplaceBlock",
+        component: "",
+        example: "ReplaceBlock Alternate",
+        help: "Switch selected instances to a named definition and retain their placements. Use All=Yes to include matching instances.",
     },
     CommandSpec {
         name: "ReducePolyline",
@@ -1880,6 +1887,19 @@ fn validate_block_name(name: &str) -> Result<(), String> {
     }
 }
 
+fn named_block(graph: &mantis_graph::Graph, name: &str) -> Result<Option<NodeId>, String> {
+    let folded = name.to_lowercase();
+    let mut definitions = graph.nodes.values().filter(|node| {
+        node.type_name == "block_definition"
+            && matches!(node.params.get("label"), Some(ParamValue::Text(label)) if label.to_lowercase() == folded)
+    });
+    let existing = definitions.next().map(|node| node.id);
+    if definitions.next().is_some() {
+        return Err(format!("Multiple block definitions are named '{name}'."));
+    }
+    Ok(existing)
+}
+
 fn execute_named_block(
     doc: &mut Document,
     selection: &BTreeSet<NodeId>,
@@ -1919,15 +1939,7 @@ fn execute_named_block(
     }
     let name = words.join(" ");
     validate_block_name(&name)?;
-    let folded = name.to_lowercase();
-    let mut definitions = doc.graph.nodes.values().filter(|node| {
-        node.type_name == "block_definition"
-            && matches!(node.params.get("label"), Some(ParamValue::Text(label)) if label.to_lowercase() == folded)
-    });
-    let existing = definitions.next().map(|node| node.id);
-    if definitions.next().is_some() {
-        return Err(format!("Multiple block definitions are named '{name}'."));
-    }
+    let existing = named_block(&doc.graph, &name)?;
 
     let mut recipe = Recipe::default();
     let definition = if creating {
@@ -2009,6 +2021,9 @@ fn execute_with_context(
     let (spec, mut args) = parse(input)?;
     if matches!(spec.name, "Block" | "Insert") {
         return execute_named_block(doc, selection, spec.name, &args, layer);
+    }
+    if spec.name == "ReplaceBlock" {
+        return replace_block::execute(doc, selection, &args);
     }
     if spec.name == "ExplodeBlock"
         || (spec.name == "Explode"
@@ -5824,6 +5839,13 @@ mod tests {
                 "Insert" | "ExplodeBlock" => {
                     let geometry = run(&mut d, &BTreeSet::new(), "Box 1 2 3");
                     run(&mut d, &geometry, "Block 0 0 0 Bracket")
+                }
+                "ReplaceBlock" => {
+                    let geometry = run(&mut d, &BTreeSet::new(), "Box 1 2 3");
+                    let bracket = run(&mut d, &geometry, "Block 0 0 0 Bracket");
+                    let geometry = run(&mut d, &BTreeSet::new(), "Sphere 2");
+                    run(&mut d, &geometry, "Block 0 0 0 Alternate");
+                    bracket
                 }
                 "ReducePolyline" => run(
                     &mut d,
