@@ -1558,6 +1558,46 @@ class CompatibilityTests(unittest.TestCase):
         expected = ocp.gp_Pnt(1, 1.5, 2).Transformed(rotation)
         self.assertAlmostEqual(properties.CentreOfMass().Distance(expected), 0)
 
+    def test_export_3dm_preserves_rational_sweep_surface_and_retains_trimmed_source(self):
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_NurbsConvert
+
+        def quarter(z):
+            arc = rhino.Arc(rhino.Point3d(2, 0, z), rhino.Point3d(math.sqrt(2), math.sqrt(2), z),
+                            rhino.Point3d(0, 2, z))
+            return {"geometry": {"kind": "curve", "curve": bridge.curve_from_rhino(
+                rhino.NurbsCurve.CreateFromArc(arc))}}
+
+        def line(a, b):
+            return {"geometry": {"kind": "curve", "curve": {"Line": {"a": a, "b": b}}}}
+
+        sweep, = ocp.brep({"operation": "sweep_two", "objects": [quarter(0), quarter(3),
+                         line(p(2, 0, 0), p(2, 0, 3)), line(p(0, 2, 0), p(0, 2, 3))]})["objects"]
+        plane = ocp.gp_Pln(ocp.gp_Pnt(0, 0, 0), ocp.gp_Dir(0, 0, 1))
+        outer = ocp.BRepBuilderAPI_MakeFace(plane, -3, 3, -3, 3).Face()
+        hole = ocp.BRepBuilderAPI_MakeFace(plane, -1, 1, -1, 1).Face()
+        ring = ocp.BRepAlgoAPI_Cut(outer, hole).Shape()
+        spline_ring = BRepBuilderAPI_NurbsConvert(ring).Shape()
+        trimmed = ocp.shape_record(spline_ring, "Trimmed ring")
+
+        path = self.root / "rational-sweep-and-ring.3dm"
+        exported = bridge.export_3dm({"path": str(path), "objects": [sweep, trimmed]})
+        self.assertTrue(any("Trimmed ring: exported as a Rhino mesh" in warning for warning in exported["warnings"]))
+        document = rhino.File3dm.Read(str(path))
+        curved, planar = [item.Geometry for item in document.Objects]
+        self.assertIsInstance(curved, rhino.Brep)
+        self.assertIsInstance(planar, rhino.Mesh)
+        face, = curved.Faces
+        surface = face.ToNurbsSurface()
+        self.assertTrue(surface.IsRational)
+        self.assertFalse(face.IsPlanar())
+        point = surface.PointAt(*[(domain.T0 + domain.T1) / 2 for domain in (surface.Domain(0), surface.Domain(1))])
+        self.assertAlmostEqual(math.hypot(point.X, point.Y), 2)
+        self.assertAlmostEqual(point.Z, 1.5)
+        imported = bridge.import_3dm({"path": str(path)})
+        restored = ocp.shape_from_record(imported["objects"][0], [], imported["document"])
+        self.assertAlmostEqual(ocp.surface_properties(restored).Mass(), 3 * math.pi, delta=1e-7)
+        self.assertEqual(imported["objects"][1]["source"]["data"], trimmed["source"]["data"])
+
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
         bridge.export_3dm({"path": str(path), "objects": [self.skewed_prism()]})

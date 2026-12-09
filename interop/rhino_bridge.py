@@ -432,7 +432,7 @@ def add_authored_blocks(document, blocks, layers, warnings):
 def editable_ocp_brep(source):
     try:
         import ocp_bridge
-        geometry = ocp_bridge.rhino_analytic_brep(ocp_bridge.decode_shape(source["data"]))
+        geometry = ocp_bridge.rhino_editable_brep(ocp_bridge.decode_shape(source["data"]))
     except (BridgeError, ImportError, OSError, RuntimeError):
         return None
     return geometry if geometry is not None and geometry.IsValid else None

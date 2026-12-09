@@ -7,7 +7,7 @@ from itertools import combinations, pairwise
 import math
 
 from OCP.BRep import BRep_Builder, BRep_Tool
-from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
+from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Curve2d, BRepAdaptor_Surface
 from OCP.BRepAlgoAPI import (BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse, BRepAlgoAPI_Section,
                             BRepAlgoAPI_Splitter)
 from OCP.BRepBuilderAPI import (BRepBuilderAPI_FindPlane, BRepBuilderAPI_GTransform,
@@ -37,8 +37,9 @@ from OCP.Bnd import Bnd_Box
 from OCP.GProp import GProp_GProps
 from OCP.Geom import Geom_BSplineCurve, Geom_BSplineSurface, Geom_TrimmedCurve
 from OCP.GeomAPI import GeomAPI_ProjectPointOnCurve
-from OCP.GeomAbs import (GeomAbs_Arc, GeomAbs_BSplineCurve, GeomAbs_C1, GeomAbs_Circle, GeomAbs_Cone, GeomAbs_Cylinder,
-                         GeomAbs_Intersection, GeomAbs_Line, GeomAbs_OffsetCurve, GeomAbs_Plane,
+from OCP.GeomAbs import (GeomAbs_Arc, GeomAbs_BSplineCurve, GeomAbs_BSplineSurface, GeomAbs_C1,
+                         GeomAbs_Circle, GeomAbs_Cone, GeomAbs_Cylinder, GeomAbs_Intersection,
+                         GeomAbs_Line, GeomAbs_OffsetCurve, GeomAbs_Plane,
                          GeomAbs_Sphere, GeomAbs_SurfaceOfExtrusion, GeomAbs_Torus)
 from OCP.GeomConvert import GeomConvert, GeomConvert_CompCurveToBSplineCurve
 from OCP.GeomFill import GeomFill_BSplineCurves, GeomFill_StretchStyle
@@ -387,8 +388,71 @@ def rhino_rectangular_solid(shape, faces):
     return box if box.Transform(transform) else None
 
 
-def rhino_analytic_brep(shape):
-    """Export complete analytic faces whose topology can be represented exactly in Rhino."""
+def rectangular_uv_bounds(face):
+    wires = list(explore(face, TopAbs_WIRE))
+    edges = unique_edges(face)
+    if len(wires) != 1 or len(edges) != 4:
+        return None
+    bounds = BRepTools.UVBounds_s(face)
+    u0, u1, v0, v1 = bounds
+    du, dv = u1 - u0, v1 - v0
+    if not all(map(math.isfinite, bounds)) or du <= 0 or dv <= 0:
+        return None
+    sides = set()
+    for edge in edges:
+        trim = BRepAdaptor_Curve2d(edge, face)
+        if trim.GetType() != GeomAbs_Line:
+            return None
+        corners = []
+        for parameter in (trim.FirstParameter(), trim.LastParameter()):
+            uv = trim.Value(parameter)
+            coordinates = ((uv.X() - u0) / du, (uv.Y() - v0) / dv)
+            if not all(map(math.isfinite, coordinates)):
+                return None
+            corner = tuple(round(value) for value in coordinates)
+            if any(bit not in (0, 1) or abs(value - bit) > 1e-8 for value, bit in zip(coordinates, corner)):
+                return None
+            corners.append(corner)
+        if sum(a != b for a, b in zip(*corners)) != 1:
+            return None
+        sides.add(frozenset(corners))
+    return bounds if len(sides) == 4 else None
+
+
+def rhino_native_nurbs_face(face):
+    import rhino3dm as rhino
+
+    bounds = rectangular_uv_bounds(face)
+    if bounds is None:
+        return None
+    source = BRep_Tool.Surface_s(face).Copy()
+    if source.IsUPeriodic() or source.IsVPeriodic():
+        return None
+    source.Segment(*bounds)
+    nu, nv = source.NbUPoles(), source.NbVPoles()
+    if nu * nv > MAX_VERTICES:
+        return None
+    rational = source.IsURational() or source.IsVRational()
+    surface = rhino.NurbsSurface.Create(3, rational, source.UDegree() + 1, source.VDegree() + 1, nu, nv)
+    if surface is None:
+        return None
+    for u in range(1, nu + 1):
+        for v in range(1, nv + 1):
+            pole, weight = source.Pole(u, v), source.Weight(u, v)
+            surface.Points[u - 1, v - 1] = rhino.Point4d(pole.X() * weight, pole.Y() * weight,
+                                                        pole.Z() * weight, weight)
+    # Rhino omits the first and last redundant knots on each axis.
+    for knots, values in ((surface.KnotsU, source.UKnotSequence()), (surface.KnotsV, source.VKnotSequence())):
+        for index, value in enumerate(list(values)[1:-1]):
+            knots[index] = value
+    result = rhino.Brep.CreateFromSurface(surface) if surface.IsValid else None
+    if result is not None and face.Orientation() == TopAbs_REVERSED:
+        result.Flip()
+    return result
+
+
+def rhino_editable_brep(shape):
+    """Export faces whose geometry and boundaries can be represented exactly in Rhino."""
     import rhino3dm as rhino
 
     def position(point):
@@ -411,6 +475,8 @@ def rhino_analytic_brep(shape):
     surfaces = [BRepAdaptor_Surface(face) for face in faces]
     kinds = [surface.GetType() for surface in surfaces]
     solid = parts[0].ShapeType() == TopAbs_SOLID
+    if parts[0].ShapeType() == TopAbs_FACE and kinds == [GeomAbs_BSplineSurface]:
+        return rhino_native_nurbs_face(faces[0])
     if solid and kinds == [GeomAbs_Plane] * 6:
         return rhino_rectangular_solid(shape, faces)
     if len(faces) > 3:
