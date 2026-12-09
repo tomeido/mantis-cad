@@ -889,6 +889,40 @@ class CompatibilityTests(unittest.TestCase):
         self.assertCountEqual([next(iter(seg)) for seg in mixed["PolyCurve"]["segments"]], ["Nurbs", "Line"])
         self.assertTrue(bridge.curve_to_rhino(mixed).IsClosed)
 
+    def test_project_onto_brep_returns_points_and_curves_at_each_sheet(self):
+        body = self.box(origin=p(-2, -2, 0), size=p(4, 4, 2))
+        point = {"geometry": {"kind": "point", "point": p(0, 0, 4)}, "name": "Aim"}
+        line = {"geometry": {"kind": "curve", "curve": {"Line": {"a": p(-1, 0, 4), "b": p(1, 0, 4)}}}}
+        miss = {"geometry": {"kind": "point", "point": p(10, 0, 4)}}
+        response = ocp.brep({"operation": "project_to_brep", "objects": [point, body, line, miss]})
+        points = [row["geometry"]["point"] for row in response["objects"] if row["geometry"]["kind"] == "point"]
+        curves = [row["geometry"]["curve"]["Line"] for row in response["objects"] if row["geometry"]["kind"] == "curve"]
+        self.assertCountEqual(points, [p(0, 0, 0), p(0, 0, 2)])
+        self.assertCountEqual([curve["a"]["z"] for curve in curves], [0, 2])
+        for curve in curves:
+            self.assertAlmostEqual(math.dist(common.xyz(curve["a"]), common.xyz(curve["b"])), 2)
+        self.assertTrue(any("Source 3 did not intersect" in warning for warning in response["warnings"]))
+        with self.assertRaisesRegex(common.BridgeError, "No source geometry intersected"):
+            ocp.brep({"operation": "project_to_brep", "objects": [body, miss]})
+
+    def test_project_onto_brep_scales_source_units_and_honors_custom_direction(self):
+        cylinder, = ocp.brep({"operation": "cylinder", "parameters": {"radius": 2, "height": 4}})["objects"]
+        line = {"geometry": {"kind": "curve", "curve": {"Line": {"a": p(1, .1, .1), "b": p(1, .1, .3)}}}}
+        point = {"geometry": {"kind": "point", "point": p(1, .1, .2)}}
+        result = ocp.brep({"operation": "project_to_brep", "objects": [cylinder, line, point],
+                           "parameters": {"direction": p(1, 0, 0)}, "document": {"units": 3}})
+        self.assertEqual(len(result["objects"]), 4)
+        for record in result["objects"]:
+            geometry = record["geometry"]
+            if geometry["kind"] == "point":
+                self.assertAlmostEqual(abs(geometry["point"]["x"]), math.sqrt(3), places=6)
+                self.assertAlmostEqual(geometry["point"]["z"], 2)
+            else:
+                curve = bridge.curve_to_rhino(geometry["curve"])
+                for point in (curve.PointAtStart, curve.PointAtEnd):
+                    self.assertAlmostEqual(math.hypot(point.X, point.Y), 2, places=6)
+                self.assertCountEqual([curve.PointAtStart.Z, curve.PointAtEnd.Z], [1, 3])
+
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
         bridge.export_3dm({"path": str(path), "objects": [self.box()]})

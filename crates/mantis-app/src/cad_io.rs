@@ -109,6 +109,8 @@ pub struct CadIo {
     sweep_keep_input: bool,
     cap_tolerance: f64,
     cap_keep_input: bool,
+    project_custom_direction: bool,
+    project_direction: [f64; 3],
     shell_thickness: f64,
     shell_faces: String,
     height: f64,
@@ -164,6 +166,8 @@ impl Default for CadIo {
             sweep_keep_input: true,
             cap_tolerance: 0.00001,
             cap_keep_input: false,
+            project_custom_direction: false,
+            project_direction: [0., 0., 1.],
             shell_thickness: 1.,
             shell_faces: String::new(),
             height: 10.,
@@ -183,6 +187,7 @@ impl CadIo {
         doc: &mut Document,
         selection: &BTreeSet<NodeId>,
         workspace: &str,
+        construction_plane: mantis_kernel::Plane,
     ) -> Option<BTreeSet<NodeId>> {
         let mut new_selection = self.poll(doc, workspace);
         if let Some(path) = ctx.input(|i| i.raw.dropped_files.iter().find_map(|f| f.path.clone())) {
@@ -254,7 +259,8 @@ impl CadIo {
                             ("join_surfaces", "Join B-rep surfaces"), ("loft", "B-rep Loft"),
                             ("extrude_curve", "B-rep Extrude curve"), ("revolve_curve", "B-rep Revolve"),
                             ("sweep_one", "B-rep Sweep 1 Rail"), ("cap_planar_holes", "Cap Planar Holes"),
-                            ("duplicate_edges", "Duplicate B-rep edges"), ("duplicate_borders", "Duplicate B-rep borders")];
+                            ("duplicate_edges", "Duplicate B-rep edges"), ("duplicate_borders", "Duplicate B-rep borders"),
+                            ("project_to_brep", "Project onto B-reps")];
                         const SWEEP_TRANSITIONS: &[(&str, &str)] = &[
                             ("miter", "Miter"), ("round", "Round"), ("transformed", "Transformed")
                         ];
@@ -392,9 +398,18 @@ impl CadIo {
                             });
                             ui.checkbox(&mut self.cap_keep_input, "Keep input visible");
                         }
+                        if operation == "project_to_brep" {
+                            ui.checkbox(&mut self.project_custom_direction, "Use custom direction");
+                            if self.project_custom_direction {
+                                vector_ui(ui, "Projection direction", &mut self.project_direction);
+                            } else {
+                                ui.weak("Uses the current construction plane's Z direction.");
+                            }
+                        }
                         ui.weak(match operation {
                             "duplicate_edges" => "Copies the edges of one object as editable curves.",
                             "duplicate_borders" => "Copies the free boundaries of the selected B-reps as editable curves.",
+                            "project_to_brep" => "Select source points or curves and the target B-reps.",
                             _ => "Creates an independent result with an exact B-rep and a mesh preview. Mesh inputs become faceted B-reps.",
                         });
                         if ui.add_enabled(doc.editable(), egui::Button::new("Run B-rep operation")).clicked() {
@@ -436,6 +451,11 @@ impl CadIo {
                                     let direction = match operation {
                                         "extrude_curve" => self.extrude_direction,
                                         "revolve_curve" => self.revolve_direction,
+                                        "project_to_brep" if self.project_custom_direction => self.project_direction,
+                                        "project_to_brep" => {
+                                            let normal = construction_plane.normal();
+                                            [normal.x, normal.y, normal.z]
+                                        }
                                         _ => self.normal,
                                     };
                                     let parameters = json!({"origin": xyz(self.origin), "center":xyz(self.origin),
@@ -459,7 +479,7 @@ impl CadIo {
                                         "revolve_curve" => !self.revolve_keep_input,
                                         "sweep_one" => !self.sweep_keep_input,
                                         "cap_planar_holes" => !self.cap_keep_input,
-                                        "duplicate_edges" | "duplicate_borders" => false,
+                                        "duplicate_edges" | "duplicate_borders" | "project_to_brep" => false,
                                         _ => self.operation >= 3,
                                     };
                                     let hide = if !hide_input { Vec::new() } else if operation == "cap_planar_holes" {

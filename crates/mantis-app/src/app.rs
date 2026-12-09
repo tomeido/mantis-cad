@@ -2337,6 +2337,7 @@ impl eframe::App for MantisApp {
             &mut self.doc,
             &self.editor.selection,
             &self.catalog.active_id,
+            self.viewport.construction_plane(),
         ) {
             self.editor.selection = selection;
             self.editor.focus_selection(&self.doc);
