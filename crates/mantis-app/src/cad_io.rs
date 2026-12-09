@@ -158,6 +158,10 @@ pub struct CadIo {
     surface_direction: usize,
     extend_surface_side: usize,
     extend_surface_distance: f64,
+    surface_control_index: [u32; 2],
+    surface_control_offset: [f64; 3],
+    surface_control_set_weight: bool,
+    surface_control_weight: f64,
     grid_counts: [u32; 2],
     grid_degrees: [u32; 2],
     grid_keep_points: bool,
@@ -260,6 +264,10 @@ impl Default for CadIo {
             surface_direction: 0,
             extend_surface_side: 1,
             extend_surface_distance: 1.0,
+            surface_control_index: [1, 1],
+            surface_control_offset: [0.; 3],
+            surface_control_set_weight: false,
+            surface_control_weight: 1.,
             grid_counts: [4; 2],
             grid_degrees: [3; 2],
             grid_keep_points: true,
@@ -383,7 +391,8 @@ impl CadIo {
                             ("surface_control_point_grid", "Control Point Grid"), ("surface_through_point_grid", "Surface through Point Grid"),
                             ("surface_from_edge_curves", "Surface from Edge Curves"), ("refit_nurbs_surface", "Refit Surface"),
                             ("split_surface_at_isocurves", "Split at Isocurves"), ("refit_curves", "Refit Curves"),
-                            ("extend_nurbs_surface", "Extend Surface"), ("extract_surface_control_points", "Extract Surface Control Points")];
+                            ("extend_nurbs_surface", "Extend Surface"), ("extract_surface_control_points", "Extract Surface Control Points"),
+                            ("edit_surface_control_point", "Edit Surface Control Point")];
                         const SWEEP_TRANSITIONS: &[(&str, &str)] = &[
                             ("miter", "Miter"), ("round", "Round"), ("transformed", "Transformed")
                         ];
@@ -777,6 +786,27 @@ impl CadIo {
                             });
                             ui.checkbox(&mut self.refine_copy, "Keep original visible");
                         }
+                        if operation == "edit_surface_control_point" {
+                            ui.horizontal(|ui| {
+                                for (axis, index) in ["U index", "V index"].into_iter().zip(&mut self.surface_control_index) {
+                                    ui.label(axis);
+                                    ui.add(egui::DragValue::new(index).range(1..=10_000));
+                                }
+                            });
+                            ui.label("Offset (mm)");
+                            ui.horizontal(|ui| {
+                                for (axis, offset) in ["X", "Y", "Z"].into_iter().zip(&mut self.surface_control_offset) {
+                                    ui.label(axis);
+                                    ui.add(egui::DragValue::new(offset).speed(0.1));
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.checkbox(&mut self.surface_control_set_weight, "Change weight");
+                                ui.add_enabled(self.surface_control_set_weight,
+                                    egui::DragValue::new(&mut self.surface_control_weight).range(0.000001..=1e6).speed(0.05));
+                            });
+                            ui.checkbox(&mut self.refine_copy, "Keep original visible");
+                        }
                         if matches!(operation, "surface_control_point_grid" | "surface_through_point_grid") {
                             for (axis, (count, degree)) in ["U points", "V points"].into_iter()
                                 .zip(self.grid_counts.iter_mut().zip(&mut self.grid_degrees)) {
@@ -814,6 +844,7 @@ impl CadIo {
                             "pull_to_brep" => "Select source points or curves and one target B-rep.",
                             "extract_isocurves" => "Select one B-rep. The curves follow the selected face's UV directions.",
                             "extract_surface_control_points" => "Select one standalone NURBS face to copy its control points in UV order.",
+                            "edit_surface_control_point" => "Select one standalone NURBS face and specify the control point by its one-based U and V indices.",
                             "insert_surface_knots" => "Select a standalone, nonperiodic NURBS face with four complete UV sides.",
                             "split_surface_at_isocurves" => "Select one standalone NURBS face. Choose the normalized U or V coordinates where the face will split.",
                             "extend_nurbs_surface" => "Select one standalone NURBS face. Choose the boundary to extend.",
@@ -951,6 +982,13 @@ impl CadIo {
                                         parameters["surface_direction"] = json!(SURFACE_DIRECTIONS[self.surface_direction].0);
                                     } else if operation == "extend_nurbs_surface" {
                                         parameters["surface_extend_side"] = json!(SURFACE_SIDES[self.extend_surface_side].0);
+                                    } else if operation == "edit_surface_control_point" {
+                                        parameters["u_index"] = json!(self.surface_control_index[0]);
+                                        parameters["v_index"] = json!(self.surface_control_index[1]);
+                                        parameters["offset"] = xyz(self.surface_control_offset);
+                                        if self.surface_control_set_weight {
+                                            parameters["weight"] = json!(self.surface_control_weight);
+                                        }
                                     } else if matches!(operation, "surface_control_point_grid" | "surface_through_point_grid") {
                                         parameters["counts"] = json!(self.grid_counts);
                                         if operation == "surface_control_point_grid" {
@@ -972,7 +1010,7 @@ impl CadIo {
                                         "transform_brep" => !self.transform_copy,
                                         "insert_surface_knots" | "split_surface_at_isocurves" | "elevate_surface_degree" | "elevate_curve_degree" | "refit_curves"
                                             | "remove_curve_knot" | "remove_surface_knots" | "reorient_surface" | "refit_nurbs_surface"
-                                            | "extend_nurbs_surface" => !self.refine_copy,
+                                            | "extend_nurbs_surface" | "edit_surface_control_point" => !self.refine_copy,
                                         "duplicate_edges" | "duplicate_borders" | "project_to_brep" | "split_surface_curves"
                                             | "make_brep_drawing" | "section_brep" | "contour_brep" | "planar_srf"
                                             | "intersect_objects" | "pull_to_brep" | "extract_isocurves" | "extract_surface_control_points" | "untrim_holes"
