@@ -194,6 +194,10 @@ Series 개수, Divide Curve 분할 수, NURBS 차수, List Item 인덱스에 실
   절단 곡선을 투영해 열린 B-rep 곡면을 개별 조각으로 나눕니다. 접힌
   폴리서피스의 절단선 바깥에서 이어지는 면은 같은 조각으로 유지됩니다.
   [Rhino Split 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/split.htm)
+- **B-rep Make2D**는 작업 평면이나 위·정면·오른쪽 보기에서 보이는 모서리와
+  윤곽을 세계 XY 평면의 편집 가능한 곡선으로 만듭니다. 숨은 선은 별도
+  레이어에 표시할 수 있으며 접선 모서리를 포함하는 옵션도 있습니다.
+  [Rhino Make2D 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/make2d.htm)
 - **Fillet edges:** 반지름과 0부터 시작하는 모서리 번호를 입력합니다.
 - **Chamfer edges**는 지정한 모서리의 양쪽 면을 같은 거리만큼 깎습니다.
   거리 단위는 mm이며 모서리 번호를 비워 두면 전체에 적용합니다.
