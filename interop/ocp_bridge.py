@@ -22,7 +22,8 @@ from OCP.BRepOffset import BRepOffset_Skin
 from OCP.BRepOffsetAPI import (BRepOffsetAPI_MakeOffsetShape, BRepOffsetAPI_MakeThickSolid,
                                BRepOffsetAPI_ThruSections)
 from OCP.BRepPrimAPI import (BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder,
-                            BRepPrimAPI_MakeHalfSpace, BRepPrimAPI_MakePrism, BRepPrimAPI_MakeSphere)
+                            BRepPrimAPI_MakeHalfSpace, BRepPrimAPI_MakePrism,
+                            BRepPrimAPI_MakeRevol, BRepPrimAPI_MakeSphere)
 from OCP.BRepTools import BRepTools
 from OCP.BRepBndLib import BRepBndLib
 from OCP.Bnd import Bnd_Box
@@ -38,7 +39,7 @@ from OCP.TopExp import TopExp, TopExp_Explorer
 from OCP.TopLoc import TopLoc_Location
 from OCP.TopoDS import TopoDS, TopoDS_Compound, TopoDS_Iterator, TopoDS_Shape
 from OCP.TopTools import TopTools_FormatVersion_VERSION_3, TopTools_IndexedMapOfShape, TopTools_ListOfShape
-from OCP.gp import gp_Ax2, gp_Dir, gp_Pln, gp_Pnt, gp_Trsf, gp_Vec
+from OCP.gp import gp_Ax1, gp_Ax2, gp_Dir, gp_Pln, gp_Pnt, gp_Trsf, gp_Vec
 
 from common import (BridgeError, MAX_TRIANGLES, MAX_VERTICES, atomic_export,
                     decode_base64, mesh_data, number, point, read_file, records,
@@ -559,6 +560,15 @@ def loft_profiles(inputs, parameters, warnings, document):
     return result
 
 
+def capped_profile(wire, solid, index, warnings):
+    if solid and BRep_Tool.IsClosed_s(wire):
+        face = BRepBuilderAPI_MakeFace(wire, True)
+        if face.IsDone():
+            return valid(face.Face()), True
+        warnings.append(f"Profile {index} is not planar. Its result has open ends.")
+    return wire, False
+
+
 def extrude_curves(inputs, parameters, warnings, document):
     import rhino_bridge
     if not 1 <= len(inputs) <= 64:
@@ -584,15 +594,7 @@ def extrude_curves(inputs, parameters, warnings, document):
         if geometry.get("kind") != "curve":
             raise BridgeError("Extrude needs curve profiles")
         wire = curve_wire(geometry["curve"], scale)
-        base = wire
-        capped = False
-        if solid and BRep_Tool.IsClosed_s(wire):
-            face = BRepBuilderAPI_MakeFace(wire, True)
-            if face.IsDone():
-                base = valid(face.Face())
-                capped = True
-            else:
-                warnings.append(f"Profile {index} is not planar. Its extrusion has open ends.")
+        base, capped = capped_profile(wire, solid, index, warnings)
         if both_sides:
             base = valid(BRepBuilderAPI_Transform(base, shift, True).Shape())
         prism = BRepPrimAPI_MakePrism(base, sweep, True)
@@ -607,6 +609,52 @@ def extrude_curves(inputs, parameters, warnings, document):
 
     deflection = parameters.get("deflection", 0.05)
     objects = [shape_record(piece, f"Extruded profile {index}", deflection)
+               for index, piece in enumerate(pieces, 1)]
+    result = pieces[0] if len(pieces) == 1 else compound(pieces)
+    return {"objects": objects, "warnings": warnings, "metrics": metrics(result)}
+
+
+def revolve_curves(inputs, parameters, warnings, document):
+    import rhino_bridge
+    if not 1 <= len(inputs) <= 64:
+        raise BridgeError("Revolve requires 1–64 profile curves")
+    start = number(parameters.get("start_angle", 0), "start angle") % 360
+    sweep = number(parameters.get("sweep_angle", 360), "sweep angle")
+    if not 1e-9 <= abs(sweep) <= 360:
+        raise BridgeError("Revolve needs a nonzero sweep of at most 360 degrees")
+    solid = parameters.get("solid", False)
+    if type(solid) is not bool:
+        raise BridgeError("Revolve solid option must be boolean")
+    origin = gp_Pnt(*xyz(point(parameters.get("origin", ZERO))))
+    direction = gp_Dir(*xyz(vector(parameters.get("direction", Z))))
+    axis = gp_Ax1(origin, direction)
+    sweep_axis = axis if sweep > 0 else axis.Reversed()
+    rotation = gp_Trsf()
+    if start:
+        rotation.SetRotation(axis, math.radians(start))
+    scale = rhino_bridge.unit_scale_to_mm(document, warnings)
+
+    pieces = []
+    for index, record in enumerate(inputs, 1):
+        geometry = record["geometry"]
+        if geometry.get("kind") != "curve":
+            raise BridgeError("Revolve needs curve profiles")
+        wire = curve_wire(geometry["curve"], scale)
+        base, capped = capped_profile(wire, solid, index, warnings)
+        if start:
+            base = valid(BRepBuilderAPI_Transform(base, rotation, True).Shape())
+        revolved = BRepPrimAPI_MakeRevol(base, sweep_axis, math.radians(abs(sweep)), True)
+        if not revolved.IsDone():
+            raise BridgeError(f"OpenCascade could not revolve profile {index} around this axis")
+        piece = valid(revolved.Shape())
+        if next(explore(piece, TopAbs_FACE), None) is None:
+            raise BridgeError(f"Profile {index} produced no revolved surface")
+        if capped and next(explore(piece, TopAbs_SOLID), None) is None:
+            raise BridgeError(f"Profile {index} could not form a closed revolved solid")
+        pieces.append(piece)
+
+    deflection = parameters.get("deflection", 0.05)
+    objects = [shape_record(piece, f"Revolved profile {index}", deflection)
                for index, piece in enumerate(pieces, 1)]
     result = pieces[0] if len(pieces) == 1 else compound(pieces)
     return {"objects": objects, "warnings": warnings, "metrics": metrics(result)}
@@ -649,6 +697,8 @@ def brep(request):
         shape = loft_profiles(inputs, parameters, warnings, request.get("document"))
     elif operation == "extrude_curve":
         return extrude_curves(inputs, parameters, warnings, request.get("document"))
+    elif operation == "revolve_curve":
+        return revolve_curves(inputs, parameters, warnings, request.get("document"))
     elif operation in ("trim", "split_plane"):
         if len(inputs) != 1:
             raise BridgeError("Plane trim requires one object" if operation == "trim" else "Plane split requires one closed solid")

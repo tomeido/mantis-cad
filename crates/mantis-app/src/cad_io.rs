@@ -93,6 +93,11 @@ pub struct CadIo {
     extrude_solid: bool,
     extrude_both_sides: bool,
     extrude_keep_input: bool,
+    revolve_direction: [f64; 3],
+    revolve_start: f64,
+    revolve_sweep: f64,
+    revolve_solid: bool,
+    revolve_keep_input: bool,
     shell_thickness: f64,
     shell_faces: String,
     height: f64,
@@ -134,6 +139,11 @@ impl Default for CadIo {
             extrude_solid: false,
             extrude_both_sides: false,
             extrude_keep_input: true,
+            revolve_direction: [0., 0., 1.],
+            revolve_start: 0.,
+            revolve_sweep: 360.,
+            revolve_solid: false,
+            revolve_keep_input: true,
             shell_thickness: 1.,
             shell_faces: String::new(),
             height: 10.,
@@ -222,7 +232,7 @@ impl CadIo {
                             ("offset", "Offset surface"), ("shell", "Shell solid"),
                             ("split_plane", "Split solid with plane"), ("split_solid", "Boolean Split"),
                             ("join_surfaces", "Join B-rep surfaces"), ("loft", "B-rep Loft"),
-                            ("extrude_curve", "B-rep Extrude curve")];
+                            ("extrude_curve", "B-rep Extrude curve"), ("revolve_curve", "B-rep Revolve")];
                         egui::ComboBox::from_id_salt("brep_operation").selected_text(OPS[self.operation].1)
                             .show_ui(ui, |ui| { for (index, (_, label)) in OPS.iter().enumerate() {
                                 ui.selectable_value(&mut self.operation, index, *label);
@@ -314,6 +324,18 @@ impl CadIo {
                             ui.checkbox(&mut self.extrude_solid, "Cap closed planar profiles");
                             ui.checkbox(&mut self.extrude_keep_input, "Keep input visible");
                         }
+                        if operation == "revolve_curve" {
+                            vector_ui(ui, "Axis origin", &mut self.origin);
+                            vector_ui(ui, "Axis direction", &mut self.revolve_direction);
+                            ui.horizontal(|ui| {
+                                ui.label("Start angle");
+                                ui.add(egui::DragValue::new(&mut self.revolve_start).suffix("°"));
+                                ui.label("Sweep");
+                                ui.add(egui::DragValue::new(&mut self.revolve_sweep).range(-360.0..=360.0).suffix("°"));
+                            });
+                            ui.checkbox(&mut self.revolve_solid, "Create solid from closed profiles");
+                            ui.checkbox(&mut self.revolve_keep_input, "Keep input visible");
+                        }
                         ui.weak("Creates an independent result with an exact B-rep and a mesh preview. Mesh inputs become faceted B-reps.");
                         if ui.add_enabled(doc.editable(), egui::Button::new("Run B-rep operation")).clicked() {
                             let records = if self.operation <= 2 { Ok((Vec::new(), None)) }
@@ -340,14 +362,20 @@ impl CadIo {
                                     let create_solid = match operation {
                                         "loft" => self.loft_solid,
                                         "extrude_curve" => self.extrude_solid,
+                                        "revolve_curve" => self.revolve_solid,
                                         _ => self.offset_solid,
                                     };
-                                    let direction = if operation == "extrude_curve" { self.extrude_direction } else { self.normal };
+                                    let direction = match operation {
+                                        "extrude_curve" => self.extrude_direction,
+                                        "revolve_curve" => self.revolve_direction,
+                                        _ => self.normal,
+                                    };
                                     let parameters = json!({"origin": xyz(self.origin), "center":xyz(self.origin),
                                         "size":xyz(self.size), "direction":xyz(direction), "normal":xyz(self.normal),
                                         "radius":self.radius, "distance":distance, "height":self.height,
                                         "tolerance":tolerance, "corner":if self.offset_round {"round"} else {"sharp"},
                                         "solid":create_solid, "ruled":self.loft_ruled, "both_sides":self.extrude_both_sides,
+                                        "start_angle":self.revolve_start, "sweep_angle":self.revolve_sweep,
                                         "thickness":self.shell_thickness,
                                         "keep":if self.keep_positive {"positive"} else {"negative"}, (index_key):indices});
                                     let request = json!({"operation":operation,"objects":objects,"document":document,"parameters":parameters});
@@ -357,6 +385,7 @@ impl CadIo {
                                         "join_surfaces" => !self.join_keep_input,
                                         "loft" => !self.loft_keep_input,
                                         "extrude_curve" => !self.extrude_keep_input,
+                                        "revolve_curve" => !self.revolve_keep_input,
                                         _ => self.operation >= 3,
                                     };
                                     let hide = if hide_input { selection.iter().copied().collect() } else { Vec::new() };

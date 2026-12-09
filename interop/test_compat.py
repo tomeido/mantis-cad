@@ -592,6 +592,39 @@ class CompatibilityTests(unittest.TestCase):
         self.assertEqual(open_ends["metrics"]["volume"], 0)
         self.assertTrue(any("open ends" in warning for warning in open_ends["warnings"]))
 
+    def test_brep_revolve_supports_a_shifted_horizontal_axis_and_step_round_trip(self):
+        profile = {"geometry": {"kind": "curve", "curve": {"Polyline": {
+            "points": [p(5, -2), p(5, -1), p(8, -1), p(8, -2)], "closed": True,
+        }}}}
+        result = ocp.brep({"operation": "revolve_curve", "objects": [profile], "parameters": {
+            "origin": p(5, -3), "direction": p(1), "solid": True,
+        }})
+        self.assertEqual(len(result["objects"]), 1)
+        self.assertAlmostEqual(result["metrics"]["volume"], 9 * math.pi, places=6)
+        target = self.root / "revolved.step"
+        ocp.export_step({"path": str(target), "objects": result["objects"]})
+        imported = ocp.import_step({"path": str(target)})
+        self.assertAlmostEqual(imported["metrics"]["volume"], 9 * math.pi, places=6)
+
+    def test_brep_revolve_respects_start_angle_signed_sweep_and_open_profiles(self):
+        profile = {"geometry": {"kind": "curve", "curve": {"Polyline": {
+            "points": [p(1), p(2), p(2, 0, 3), p(1, 0, 3)], "closed": True,
+        }}}}
+        request = {"operation": "revolve_curve", "objects": [profile]}
+        sector = ocp.brep(dict(request, parameters={"start_angle": 90, "sweep_angle": -90, "solid": True}))
+        self.assertAlmostEqual(sector["metrics"]["volume"], 9 * math.pi / 4, places=6)
+        vertices = sector["objects"][0]["geometry"]["mesh"]["positions"]
+        for axis in ("x", "y"):
+            self.assertGreaterEqual(min(v[axis] for v in vertices), -1e-9)
+            self.assertAlmostEqual(max(v[axis] for v in vertices), 2)
+
+        line = {"geometry": {"kind": "curve", "curve": {"Line": {"a": p(2), "b": p(2, 0, 3)}}}}
+        shell = ocp.brep(dict(request, objects=[line]))
+        self.assertEqual(shell["metrics"]["volume"], 0)
+        self.assertAlmostEqual(shell["metrics"]["area"], 12 * math.pi, places=6)
+        with self.assertRaisesRegex(common.BridgeError, "nonzero sweep"):
+            ocp.brep(dict(request, parameters={"sweep_angle": 0}))
+
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
         bridge.export_3dm({"path": str(path), "objects": [self.box()]})
