@@ -2077,7 +2077,7 @@ class CompatibilityTests(unittest.TestCase):
         source["layer"] = "Design"
         parameters = {"u_index": 2, "v_index": 1, "offset": p(.5, 1.25, .75),
                       "offset_directions": "surface"}
-        request = {"operation": "edit_surface_control_point", "objects": [source], "parameters": parameters}
+        request = {"operation": "edit_surface_control_point_uvn", "objects": [source], "parameters": parameters}
         result = ocp.brep(request)
         record, = result["objects"]
         self.assertEqual(record["layer"], "Design")
