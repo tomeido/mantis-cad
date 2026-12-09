@@ -661,6 +661,59 @@ class CompatibilityTests(unittest.TestCase):
         with self.assertRaisesRegex(common.BridgeError, "corner transition"):
             ocp.brep(dict(request, parameters={"transition": "invalid"}))
 
+    def test_cap_planar_holes_keeps_the_bore_of_an_open_tube_and_round_trips_step(self):
+        from OCP.BRepAdaptor import BRepAdaptor_Surface
+        from OCP.GeomAbs import GeomAbs_Cylinder
+
+        outer = ocp.BRepPrimAPI_MakeCylinder(3., 4.).Shape()
+        inner = ocp.BRepPrimAPI_MakeCylinder(1., 4.).Shape()
+        tube = ocp.BRepAlgoAPI_Cut(outer, inner).Shape()
+        walls = [face for face in ocp.explore(tube, ocp.TopAbs_FACE)
+                 if BRepAdaptor_Surface(ocp.TopoDS.Face_s(face)).GetType() == GeomAbs_Cylinder]
+        self.assertEqual(len(walls), 2)
+        source = ocp.shape_record(ocp.compound(walls), "Open tube")
+        result = ocp.brep({"operation": "cap_planar_holes", "objects": [source]})
+        self.assertEqual(result["metrics"]["faces"], 4)
+        self.assertAlmostEqual(result["metrics"]["volume"], 32 * math.pi, places=6)
+        shape = ocp.shape_from_record(result["objects"][0], [])
+        self.assertEqual(shape.ShapeType(), ocp.TopAbs_SOLID)
+        path = self.root / "capped-tube.step"
+        ocp.export_step({"path": str(path), "objects": result["objects"]})
+        self.assertAlmostEqual(ocp.import_step({"path": str(path)})["metrics"]["volume"],
+                               32 * math.pi, places=6)
+
+    def test_cap_planar_holes_fills_a_flat_ring_without_duplicating_its_surface(self):
+        plane = ocp.gp_Pln(ocp.gp_Pnt(0, 0, 0), ocp.gp_Dir(0, 0, 1))
+        outer = ocp.BRepBuilderAPI_MakeFace(plane, -3, 3, -3, 3).Face()
+        inner = ocp.BRepBuilderAPI_MakeFace(plane, -1, 1, -1, 1).Face()
+        ring = ocp.BRepAlgoAPI_Cut(outer, inner).Shape()
+        result = ocp.brep({"operation": "cap_planar_holes",
+                           "objects": [ocp.shape_record(ring, "Flat ring")]})
+        self.assertEqual(result["metrics"]["faces"], 2)
+        self.assertAlmostEqual(result["metrics"]["area"], 36)
+        self.assertEqual(result["metrics"]["volume"], 0)
+        with self.assertRaisesRegex(common.BridgeError, "no planar opening"):
+            ocp.brep({"operation": "cap_planar_holes", "objects": result["objects"]})
+
+    def test_cap_planar_holes_keeps_nonplanar_boundaries_and_other_selected_objects(self):
+        from OCP.BRepFill import BRepFill
+
+        solid = self.box(origin=p(20, 0, 0))
+        box = ocp.shape_from_record(self.box(), [])
+        side_faces = list(ocp.explore(box, ocp.TopAbs_FACE))[:-1]
+        first = ocp.BRepBuilderAPI_MakeEdge(ocp.gp_Pnt(10, 0, 0), ocp.gp_Pnt(12, 0, 0)).Edge()
+        second = ocp.BRepBuilderAPI_MakeEdge(ocp.gp_Pnt(10, 2, 0), ocp.gp_Pnt(12, 2, 2)).Edge()
+        twisted = BRepFill.Face_s(first, second)
+        source = ocp.shape_record(ocp.compound([ocp.sew_faces(side_faces, False), twisted]),
+                                  "Open box and ruled face")
+        result = ocp.brep({"operation": "cap_planar_holes", "objects": [source, solid]})
+        self.assertEqual(len(result["objects"]), 1)
+        self.assertEqual(result["unchanged_objects"], [1])
+        self.assertEqual(result["metrics"]["faces"], 7)
+        self.assertAlmostEqual(result["metrics"]["volume"], 24)
+        self.assertTrue(any("Nonplanar" in warning for warning in result["warnings"]))
+        self.assertTrue(any("Object 2" in warning for warning in result["warnings"]))
+
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
         bridge.export_3dm({"path": str(path), "objects": [self.box()]})

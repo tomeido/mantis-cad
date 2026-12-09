@@ -9,7 +9,7 @@ import math
 from OCP.BRep import BRep_Builder, BRep_Tool
 from OCP.BRepAlgoAPI import (BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse,
                             BRepAlgoAPI_Splitter)
-from OCP.BRepBuilderAPI import (BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace,
+from OCP.BRepBuilderAPI import (BRepBuilderAPI_FindPlane, BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace,
                                BRepBuilderAPI_MakePolygon, BRepBuilderAPI_MakeSolid,
                                BRepBuilderAPI_MakeVertex, BRepBuilderAPI_MakeWire,
                                BRepBuilderAPI_RightCorner, BRepBuilderAPI_RoundCorner,
@@ -33,10 +33,12 @@ from OCP.GProp import GProp_GProps
 from OCP.Geom import Geom_BSplineCurve
 from OCP.GeomAbs import GeomAbs_Arc, GeomAbs_Intersection
 from OCP.IFSelect import IFSelect_RetDone
+from OCP.ShapeAnalysis import ShapeAnalysis_FreeBounds
 from OCP.STEPControl import STEPControl_AsIs, STEPControl_Reader, STEPControl_Writer
 from OCP.TColgp import TColgp_Array1OfPnt
 from OCP.TColStd import TColStd_Array1OfInteger, TColStd_Array1OfReal
-from OCP.TopAbs import TopAbs_COMPOUND, TopAbs_EDGE, TopAbs_FACE, TopAbs_REVERSED, TopAbs_SHELL, TopAbs_SOLID
+from OCP.TopAbs import (TopAbs_COMPOUND, TopAbs_EDGE, TopAbs_FACE, TopAbs_REVERSED,
+                        TopAbs_SHELL, TopAbs_SOLID, TopAbs_WIRE)
 from OCP.TopExp import TopExp, TopExp_Explorer
 from OCP.TopLoc import TopLoc_Location
 from OCP.TopoDS import TopoDS, TopoDS_Compound, TopoDS_Iterator, TopoDS_Shape
@@ -441,6 +443,32 @@ def split_closed_solid(inputs, parameters, warnings, document):
     return {"objects": objects, "warnings": warnings, "metrics": metrics(result)}
 
 
+def shape_parts(shape):
+    pending = [shape]
+    while pending:
+        part = pending.pop()
+        if part.ShapeType() != TopAbs_COMPOUND:
+            yield part
+            continue
+        children = TopoDS_Iterator(part)
+        components = []
+        while children.More():
+            components.append(children.Value())
+            children.Next()
+        pending.extend(reversed(components))
+
+
+def joined_surface_parts(shape):
+    for part in shape_parts(valid(shape)):
+        kind = part.ShapeType()
+        if kind == TopAbs_SHELL:
+            yield solid_from_shell(part) if BRep_Tool.IsClosed_s(part) else part
+        elif kind == TopAbs_FACE:
+            yield part
+        else:
+            raise BridgeError("Sewing produced a part without surfaces")
+
+
 def join_open_surfaces(inputs, parameters, warnings, document):
     if not 2 <= len(inputs) <= 64:
         raise BridgeError("Join surfaces requires 2–64 open B-rep objects")
@@ -455,25 +483,7 @@ def join_open_surfaces(inputs, parameters, warnings, document):
     if sewing.NbMultipleEdges() or sewing.NbDeletedFaces():
         raise BridgeError("Join would create non-manifold edges or discard faces")
 
-    parts = []
-    pending = [valid(sewing.SewedShape())]
-    while pending:
-        shape = pending.pop()
-        kind = shape.ShapeType()
-        if kind == TopAbs_COMPOUND:
-            children = TopoDS_Iterator(shape)
-            components = []
-            while children.More():
-                components.append(children.Value())
-                children.Next()
-            pending.extend(reversed(components))
-        elif kind == TopAbs_SHELL:
-            parts.append(solid_from_shell(shape) if BRep_Tool.IsClosed_s(shape) else shape)
-        elif kind == TopAbs_FACE:
-            parts.append(shape)
-        else:
-            raise BridgeError("Join produced a part without surfaces")
-
+    parts = list(joined_surface_parts(sewing.SewedShape()))
     result = parts[0] if len(parts) == 1 else compound(parts)
     source_faces = sum(1 for shape in shapes for _ in explore(shape, TopAbs_FACE))
     if sum(1 for _ in explore(result, TopAbs_FACE)) != source_faces:
@@ -482,6 +492,116 @@ def join_open_surfaces(inputs, parameters, warnings, document):
     objects = [shape_record(piece, f"Join surface result {index}", deflection)
                for index, piece in enumerate(parts, 1)]
     return {"objects": objects, "warnings": warnings, "metrics": metrics(result)}
+
+
+def surface_area(shape):
+    props = GProp_GProps()
+    BRepGProp.SurfaceProperties_s(shape, props, 1e-9, False)
+    return props.Mass()
+
+
+def capped_openings(source, tolerance, warnings):
+    free = ShapeAnalysis_FreeBounds(source, False, True, False)
+    boundaries = list(explore(free.GetClosedWires(), TopAbs_WIRE))
+    loops = []
+    for boundary in boundaries:
+        wire = TopoDS.Wire_s(boundary)
+        plane = BRepBuilderAPI_FindPlane(wire)
+        if not plane.Found():
+            continue
+        builder = BRepBuilderAPI_MakeFace(wire, True)
+        if not builder.IsDone() or not BRepCheck_Analyzer(builder.Face()).IsValid():
+            continue
+        face = builder.Face()
+        box = Bnd_Box()
+        BRepBndLib.Add_s(face, box, False)
+        loops.append((surface_area(face), plane.Plane().Pln(), box, face))
+    loops.sort(key=lambda loop: loop[0], reverse=True)
+    parents = {}
+    holes = [[] for _ in loops]
+    for index, (area, plane, box, face) in enumerate(loops):
+        area_tolerance = max(1e-14, area * 1e-8)
+        for parent in range(index - 1, -1, -1):
+            _, support, outer_box, outer = loops[parent]
+            if (box.IsOut(outer_box) or support.Distance(plane.Location()) > tolerance or
+                    not support.Axis().Direction().IsParallel(plane.Axis().Direction(), 1e-7)):
+                continue
+            common = BRepAlgoAPI_Common(outer, face)
+            if not common.IsDone():
+                raise BridgeError("OpenCascade could not classify coplanar cap boundaries")
+            overlap = surface_area(common.Shape())
+            if abs(overlap - area) <= area_tolerance:
+                parents[index] = parent
+                holes[parent].append(face)
+                break
+            if overlap > area_tolerance:
+                raise BridgeError("Planar cap boundaries overlap without forming nested holes")
+
+    caps, capped_loops = [], set()
+    for index, (_, _, _, face) in enumerate(loops):
+        if parents.get(index) in capped_loops:
+            continue
+        for hole in holes[index]:
+            cut = BRepAlgoAPI_Cut(face, hole)
+            if not cut.IsDone():
+                raise BridgeError("OpenCascade could not trim an inner cap boundary")
+            face = cut.Shape()
+        pieces = list(explore(face, TopAbs_FACE))
+        if len(pieces) != 1:
+            raise BridgeError("Planar cap boundaries could not form a single trimmed face")
+        face = valid(pieces[0])
+        covered = BRepAlgoAPI_Common(source, face)
+        if not covered.IsDone():
+            raise BridgeError("OpenCascade could not check a cap against existing faces")
+        if surface_area(covered.Shape()) <= max(1e-14, surface_area(face) * 1e-8):
+            caps.append(face)
+            capped_loops.add(index)
+    if caps and (next(explore(free.GetOpenWires(), TopAbs_WIRE), None) is not None or
+                 len(boundaries) != len(loops)):
+        warnings.append("Nonplanar or open boundary loops were left uncapped")
+    return caps
+
+
+def cap_planar_holes(inputs, parameters, warnings, document):
+    if not 1 <= len(inputs) <= 64:
+        raise BridgeError("Cap Planar Holes requires 1–64 B-rep objects")
+    tolerance = number(parameters.get("tolerance", 1e-5), "cap tolerance", positive=True)
+    deflection = parameters.get("deflection", 0.05)
+    objects, parts, unchanged = [], [], []
+    for index, record in enumerate(inputs):
+        source = shape_from_record(record, warnings, document)
+        untouched, surfaces = [], []
+        for part in shape_parts(source):
+            (surfaces if part.ShapeType() in (TopAbs_SHELL, TopAbs_FACE) else untouched).append(part)
+        surface = surfaces[0] if len(surfaces) == 1 else compound(surfaces)
+        caps = capped_openings(surface, tolerance, warnings) if surfaces else []
+        if not caps:
+            unchanged.append(index)
+            warnings.append(f"Object {index + 1} has no planar opening that can be capped")
+            continue
+        sewing = sew_shapes([*surfaces, *caps], tolerance)
+        if sewing.NbMultipleEdges() or sewing.NbDeletedFaces():
+            raise BridgeError("Cap Planar Holes would create non-manifold edges or discard faces")
+        sewn = list(joined_surface_parts(sewing.SewedShape()))
+        face_count = sum(1 for part in sewn for _ in explore(part, TopAbs_FACE))
+        if face_count != len(caps) + sum(1 for _ in explore(surface, TopAbs_FACE)):
+            raise BridgeError("Cap Planar Holes did not preserve every face")
+        free_edges = TopTools_IndexedMapOfShape()
+        for edge_index in range(1, sewing.NbFreeEdges() + 1):
+            free_edges.Add(sewing.FreeEdge(edge_index))
+        for cap in caps:
+            joined = sewing.Modified(cap) if sewing.IsModified(cap) else cap
+            if any(free_edges.Contains(edge) for edge in unique_edges(joined)):
+                raise BridgeError("A planar cap could not be joined to its entire opening")
+        result_parts = [*untouched, *sewn]
+        result = result_parts[0] if len(result_parts) == 1 else compound(result_parts)
+        name = record.get("name") or f"B-rep {index + 1}"
+        objects.append(shape_record(result, f"Capped {name}"[:1024], deflection))
+        parts.append(result)
+    if not objects:
+        raise BridgeError("The selected objects have no planar opening that can be capped")
+    return {"objects": objects, "unchanged_objects": unchanged, "warnings": warnings,
+            "metrics": metrics(compound(parts))}
 
 
 def profile_edges(curve):
@@ -755,6 +875,8 @@ def brep(request):
         return revolve_curves(inputs, parameters, warnings, request.get("document"))
     elif operation == "sweep_one":
         shape = sweep_one_rail(inputs, parameters, warnings, request.get("document"))
+    elif operation == "cap_planar_holes":
+        return cap_planar_holes(inputs, parameters, warnings, request.get("document"))
     elif operation in ("trim", "split_plane"):
         if len(inputs) != 1:
             raise BridgeError("Plane trim requires one object" if operation == "trim" else "Plane split requires one closed solid")

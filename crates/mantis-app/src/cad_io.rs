@@ -29,6 +29,8 @@ struct BridgeResponse {
     #[serde(default)]
     objects: Vec<GeometryRecord>,
     #[serde(default)]
+    unchanged_objects: Vec<usize>,
+    #[serde(default)]
     warnings: Vec<String>,
     #[serde(default)]
     document: Option<Json>,
@@ -105,6 +107,8 @@ pub struct CadIo {
     sweep_perpendicular: bool,
     sweep_solid: bool,
     sweep_keep_input: bool,
+    cap_tolerance: f64,
+    cap_keep_input: bool,
     shell_thickness: f64,
     shell_faces: String,
     height: f64,
@@ -158,6 +162,8 @@ impl Default for CadIo {
             sweep_perpendicular: false,
             sweep_solid: false,
             sweep_keep_input: true,
+            cap_tolerance: 0.00001,
+            cap_keep_input: false,
             shell_thickness: 1.,
             shell_faces: String::new(),
             height: 10.,
@@ -247,7 +253,7 @@ impl CadIo {
                             ("split_plane", "Split solid with plane"), ("split_solid", "Boolean Split"),
                             ("join_surfaces", "Join B-rep surfaces"), ("loft", "B-rep Loft"),
                             ("extrude_curve", "B-rep Extrude curve"), ("revolve_curve", "B-rep Revolve"),
-                            ("sweep_one", "B-rep Sweep 1 Rail")];
+                            ("sweep_one", "B-rep Sweep 1 Rail"), ("cap_planar_holes", "Cap Planar Holes")];
                         const SWEEP_TRANSITIONS: &[(&str, &str)] = &[
                             ("miter", "Miter"), ("round", "Round"), ("transformed", "Transformed")
                         ];
@@ -378,9 +384,21 @@ impl CadIo {
                             ui.checkbox(&mut self.sweep_solid, "Cap closed profiles");
                             ui.checkbox(&mut self.sweep_keep_input, "Keep input visible");
                         }
+                        if operation == "cap_planar_holes" {
+                            ui.horizontal(|ui| {
+                                ui.label("Boundary tolerance");
+                                ui.add(egui::DragValue::new(&mut self.cap_tolerance).speed(0.00001).range(0.000001..=1e6));
+                            });
+                            ui.checkbox(&mut self.cap_keep_input, "Keep input visible");
+                        }
                         ui.weak("Creates an independent result with an exact B-rep and a mesh preview. Mesh inputs become faceted B-reps.");
                         if ui.add_enabled(doc.editable(), egui::Button::new("Run B-rep operation")).clicked() {
+                            let mut owners = Vec::new();
                             let records = if self.operation <= 2 { Ok((Vec::new(), None)) }
+                                else if operation == "cap_planar_holes" {
+                                    collect_geometry_records(doc, Some(selection), None, Some(&mut owners))
+                                        .map(|(objects, document, _)| (objects, document))
+                                }
                                 else { collect_records(doc, Some(selection)) };
                             let indices = match operation {
                                 "fillet" | "chamfer" => parse_indices(&self.edges, "edge"),
@@ -400,6 +418,7 @@ impl CadIo {
                                         "join_surfaces" => self.join_tolerance,
                                         "loft" => self.loft_tolerance,
                                         "sweep_one" => self.sweep_tolerance,
+                                        "cap_planar_holes" => self.cap_tolerance,
                                         _ => 0.00001,
                                     };
                                     let create_solid = match operation {
@@ -434,9 +453,14 @@ impl CadIo {
                                         "extrude_curve" => !self.extrude_keep_input,
                                         "revolve_curve" => !self.revolve_keep_input,
                                         "sweep_one" => !self.sweep_keep_input,
+                                        "cap_planar_holes" => !self.cap_keep_input,
                                         _ => self.operation >= 3,
                                     };
-                                    let hide = if hide_input { selection.iter().copied().collect() } else { Vec::new() };
+                                    let hide = if !hide_input { Vec::new() } else if operation == "cap_planar_holes" {
+                                        owners
+                                    } else {
+                                        selection.iter().copied().collect()
+                                    };
                                     self.start(workspace, hide, JobContext::Brep(revision), move |cancel| bridge("brep", request, cancel).map(Outcome::Geometry));
                                 }
                                 Err(error) => self.status = error,
@@ -538,7 +562,22 @@ impl CadIo {
                         )
                     })
                     .unwrap_or_default();
-                match insert_records(doc, response.objects, response.document, &job.hide) {
+                let mut hide = job.hide.clone();
+                if !hide.is_empty() && !response.unchanged_objects.is_empty() {
+                    let retained = response
+                        .unchanged_objects
+                        .iter()
+                        .map(|&index| hide.get(index).copied())
+                        .collect::<Option<BTreeSet<_>>>();
+                    let Some(retained) = retained else {
+                        self.status =
+                            "CAD worker returned an invalid unchanged object index.".into();
+                        return None;
+                    };
+                    // One graph node can emit several objects, including uncapped ones.
+                    hide.retain(|id| !retained.contains(id));
+                }
+                match insert_records(doc, response.objects, response.document, &hide) {
                     Ok(ids) => {
                         self.status = format!("Added {} CAD object(s).{summary}", ids.len());
                         Some(ids)
@@ -703,7 +742,7 @@ fn prepare_geometry_export(
 ) -> Result<ExportPayload, String> {
     let mut layers = BTreeMap::new();
     let (objects, document, blocks) =
-        collect_geometry_records(doc, selected, rhino.then_some(&mut layers))?;
+        collect_geometry_records(doc, selected, rhino.then_some(&mut layers), None)?;
     Ok(ExportPayload::Geometry {
         objects,
         document,
@@ -921,7 +960,7 @@ fn collect_records(
     doc: &mut Document,
     selected: Option<&BTreeSet<NodeId>>,
 ) -> Result<(Vec<GeometryRecord>, Option<Json>), String> {
-    let (objects, document, _) = collect_geometry_records(doc, selected, None)?;
+    let (objects, document, _) = collect_geometry_records(doc, selected, None, None)?;
     Ok((objects, document))
 }
 
@@ -929,6 +968,7 @@ fn collect_geometry_records(
     doc: &mut Document,
     selected: Option<&BTreeSet<NodeId>>,
     mut layer_styles: Option<&mut BTreeMap<String, ExportLayer>>,
+    mut owners: Option<&mut Vec<NodeId>>,
 ) -> Result<(Vec<GeometryRecord>, Option<Json>, block_export::Blocks), String> {
     doc.evaluate();
     if selected.is_some_and(BTreeSet::is_empty) {
@@ -1001,6 +1041,9 @@ fn collect_geometry_records(
                     collect_value(value, &node.type_name, &mut objects, &mut budget, 0)?;
                 }
             }
+        }
+        if let Some(owners) = owners.as_deref_mut() {
+            owners.extend(std::iter::repeat_n(node.id, objects.len() - start));
         }
         if let Some(styles) = layer_styles
             .as_deref_mut()
@@ -1672,6 +1715,35 @@ mod tests {
         });
         ui.poll(&mut d, "one");
         assert_eq!(ui.status, "Saved file.3dm");
+    }
+    #[test]
+    fn cap_keeps_the_original_node_when_one_of_its_objects_is_unchanged() {
+        let mut d = doc();
+        let ids = insert_records(&mut d, vec![record(), record()], None, &[]).unwrap();
+        let mut owners = Vec::new();
+        collect_geometry_records(&mut d, Some(&ids), None, Some(&mut owners)).unwrap();
+        let (sender, receiver) = mpsc::channel();
+        sender
+            .send(Ok(Outcome::Geometry(BridgeResponse {
+                objects: vec![record(), record()],
+                unchanged_objects: vec![1],
+                ..Default::default()
+            })))
+            .unwrap();
+        let mut ui = CadIo {
+            job: Some(Job {
+                receiver,
+                cancel: Arc::new(AtomicBool::new(false)),
+                workspace: "one".into(),
+                hide: vec![owners[1], owners[0], owners[0]],
+                context: JobContext::Brep(graph_revision(&d.graph).unwrap()),
+            }),
+            ..Default::default()
+        };
+        let added = ui.poll(&mut d, "one").unwrap();
+        assert_eq!(added.len(), 2);
+        assert!(d.graph.nodes[&owners[0]].preview());
+        assert!(!d.graph.nodes[&owners[1]].preview());
     }
     #[test]
     fn metadata_is_shared_and_geometry_budget_precedes_deep_copy() {
