@@ -38,11 +38,11 @@ from OCP.Bnd import Bnd_Box
 from OCP.GProp import GProp_GProps
 from OCP.Geom import Geom_BezierSurface, Geom_BSplineCurve, Geom_BSplineSurface, Geom_TrimmedCurve
 from OCP.GeomAPI import GeomAPI_PointsToBSplineSurface, GeomAPI_ProjectPointOnCurve
-from OCP.GeomAbs import (GeomAbs_Arc, GeomAbs_BSplineCurve, GeomAbs_BSplineSurface, GeomAbs_C1,
+from OCP.GeomAbs import (GeomAbs_Arc, GeomAbs_BSplineCurve, GeomAbs_BSplineSurface, GeomAbs_C0, GeomAbs_C1,
                          GeomAbs_Circle, GeomAbs_Cone, GeomAbs_Cylinder, GeomAbs_Intersection,
                          GeomAbs_Line, GeomAbs_OffsetCurve, GeomAbs_Plane,
                          GeomAbs_Sphere, GeomAbs_SurfaceOfExtrusion, GeomAbs_Torus)
-from OCP.GeomConvert import GeomConvert, GeomConvert_CompCurveToBSplineCurve
+from OCP.GeomConvert import GeomConvert, GeomConvert_ApproxSurface, GeomConvert_CompCurveToBSplineCurve
 from OCP.GeomFill import GeomFill_BSplineCurves, GeomFill_StretchStyle
 from OCP.HLRAlgo import HLRAlgo_Projector
 from OCP.HLRBRep import HLRBRep_Algo, HLRBRep_HLRToShape
@@ -1005,6 +1005,32 @@ def elevate_surface_degree(inputs, parameters, warnings, document):
         raise BridgeError("The refined surface would exceed the control-point limit")
     surface.IncreaseDegree(new_u, new_v)
     return refined_nurbs_result(face, surface, inputs[0], parameters, warnings)
+
+
+def refit_nurbs_surface(inputs, parameters, warnings, document):
+    face, surface = standalone_nurbs_face(inputs, warnings, document, "Refit Surface")
+    tolerance = number(parameters.get("tolerance", .01), "surface refit tolerance", positive=True)
+    degrees = [parameters.get(f"degree_{axis}", 3) for axis in ("u", "v")]
+    if any(type(degree) is not int or not 1 <= degree <= 11 for degree in degrees):
+        raise BridgeError("Surface refit maximum degrees must be integers between 1 and 11")
+    continuity = [GeomAbs_C0 if degree < 3 else GeomAbs_C1 for degree in degrees]
+    try:
+        fit = GeomConvert_ApproxSurface(surface, tolerance, *continuity, *degrees, 48, 3)
+    except RuntimeError as error:
+        raise BridgeError("OpenCascade could not refit the surface with the requested degrees") from error
+    if not fit.IsDone() or not fit.HasResult():
+        raise BridgeError("Refitting the surface did not reach the requested tolerance")
+    deviation = fit.MaxError()
+    if not math.isfinite(deviation) or not 0 <= deviation <= tolerance:
+        raise BridgeError("Refitting the surface did not reach the requested tolerance")
+    fitted = fit.Surface()
+    before = surface.NbUPoles() * surface.NbVPoles()
+    after = fitted.NbUPoles() * fitted.NbVPoles()
+    if after >= before:
+        raise BridgeError("Refitting at this tolerance did not reduce the number of control points")
+    result = refined_nurbs_result(face, fitted, inputs[0], parameters, warnings)
+    result["metrics"]["surface_refit"] = {"before": before, "after": after, "deviation": deviation}
+    return result
 
 
 def elevate_curve_degree(inputs, parameters, warnings):
@@ -2693,6 +2719,8 @@ def brep(request):
         return insert_surface_knots(inputs, parameters, warnings, request.get("document"))
     elif operation == "elevate_surface_degree":
         return elevate_surface_degree(inputs, parameters, warnings, request.get("document"))
+    elif operation == "refit_nurbs_surface":
+        return refit_nurbs_surface(inputs, parameters, warnings, request.get("document"))
     elif operation == "elevate_curve_degree":
         return elevate_curve_degree(inputs, parameters, warnings)
     elif operation == "remove_curve_knot":
