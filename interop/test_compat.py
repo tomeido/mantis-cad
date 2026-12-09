@@ -1762,6 +1762,30 @@ class CompatibilityTests(unittest.TestCase):
         with self.assertRaisesRegex(common.BridgeError, "cannot be removed within the requested tolerance"):
             ocp.brep(dict(request, objects=[{"geometry": {"kind": "curve", "curve": bent}}]))
 
+    def test_remove_surface_knots_reverses_rational_uv_refinement(self):
+        original = self.quarter_annulus_surface()
+        refined, = ocp.brep({"operation": "insert_surface_knots", "objects": [original],
+                            "parameters": {"u": .34, "v": .61}})["objects"]
+        request = {"operation": "remove_surface_knots", "objects": [refined],
+                   "parameters": {"u": .31, "v": .65, "tolerance": 1e-8}}
+        restored, = ocp.brep(request)["objects"]
+        self.assertEqual((restored["name"], restored["layer"]), (original["name"], original["layer"]))
+        source, edited = [ocp.BRep_Tool.Surface_s(ocp.TopoDS.Face_s(ocp.decode_shape(record["source"]["data"])))
+                          for record in (original, restored)]
+        self.assertEqual((edited.NbUPoles(), edited.NbVPoles()), (source.NbUPoles(), source.NbVPoles()))
+        self.assertEqual(edited.Bounds(), source.Bounds())
+        u0, u1, v0, v1 = source.Bounds()
+        for u in (u0, u0 + .34 * (u1 - u0), u1):
+            for v in (v0, v0 + .61 * (v1 - v0), v1):
+                self.assertLess(edited.Value(u, v).Distance(source.Value(u, v)), 1e-12)
+        parameters = dict(request["parameters"], iso_direction="u")
+        single, = ocp.brep(dict(request, parameters=parameters))["objects"]
+        single_face = ocp.TopoDS.Face_s(ocp.decode_shape(single["source"]["data"]))
+        surface = ocp.BRep_Tool.Surface_s(single_face)
+        self.assertEqual((surface.NbUPoles(), surface.NbVPoles()), (source.NbUPoles(), source.NbVPoles() + 1))
+        with self.assertRaisesRegex(common.BridgeError, "no interior U knots"):
+            ocp.brep(dict(request, objects=[original]))
+
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
         bridge.export_3dm({"path": str(path), "objects": [self.skewed_prism()]})
