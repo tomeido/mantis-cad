@@ -1924,6 +1924,42 @@ class CompatibilityTests(unittest.TestCase):
         with self.assertRaisesRegex(common.BridgeError, "did not reduce the number of control points"):
             ocp.brep(dict(request, objects=[initial]))
 
+    def test_split_surface_at_isocurves_preserves_exact_patches_and_orientation(self):
+        coordinates = [p(x, y, z) for y in (0, 2) for x, z in ((0, 0), (2, 2), (4, 0))]
+        points = [{"geometry": {"kind": "point", "point": coordinate}} for coordinate in coordinates]
+        original = ocp.brep({"operation": "surface_control_point_grid", "objects": points,
+                             "parameters": {"counts": [3, 2], "degrees": [2, 1]}})
+        face, surface = ocp.standalone_nurbs_face(original["objects"], [], None, "Split fixture")
+        face.Reverse()
+        source = ocp.shape_record(face, "Warped sheet")
+        source["layer"] = "Design"
+        request = {"operation": "split_surface_at_isocurves", "objects": [source],
+                   "parameters": {"iso_direction": "both", "u": .25, "v": .6}}
+        result = ocp.brep(request)
+        self.assertEqual(len(result["objects"]), 4)
+        expected_area = 4 * (math.sqrt(2) + math.asinh(1))
+        self.assertAlmostEqual(result["metrics"]["area"], expected_area, delta=1e-6)
+        self.assertEqual([obj["name"] for obj in result["objects"]], [f"Warped sheet {i}" for i in range(1, 5)])
+        self.assertTrue(all(obj["layer"] == "Design" for obj in result["objects"]))
+
+        path = self.root / "split-isocurves.3dm"
+        bridge.export_3dm({"path": str(path), "objects": result["objects"]})
+        patches = [item.Geometry for item in rhino.File3dm.Read(str(path)).Objects]
+        bounds = [(0, .25, 0, .6), (.25, 1, 0, .6), (0, .25, .6, 1), (.25, 1, .6, 1)]
+        self.assertEqual(len(patches), len(bounds))
+        for patch, (u0, u1, v0, v1) in zip(patches, bounds):
+            self.assertIsInstance(patch, rhino.Brep)
+            saved = patch.Faces[0]
+            self.assertTrue(saved.OrientationIsReversed)
+            self.assertEqual((saved.Domain(0).T0, saved.Domain(0).T1, saved.Domain(1).T0, saved.Domain(1).T1),
+                             (u0, u1, v0, v1))
+            for u, v in ((.25, .6), ((u0 + u1)/2, (v0 + v1)/2)):
+                self.assertLess(saved.PointAt(u, v).DistanceTo(rhino.Point3d(*surface.Value(u, v).Coord())), 1e-12)
+
+        self.assertEqual(len(ocp.brep(dict(request, parameters={"iso_direction": "v", "v": .6}))["objects"]), 2)
+        with self.assertRaisesRegex(common.BridgeError, "strictly inside"):
+            ocp.brep(dict(request, parameters={"iso_direction": "u", "u": 1}))
+
     def test_surface_through_point_grid_interpolates_every_input_sample(self):
         coordinates = [p(x, y, x*x/4 + y*y/3) for y in (0, 1, 3) for x in (0, 2, 5)]
         points = [{"geometry": {"kind": "point", "point": coordinate}} for coordinate in coordinates]

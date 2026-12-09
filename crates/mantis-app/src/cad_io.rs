@@ -375,7 +375,8 @@ impl CadIo {
                             ("remove_curve_knot", "Remove Curve Knot"), ("remove_surface_knots", "Remove Surface Knots"),
                             ("reorient_surface", "Surface Direction"), ("surface_from_corners", "Surface from Corners"),
                             ("surface_control_point_grid", "Control Point Grid"), ("surface_through_point_grid", "Surface through Point Grid"),
-                            ("surface_from_edge_curves", "Surface from Edge Curves"), ("refit_nurbs_surface", "Refit Surface")];
+                            ("surface_from_edge_curves", "Surface from Edge Curves"), ("refit_nurbs_surface", "Refit Surface"),
+                            ("split_surface_at_isocurves", "Split at Isocurves")];
                         const SWEEP_TRANSITIONS: &[(&str, &str)] = &[
                             ("miter", "Miter"), ("round", "Round"), ("transformed", "Transformed")
                         ];
@@ -659,7 +660,7 @@ impl CadIo {
                                     .speed(0.00001).range(0.0000001..=1e6));
                             });
                         }
-                        if matches!(operation, "extract_isocurves" | "insert_surface_knots" | "remove_surface_knots") {
+                        if matches!(operation, "extract_isocurves" | "insert_surface_knots" | "remove_surface_knots" | "split_surface_at_isocurves") {
                             egui::ComboBox::from_id_salt("brep_iso_direction")
                                 .selected_text(ISO_DIRECTIONS[self.iso_direction].1)
                                 .show_ui(ui, |ui| {
@@ -779,6 +780,7 @@ impl CadIo {
                             "pull_to_brep" => "Select source points or curves and one target B-rep.",
                             "extract_isocurves" => "Select one B-rep. The curves follow the selected face's UV directions.",
                             "insert_surface_knots" => "Select a standalone, nonperiodic NURBS face with four complete UV sides.",
+                            "split_surface_at_isocurves" => "Select one standalone NURBS face. Choose the normalized U or V coordinates where the face will split.",
                             "elevate_surface_degree" => "Select a standalone NURBS face. Enter 0 to keep the degree in that direction.",
                             "refit_nurbs_surface" => "Select a standalone NURBS face with four complete UV sides to reduce its control-point count.",
                             "elevate_curve_degree" => "Select curves to increase their degree while keeping their shape.",
@@ -926,7 +928,7 @@ impl CadIo {
                                         "extract_surfaces" => !self.extract_copy,
                                         "surface_control_point_grid" | "surface_through_point_grid" => !self.grid_keep_points,
                                         "transform_brep" => !self.transform_copy,
-                                        "insert_surface_knots" | "elevate_surface_degree" | "elevate_curve_degree"
+                                        "insert_surface_knots" | "split_surface_at_isocurves" | "elevate_surface_degree" | "elevate_curve_degree"
                                             | "remove_curve_knot" | "remove_surface_knots" | "reorient_surface" | "refit_nurbs_surface" => !self.refine_copy,
                                         "duplicate_edges" | "duplicate_borders" | "project_to_brep" | "split_surface_curves"
                                             | "make_brep_drawing" | "section_brep" | "contour_brep" | "planar_srf"
