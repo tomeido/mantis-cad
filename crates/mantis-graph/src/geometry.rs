@@ -36,6 +36,7 @@ pub enum GeometryData {
     Plane { plane: Plane },
     Curve { curve: Curve },
     Mesh { mesh: Mesh },
+    Collection { items: Vec<GeometryData> },
 }
 
 impl GeometryRecord {
@@ -90,11 +91,17 @@ impl GeometryRecord {
                 return Err("Preserved CAD source exceeds the record limit.".into());
             }
         }
-        match &self.geometry {
-            GeometryData::Point { point } => valid_point(*point),
-            GeometryData::Plane { plane } => valid_plane(plane),
-            GeometryData::Curve { curve } => valid_curve(curve),
-            GeometryData::Mesh { mesh } => {
+        self.geometry.validate()
+    }
+}
+
+impl GeometryData {
+    fn validate(&self) -> Result<(), String> {
+        match self {
+            Self::Point { point } => valid_point(*point),
+            Self::Plane { plane } => valid_plane(plane),
+            Self::Curve { curve } => valid_curve(curve),
+            Self::Mesh { mesh } => {
                 if mesh.positions.len() > 500_000 || mesh.indices.len() > 1_000_000 {
                     return Err("Mesh exceeds 500,000 vertices or 1,000,000 triangles.".into());
                 }
@@ -111,11 +118,21 @@ impl GeometryRecord {
                 }
                 Ok(())
             }
+            Self::Collection { items } => {
+                if items.len() > 1024
+                    || items
+                        .iter()
+                        .any(|item| matches!(item, Self::Collection { .. }))
+                {
+                    return Err(
+                        "A geometry collection contains at most 1024 individual objects.".into(),
+                    );
+                }
+                items.iter().try_for_each(Self::validate)
+            }
         }
     }
-}
 
-impl GeometryData {
     pub(crate) fn into_value(self, preserve_normals: bool) -> Value {
         match self {
             Self::Point { point } => Value::Vector(point),
@@ -127,6 +144,12 @@ impl GeometryData {
                 }
                 Value::Mesh(Arc::new(mesh))
             }
+            Self::Collection { items } => Value::List(
+                items
+                    .into_iter()
+                    .map(|item| item.into_value(preserve_normals))
+                    .collect(),
+            ),
         }
     }
 }
@@ -228,6 +251,39 @@ fn valid_curve(curve: &Curve) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn imported_collection_evaluates_as_one_group_of_geometry() {
+        let point = GeometryData::Point { point: Vec3::X };
+        let mut collection = GeometryRecord {
+            name: "Fixture".into(),
+            layer: "Assembly".into(),
+            geometry: GeometryData::Collection {
+                items: vec![
+                    point,
+                    GeometryData::Curve {
+                        curve: Curve::Line {
+                            a: Vec3::ZERO,
+                            b: Vec3::Y,
+                        },
+                    },
+                ],
+            },
+            source: None,
+        };
+        let restored = GeometryRecord::from_json(&collection.to_json().unwrap()).unwrap();
+        assert_eq!(restored, collection);
+        let Value::List(parts) = restored.value() else {
+            panic!("a placed collection needs separate visible geometry members");
+        };
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0], Value::Vector(Vec3::X));
+        assert!(matches!(parts[1], Value::Curve(_)));
+        collection.geometry = GeometryData::Collection {
+            items: vec![collection.geometry.clone()],
+        };
+        assert!(collection.validate().is_err());
+    }
 
     #[test]
     fn rejects_invalid_geometry_before_evaluation() {
