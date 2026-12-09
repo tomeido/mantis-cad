@@ -84,6 +84,10 @@ pub struct CadIo {
     split_keep_input: bool,
     join_tolerance: f64,
     join_keep_input: bool,
+    loft_tolerance: f64,
+    loft_ruled: bool,
+    loft_solid: bool,
+    loft_keep_input: bool,
     shell_thickness: f64,
     shell_faces: String,
     height: f64,
@@ -116,6 +120,10 @@ impl Default for CadIo {
             split_keep_input: true,
             join_tolerance: 0.00001,
             join_keep_input: true,
+            loft_tolerance: 0.00001,
+            loft_ruled: false,
+            loft_solid: false,
+            loft_keep_input: true,
             shell_thickness: 1.,
             shell_faces: String::new(),
             height: 10.,
@@ -203,7 +211,7 @@ impl CadIo {
                             ("trim", "Trim with plane"), ("fillet", "Fillet edges"), ("chamfer", "Chamfer edges"),
                             ("offset", "Offset surface"), ("shell", "Shell solid"),
                             ("split_plane", "Split solid with plane"), ("split_solid", "Boolean Split"),
-                            ("join_surfaces", "Join B-rep surfaces")];
+                            ("join_surfaces", "Join B-rep surfaces"), ("loft", "B-rep Loft")];
                         egui::ComboBox::from_id_salt("brep_operation").selected_text(OPS[self.operation].1)
                             .show_ui(ui, |ui| { for (index, (_, label)) in OPS.iter().enumerate() {
                                 ui.selectable_value(&mut self.operation, index, *label);
@@ -275,6 +283,16 @@ impl CadIo {
                             });
                             ui.checkbox(&mut self.join_keep_input, "Keep input visible");
                         }
+                        if operation == "loft" {
+                            ui.weak("Profiles follow the graph order from top to bottom, then left to right.");
+                            ui.horizontal(|ui| {
+                                ui.label("Fit tolerance");
+                                ui.add(egui::DragValue::new(&mut self.loft_tolerance).speed(0.00001).range(0.000001..=1e6));
+                            });
+                            ui.checkbox(&mut self.loft_ruled, "Straight sections");
+                            ui.checkbox(&mut self.loft_solid, "Create capped solid");
+                            ui.checkbox(&mut self.loft_keep_input, "Keep input visible");
+                        }
                         ui.weak("Creates an independent result with an exact B-rep and a mesh preview. Mesh inputs become faceted B-reps.");
                         if ui.add_enabled(doc.editable(), egui::Button::new("Run B-rep operation")).clicked() {
                             let records = if self.operation <= 2 { Ok((Vec::new(), None)) }
@@ -291,19 +309,22 @@ impl CadIo {
                                     let tolerance = match operation {
                                         "offset" => self.offset_tolerance,
                                         "join_surfaces" => self.join_tolerance,
+                                        "loft" => self.loft_tolerance,
                                         _ => 0.00001,
                                     };
+                                    let create_solid = if operation == "loft" { self.loft_solid } else { self.offset_solid };
                                     let parameters = json!({"origin": xyz(self.origin), "center":xyz(self.origin),
                                         "size":xyz(self.size), "direction":xyz(self.normal), "normal":xyz(self.normal),
                                         "radius":self.radius, "distance":distance, "height":self.height,
                                         "tolerance":tolerance, "corner":if self.offset_round {"round"} else {"sharp"},
-                                        "solid":self.offset_solid, "thickness":self.shell_thickness,
+                                        "solid":create_solid, "ruled":self.loft_ruled, "thickness":self.shell_thickness,
                                         "keep":if self.keep_positive {"positive"} else {"negative"}, (index_key):indices});
                                     let request = json!({"operation":operation,"objects":objects,"document":document,"parameters":parameters});
                                     let hide_input = match operation {
                                         "offset" => !self.offset_keep_input,
                                         "split_solid" => !self.split_keep_input,
                                         "join_surfaces" => !self.join_keep_input,
+                                        "loft" => !self.loft_keep_input,
                                         _ => self.operation >= 3,
                                     };
                                     let hide = if hide_input { selection.iter().copied().collect() } else { Vec::new() };

@@ -154,6 +154,11 @@ Series 개수, Divide Curve 분할 수, NURBS 차수, List Item 인덱스에 실
   폴리서피스로 연결합니다. 경계가 모두 닫히면 솔리드가 됩니다. 떨어진 곡면은
   개별 결과로 유지하며 **Keep input visible**로 원본 표시를 제어합니다.
   [Rhino Join 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/join.htm)
+- **B-rep Loft**는 그래프에서 위쪽, 같은 높이에서는 왼쪽부터 선택한 단면을 연결해
+  B-rep 곡면을 만듭니다. 시작이나 끝에 점을 두어 끝을 가늘게 만들 수 있습니다.
+  **Straight sections**는 단면 사이를 직선으로 연결하며, 닫힌 단면에는
+  **Create capped solid**로 끝을 막을 수 있습니다.
+  [Rhino Loft 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/loft.htm)
 - **Fillet edges:** 반지름과 0부터 시작하는 모서리 번호를 입력합니다.
 - **Chamfer edges**는 지정한 모서리의 양쪽 면을 같은 거리만큼 깎습니다.
   거리 단위는 mm이며 모서리 번호를 비워 두면 전체에 적용합니다.
