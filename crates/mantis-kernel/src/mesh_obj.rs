@@ -99,7 +99,7 @@ fn position_index(token: &str, positions: usize) -> Result<u32, String> {
     let valid_reference = |value: &str| value.parse::<i64>().is_ok_and(|n| n != 0);
     if references.next().is_some()
         || texture
-            .is_some_and(|value| !valid_reference(value) && !(value.is_empty() && normal.is_some()))
+            .is_some_and(|value| !(valid_reference(value) || value.is_empty() && normal.is_some()))
         || normal.is_some_and(|value| !valid_reference(value))
     {
         return Err("Invalid face vertex reference.".into());
