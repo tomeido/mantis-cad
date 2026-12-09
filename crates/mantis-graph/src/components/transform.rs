@@ -56,7 +56,7 @@ fn plane_in() -> PortSpec {
 // A geometry copy has a much higher cost than a number in a Series. Bound
 // both dimensions so an accidental array cannot exhaust a lightweight app.
 const MAX_ARRAY_COUNT: usize = 4096;
-const MAX_ARRAY_BYTES: usize = 64 * 1024 * 1024;
+const MAX_GEOMETRY_TRANSFORM_BYTES: usize = 64 * 1024 * 1024;
 
 fn array_count(inputs: &[Value], index: usize, geometry: &Value) -> Result<usize, String> {
     let count = util::count(inputs, index, "count", MAX_ARRAY_COUNT)?;
@@ -64,12 +64,51 @@ fn array_count(inputs: &[Value], index: usize, geometry: &Value) -> Result<usize
     // Fixed conservative overhead keeps the acceptance threshold identical
     // on wasm32 and native peers (size_of::<Value>() differs by target).
     let bytes = analysis::approx_size(geometry).saturating_add(128);
-    if bytes.saturating_mul(count) > MAX_ARRAY_BYTES {
+    if bytes.saturating_mul(count) > MAX_GEOMETRY_TRANSFORM_BYTES {
         return Err(
             "array: estimated output exceeds 64 MiB; reduce count or mesh resolution".into(),
         );
     }
     Ok(count)
+}
+
+fn block_geometry(geometry: &[Value], transform: &Mat4) -> Result<Vec<Value>, String> {
+    fn append(
+        items: &[Value],
+        transform: &Mat4,
+        depth: usize,
+        bytes: &mut usize,
+        result: &mut Vec<Value>,
+    ) -> Result<(), String> {
+        if depth > 16 {
+            return Err("Block geometry is nested too deeply.".into());
+        }
+        for item in items {
+            if let Value::List(children) = item {
+                append(children, transform, depth + 1, bytes, result)?;
+                continue;
+            }
+            *bytes = bytes.saturating_add(analysis::approx_size(item).saturating_add(128));
+            if result.len() >= 1024 || *bytes > MAX_GEOMETRY_TRANSFORM_BYTES {
+                return Err(
+                    "Each block supports up to 1024 objects and 64 MiB of geometry.".into(),
+                );
+            }
+            util::finite_geometry(item)?;
+            let geometry = transform_geo(item, transform, "Block")?;
+            util::finite_geometry(&geometry)?;
+            result.push(geometry);
+        }
+        Ok(())
+    }
+
+    let mut result = Vec::new();
+    let mut bytes = 0;
+    append(geometry, transform, 0, &mut bytes, &mut result)?;
+    if result.is_empty() {
+        return Err("A block needs at least one geometry object.".into());
+    }
+    Ok(result)
 }
 
 pub(crate) fn all() -> Vec<Arc<dyn Component>> {
@@ -121,6 +160,59 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
                 };
                 util::finite_geometry(&projected)?;
                 Ok(vec![projected])
+            },
+        }),
+        Arc::new(FnComponent {
+            type_name: "block_definition",
+            label: "Block Definition",
+            category: "Transform",
+            inputs: || {
+                vec![
+                    PortSpec::list("geometry", ValueKind::Any),
+                    PortSpec::item_default(
+                        "base point",
+                        ValueKind::Vector,
+                        Value::Vector(Vec3::ZERO),
+                    ),
+                ]
+            },
+            outputs: || vec![PortSpec::list("definition", ValueKind::Any)],
+            eval: |inputs, _| {
+                let geometry = util::list(inputs, 0, "geometry")?;
+                let base = util::vector(inputs, 1, "base point")?;
+                let transform = Mat4::translation(Vec3::ZERO - base);
+                Ok(vec![Value::List(block_geometry(geometry, &transform)?)])
+            },
+        }),
+        Arc::new(FnComponent {
+            type_name: "block_instance",
+            label: "Block Instance",
+            category: "Transform",
+            inputs: || {
+                vec![
+                    PortSpec::list("definition", ValueKind::Any),
+                    PortSpec::item_default(
+                        "location",
+                        ValueKind::Vector,
+                        Value::Vector(Vec3::ZERO),
+                    ),
+                    PortSpec::item_default("angle", ValueKind::Number, Value::Number(0.0)),
+                    PortSpec::item_default("scale", ValueKind::Number, Value::Number(1.0)),
+                ]
+            },
+            outputs: || vec![PortSpec::list("instance", ValueKind::Any)],
+            eval: |inputs, _| {
+                let definition = util::list(inputs, 0, "definition")?;
+                let location = util::vector(inputs, 1, "location")?;
+                let angle = util::finite(inputs, 2, "angle")?;
+                let scale = util::finite(inputs, 3, "scale")?;
+                if !(1e-9..=1e6).contains(&scale) {
+                    return Err("Block instance scale must be between 1e-9 and 1e6.".into());
+                }
+                let transform = Mat4::translation(location)
+                    * Mat4::rotation_axis(Vec3::ZERO, Vec3::Z, angle)
+                    * Mat4::scaling_uniform(Vec3::ZERO, scale);
+                Ok(vec![Value::List(block_geometry(definition, &transform)?)])
             },
         }),
         Arc::new(FnComponent {
@@ -394,7 +486,7 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
                         sum.saturating_add(analysis::approx_size(value).saturating_add(128)),
                     )
                 })?;
-                if bytes.saturating_mul(placements.len()) > MAX_ARRAY_BYTES {
+                if bytes.saturating_mul(placements.len()) > MAX_GEOMETRY_TRANSFORM_BYTES {
                     return Err(
                         "ArrayCrv output would exceed 64 MiB. Reduce count or mesh resolution."
                             .into(),

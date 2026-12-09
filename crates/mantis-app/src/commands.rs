@@ -77,6 +77,18 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Join selected meshes or connect selected curve endpoints. An optional tolerance applies to curves.",
     },
     CommandSpec {
+        name: "Block",
+        component: "block_definition",
+        example: "Block 0 0 0 Bracket",
+        help: "Define a named block from selected geometry and an XYZ base point.",
+    },
+    CommandSpec {
+        name: "Insert",
+        component: "block_instance",
+        example: "Insert 20 0 0 Bracket Rotation=90 Scale=2",
+        help: "Place a linked block at XYZ. Rotation around world Z and uniform Scale are optional.",
+    },
+    CommandSpec {
         name: "ReducePolyline",
         component: "reduce_polyline",
         example: "ReducePolyline 0.1",
@@ -1824,6 +1836,121 @@ fn nonmanifold_face_options(args: &[&str]) -> Result<(Option<u32>, Option<bool>)
     Ok((minimum, hanging))
 }
 
+fn execute_named_block(
+    doc: &mut Document,
+    selection: &BTreeSet<NodeId>,
+    command: &str,
+    args: &[&str],
+    layer: Option<NodeId>,
+) -> Result<CommandResult, String> {
+    let creating = command == "Block";
+    let [x, y, z, rest @ ..] = args else {
+        return Err(format!(
+            "{command} needs XYZ coordinates followed by a block name."
+        ));
+    };
+    let finite = |token: &str| {
+        token
+            .parse::<f64>()
+            .ok()
+            .filter(|number| number.is_finite() && number.abs() <= 1e9)
+            .ok_or_else(|| format!("'{token}' is not a finite number within ±1e9."))
+    };
+    let position = [finite(x)?, finite(y)?, finite(z)?];
+    let mut angle = None;
+    let mut scale = None;
+    let mut words = Vec::new();
+    for token in rest {
+        if let Some((key, value)) = token.split_once('=') {
+            if !creating && key.eq_ignore_ascii_case("Rotation") && angle.is_none() {
+                angle = Some(finite(value)?.to_radians());
+            } else if !creating && key.eq_ignore_ascii_case("Scale") && scale.is_none() {
+                scale = Some(finite(value)?);
+            } else {
+                return Err(format!("Unknown or repeated {command} option '{key}'."));
+            }
+        } else {
+            words.push(*token);
+        }
+    }
+    let name = words.join(" ");
+    if name.is_empty() || name.chars().count() > 100 || name.chars().any(char::is_control) {
+        return Err("A block name must contain 1 to 100 printable characters.".into());
+    }
+    let folded = name.to_lowercase();
+    let mut definitions = doc.graph.nodes.values().filter(|node| {
+        node.type_name == "block_definition"
+            && matches!(node.params.get("label"), Some(ParamValue::Text(label)) if label.to_lowercase() == folded)
+    });
+    let existing = definitions.next().map(|node| node.id);
+    if definitions.next().is_some() {
+        return Err(format!("Multiple block definitions are named '{name}'."));
+    }
+
+    let mut recipe = Recipe::default();
+    let definition = if creating {
+        if existing.is_some() {
+            return Err(format!("A block named '{name}' already exists."));
+        }
+        let selected = ordered_selection(doc, selection);
+        if !(1..=128).contains(&selected.len()) {
+            return Err("Select 1 to 128 geometry objects to define a block.".into());
+        }
+        let definition = recipe.add("block_definition");
+        recipe.param(definition, "label", ParamValue::Text(name.clone()));
+        recipe.param(definition, "__preview", ParamValue::Bool(false));
+        let members = recipe.merge(&selected);
+        recipe.wire(members, definition, 0);
+        recipe.vector(definition, 1, &position, "base point");
+        for source in selected {
+            recipe.param(source, "__preview", ParamValue::Bool(false));
+        }
+        definition
+    } else {
+        existing.ok_or_else(|| format!("No block named '{name}' exists in this model."))?
+    };
+
+    let instance = recipe.add("block_instance");
+    recipe.param(instance, "label", ParamValue::Text(name.clone()));
+    if let Some(layer) = layer {
+        recipe.param(
+            instance,
+            crate::viewport::layers::LAYER_MEMBERSHIP,
+            ParamValue::Text(layer.to_hex()),
+        );
+    }
+    recipe.wire(definition, instance, 0);
+    recipe.vector(instance, 1, &position, "insertion point");
+    if let Some(angle) = angle {
+        recipe.number(instance, 2, angle, "rotation");
+    }
+    if let Some(scale) = scale {
+        recipe.number(instance, 3, scale, "scale");
+    }
+
+    let mut trial = doc.graph.clone();
+    trial
+        .apply_all(&recipe.ops)
+        .map_err(|(index, error)| format!("{command} operation {index}: {error}"))?;
+    let evaluated = Evaluator::new().evaluate(&trial, &doc.registry);
+    for id in &recipe.added {
+        if let Some(error) = evaluated.errors.get(id) {
+            return Err(format!("{command}: {error}"));
+        }
+    }
+    recipe.layout(doc);
+    doc.end_gesture();
+    doc.apply_ops(recipe.ops)?;
+    Ok(CommandResult {
+        selection: BTreeSet::from([instance]),
+        message: if creating {
+            format!("Defined block '{name}'.")
+        } else {
+            format!("Inserted block '{name}'.")
+        },
+    })
+}
+
 fn execute_with_context(
     doc: &mut Document,
     selection: &BTreeSet<NodeId>,
@@ -1838,6 +1965,9 @@ fn execute_with_context(
     }
     let selection = &*crate::viewport::object_locks::unlocked_selection(&doc.graph, selection);
     let (spec, mut args) = parse(input)?;
+    if matches!(spec.name, "Block" | "Insert") {
+        return execute_named_block(doc, selection, spec.name, &args, layer);
+    }
     let unweld_normals = if spec.name == "Unweld" && args.len() == 2 {
         let option = args.pop().unwrap().to_ascii_lowercase();
         Some(match option.as_str() {
@@ -3654,6 +3784,87 @@ mod tests {
     fn first(doc: &mut Document, ids: &BTreeSet<NodeId>) -> Value {
         doc.evaluate();
         doc.last_eval.outputs[ids.first().unwrap()][0].clone()
+    }
+
+    #[test]
+    fn block_instances_share_live_geometry_and_apply_placement_about_the_base() {
+        let mut d = doc();
+        let line = run(&mut d, &BTreeSet::new(), "Line 1 2 0 3 2 0");
+        let solid = run(&mut d, &BTreeSet::new(), "Box 1 2 3");
+        let members: BTreeSet<_> = line.union(&solid).copied().collect();
+        let initial = run(&mut d, &members, "Block 1 2 0 Test Bracket");
+        let placed = run(
+            &mut d,
+            &BTreeSet::new(),
+            "Insert 11 2 0 test bracket Rotation=90 Scale=2",
+        );
+        let definition = d
+            .graph
+            .nodes
+            .values()
+            .find(|node| node.type_name == "block_definition")
+            .unwrap()
+            .id;
+        for id in initial.union(&placed) {
+            assert!(d
+                .graph
+                .edges
+                .iter()
+                .any(|edge| edge.from == (definition, 0) && edge.to == (*id, 0)));
+        }
+        assert!(members.iter().all(|id| !d.graph.nodes[id].preview()));
+        assert!(!d.graph.nodes[&definition].preview());
+
+        fn line_ends(doc: &mut Document, instance: &BTreeSet<NodeId>) -> [Vec3; 2] {
+            let Value::List(items) = first(doc, instance) else {
+                panic!("expected one block instance as a geometry list")
+            };
+            assert_eq!(items.len(), 2);
+            let curve = items
+                .iter()
+                .find_map(|value| match value {
+                    Value::Curve(curve) => Some(curve),
+                    _ => None,
+                })
+                .unwrap();
+            [curve.point_at(0.0), curve.point_at(1.0)]
+        }
+
+        assert_eq!(
+            line_ends(&mut d, &initial),
+            [Vec3::new(1.0, 2.0, 0.0), Vec3::new(3.0, 2.0, 0.0)]
+        );
+        let [start, end] = line_ends(&mut d, &placed);
+        assert!(start.distance(Vec3::new(11.0, 2.0, 0.0)) < 1e-9);
+        assert!(end.distance(Vec3::new(11.0, 6.0, 0.0)) < 1e-9);
+        let end_point = d
+            .graph
+            .edges
+            .iter()
+            .find(|edge| edge.to == (*line.first().unwrap(), 1))
+            .unwrap()
+            .from
+            .0;
+        let x_coordinate = d
+            .graph
+            .edges
+            .iter()
+            .find(|edge| edge.to == (end_point, 0))
+            .unwrap()
+            .from
+            .0;
+        d.apply_ops(vec![GraphOp::SetParam {
+            id: x_coordinate,
+            key: "value".into(),
+            value: ParamValue::Number(4.0),
+        }])
+        .unwrap();
+        assert_eq!(line_ends(&mut d, &initial)[1], Vec3::new(4.0, 2.0, 0.0));
+        assert!(line_ends(&mut d, &placed)[1].distance(Vec3::new(11.0, 8.0, 0.0)) < 1e-9);
+
+        let graph = d.graph.clone();
+        assert!(execute(&mut d, &placed, "Block 0 0 0 test bracket").is_err());
+        assert_eq!(d.graph, graph);
     }
 
     #[test]
@@ -5525,6 +5736,11 @@ mod tests {
             let selection = match spec.name {
                 "SetPt" | "Align" => run(&mut d, &BTreeSet::new(), "Point 2 3 4"),
                 "CloseCrv" => run(&mut d, &BTreeSet::new(), "Polyline 0 0 0 4 0 0 4 3 0"),
+                "Block" => run(&mut d, &BTreeSet::new(), "Box 1 2 3"),
+                "Insert" => {
+                    let geometry = run(&mut d, &BTreeSet::new(), "Box 1 2 3");
+                    run(&mut d, &geometry, "Block 0 0 0 Bracket")
+                }
                 "ReducePolyline" => run(
                     &mut d,
                     &BTreeSet::new(),
