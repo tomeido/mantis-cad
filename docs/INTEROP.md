@@ -150,6 +150,10 @@ Series 개수, Divide Curve 분할 수, NURBS 차수, List Item 인덱스에 실
   첫 번째 솔리드를 대상으로 사용합니다.
   **Keep input visible**로 대상과 절단 솔리드의 표시를 유지합니다.
   [Rhino BooleanSplit 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/booleansplit.htm)
+- **Join B-rep surfaces**는 선택한 열린 곡면의 경계가 공차 이내에서 만나면 같은
+  폴리서피스로 연결합니다. 경계가 모두 닫히면 솔리드가 됩니다. 떨어진 곡면은
+  개별 결과로 유지하며 **Keep input visible**로 원본 표시를 제어합니다.
+  [Rhino Join 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/join.htm)
 - **Fillet edges:** 반지름과 0부터 시작하는 모서리 번호를 입력합니다.
 - **Chamfer edges**는 지정한 모서리의 양쪽 면을 같은 거리만큼 깎습니다.
   거리 단위는 mm이며 모서리 번호를 비워 두면 전체에 적용합니다.

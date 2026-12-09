@@ -82,6 +82,8 @@ pub struct CadIo {
     offset_solid: bool,
     offset_keep_input: bool,
     split_keep_input: bool,
+    join_tolerance: f64,
+    join_keep_input: bool,
     shell_thickness: f64,
     shell_faces: String,
     height: f64,
@@ -112,6 +114,8 @@ impl Default for CadIo {
             offset_solid: false,
             offset_keep_input: true,
             split_keep_input: true,
+            join_tolerance: 0.00001,
+            join_keep_input: true,
             shell_thickness: 1.,
             shell_faces: String::new(),
             height: 10.,
@@ -198,7 +202,8 @@ impl CadIo {
                             ("difference", "Boolean Difference"), ("intersection", "Boolean Intersection"),
                             ("trim", "Trim with plane"), ("fillet", "Fillet edges"), ("chamfer", "Chamfer edges"),
                             ("offset", "Offset surface"), ("shell", "Shell solid"),
-                            ("split_plane", "Split solid with plane"), ("split_solid", "Boolean Split")];
+                            ("split_plane", "Split solid with plane"), ("split_solid", "Boolean Split"),
+                            ("join_surfaces", "Join B-rep surfaces")];
                         egui::ComboBox::from_id_salt("brep_operation").selected_text(OPS[self.operation].1)
                             .show_ui(ui, |ui| { for (index, (_, label)) in OPS.iter().enumerate() {
                                 ui.selectable_value(&mut self.operation, index, *label);
@@ -263,6 +268,13 @@ impl CadIo {
                             ui.weak("The first selected solid in top-to-bottom, left-to-right graph order is the target. The remaining solids cut it.");
                             ui.checkbox(&mut self.split_keep_input, "Keep input visible");
                         }
+                        if operation == "join_surfaces" {
+                            ui.horizontal(|ui| {
+                                ui.label("Boundary tolerance");
+                                ui.add(egui::DragValue::new(&mut self.join_tolerance).speed(0.00001).range(0.000001..=1e6));
+                            });
+                            ui.checkbox(&mut self.join_keep_input, "Keep input visible");
+                        }
                         ui.weak("Creates an independent result with an exact B-rep and a mesh preview. Mesh inputs become faceted B-reps.");
                         if ui.add_enabled(doc.editable(), egui::Button::new("Run B-rep operation")).clicked() {
                             let records = if self.operation <= 2 { Ok((Vec::new(), None)) }
@@ -276,7 +288,11 @@ impl CadIo {
                                 Ok(((objects, document), indices, revision)) => {
                                     let distance = if operation == "offset" { self.offset_distance } else { self.chamfer_distance };
                                     let index_key = if operation == "shell" { "faces" } else { "edges" };
-                                    let tolerance = if operation == "offset" { self.offset_tolerance } else { 0.00001 };
+                                    let tolerance = match operation {
+                                        "offset" => self.offset_tolerance,
+                                        "join_surfaces" => self.join_tolerance,
+                                        _ => 0.00001,
+                                    };
                                     let parameters = json!({"origin": xyz(self.origin), "center":xyz(self.origin),
                                         "size":xyz(self.size), "direction":xyz(self.normal), "normal":xyz(self.normal),
                                         "radius":self.radius, "distance":distance, "height":self.height,
@@ -287,6 +303,7 @@ impl CadIo {
                                     let hide_input = match operation {
                                         "offset" => !self.offset_keep_input,
                                         "split_solid" => !self.split_keep_input,
+                                        "join_surfaces" => !self.join_keep_input,
                                         _ => self.operation >= 3,
                                     };
                                     let hide = if hide_input { selection.iter().copied().collect() } else { Vec::new() };

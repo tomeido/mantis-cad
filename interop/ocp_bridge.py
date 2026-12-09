@@ -31,10 +31,10 @@ from OCP.IFSelect import IFSelect_RetDone
 from OCP.STEPControl import STEPControl_AsIs, STEPControl_Reader, STEPControl_Writer
 from OCP.TColgp import TColgp_Array1OfPnt
 from OCP.TColStd import TColStd_Array1OfInteger, TColStd_Array1OfReal
-from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_REVERSED, TopAbs_SHELL, TopAbs_SOLID
+from OCP.TopAbs import TopAbs_COMPOUND, TopAbs_EDGE, TopAbs_FACE, TopAbs_REVERSED, TopAbs_SHELL, TopAbs_SOLID
 from OCP.TopExp import TopExp, TopExp_Explorer
 from OCP.TopLoc import TopLoc_Location
-from OCP.TopoDS import TopoDS, TopoDS_Compound, TopoDS_Shape
+from OCP.TopoDS import TopoDS, TopoDS_Compound, TopoDS_Iterator, TopoDS_Shape
 from OCP.TopTools import TopTools_FormatVersion_VERSION_3, TopTools_IndexedMapOfShape, TopTools_ListOfShape
 from OCP.gp import gp_Ax2, gp_Dir, gp_Pln, gp_Pnt, gp_Trsf
 
@@ -83,21 +83,26 @@ def compound(shapes):
     return result
 
 
-def sew_faces(faces, require_solid):
-    sewing = BRepBuilderAPI_Sewing(1e-7)
-    for face in faces:
-        sewing.Add(face)
+def sew_shapes(shapes, tolerance):
+    sewing = BRepBuilderAPI_Sewing(tolerance)
+    for shape in shapes:
+        sewing.Add(shape)
     sewing.Perform()
+    return sewing
+
+
+def solid_from_shell(shell):
+    solid = BRepBuilderAPI_MakeSolid(TopoDS.Shell_s(shell)).Solid()
+    if not BRepLib.OrientClosedSolid_s(solid):
+        raise BridgeError("The surface shell cannot form a closed solid")
+    return valid(solid)
+
+
+def sew_faces(faces, require_solid):
+    sewing = sew_shapes(faces, 1e-7)
     shape = sewing.SewedShape()
     if require_solid:
-        solids = []
-        for raw_shell in explore(shape, TopAbs_SHELL):
-            shell = TopoDS.Shell_s(raw_shell)
-            builder = BRepBuilderAPI_MakeSolid(shell)
-            solid = builder.Solid()
-            if not BRepLib.OrientClosedSolid_s(solid):
-                raise BridgeError("The surface shell cannot form a closed solid")
-            solids.append(valid(solid))
+        solids = [solid_from_shell(shell) for shell in explore(shape, TopAbs_SHELL)]
         if not solids:
             raise BridgeError("No closed shell could be constructed from the input")
         shape = solids[0] if len(solids) == 1 else compound(solids)
@@ -430,6 +435,49 @@ def split_closed_solid(inputs, parameters, warnings, document):
     return {"objects": objects, "warnings": warnings, "metrics": metrics(result)}
 
 
+def join_open_surfaces(inputs, parameters, warnings, document):
+    if not 2 <= len(inputs) <= 64:
+        raise BridgeError("Join surfaces requires 2–64 open B-rep objects")
+    tolerance = number(parameters.get("tolerance", 1e-5), "join tolerance", positive=True)
+    shapes = [shape_from_record(record, warnings, document) for record in inputs]
+    if any(next(explore(shape, TopAbs_SOLID), None) is not None or
+           next(explore(shape, TopAbs_FACE), None) is None for shape in shapes):
+        raise BridgeError("Select open surfaces or polysurfaces with boundary edges")
+    sewing = sew_shapes(shapes, tolerance)
+    if sewing.NbContigousEdges() == 0:
+        raise BridgeError("No boundary edges joined at the selected tolerance")
+    if sewing.NbMultipleEdges() or sewing.NbDeletedFaces():
+        raise BridgeError("Join would create non-manifold edges or discard faces")
+
+    parts = []
+    pending = [valid(sewing.SewedShape())]
+    while pending:
+        shape = pending.pop()
+        kind = shape.ShapeType()
+        if kind == TopAbs_COMPOUND:
+            children = TopoDS_Iterator(shape)
+            components = []
+            while children.More():
+                components.append(children.Value())
+                children.Next()
+            pending.extend(reversed(components))
+        elif kind == TopAbs_SHELL:
+            parts.append(solid_from_shell(shape) if BRep_Tool.IsClosed_s(shape) else shape)
+        elif kind == TopAbs_FACE:
+            parts.append(shape)
+        else:
+            raise BridgeError("Join produced a part without surfaces")
+
+    result = parts[0] if len(parts) == 1 else compound(parts)
+    source_faces = sum(1 for shape in shapes for _ in explore(shape, TopAbs_FACE))
+    if sum(1 for _ in explore(result, TopAbs_FACE)) != source_faces:
+        raise BridgeError("Join did not preserve every input face")
+    deflection = parameters.get("deflection", 0.05)
+    objects = [shape_record(piece, f"Join surface result {index}", deflection)
+               for index, piece in enumerate(parts, 1)]
+    return {"objects": objects, "warnings": warnings, "metrics": metrics(result)}
+
+
 def brep(request):
     operation = request.get("operation")
     parameters = request.get("parameters") or {}
@@ -461,6 +509,8 @@ def brep(request):
             shape = algorithm.Shape()
     elif operation == "split_solid":
         return split_closed_solid(inputs, parameters, warnings, request.get("document"))
+    elif operation == "join_surfaces":
+        return join_open_surfaces(inputs, parameters, warnings, request.get("document"))
     elif operation in ("trim", "split_plane"):
         if len(inputs) != 1:
             raise BridgeError("Plane trim requires one object" if operation == "trim" else "Plane split requires one closed solid")
