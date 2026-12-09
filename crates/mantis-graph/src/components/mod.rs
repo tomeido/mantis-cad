@@ -162,6 +162,12 @@ impl Component for FnComponent {
                     "Validated GeometryRecord encoded as JSON",
                 ),
                 ParamSpec::new(
+                    "preserve_normals",
+                    ParamKind::Bool,
+                    Some(ParamValue::Bool(false)),
+                    "Keep vertex normals when storing evaluated model geometry",
+                ),
+                ParamSpec::new(
                     "__cad_document_node",
                     ParamKind::Text,
                     None,

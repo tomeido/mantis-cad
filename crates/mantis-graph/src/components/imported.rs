@@ -19,7 +19,11 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
                     .get("data")
                     .and_then(|v| v.as_text())
                     .ok_or("Import a CAD file or create a B-rep object first.")?;
-                Ok(vec![GeometryRecord::from_json(data)?.value()])
+                let preserve_normals =
+                    params.get("preserve_normals").and_then(|v| v.as_bool()) == Some(true);
+                Ok(vec![GeometryRecord::from_json(data)?
+                    .geometry
+                    .into_value(preserve_normals)])
             },
         }),
         Arc::new(FnComponent {

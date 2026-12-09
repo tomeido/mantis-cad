@@ -78,16 +78,7 @@ impl GeometryRecord {
     }
 
     pub fn value(&self) -> Value {
-        match &self.geometry {
-            GeometryData::Point { point } => Value::Vector(*point),
-            GeometryData::Plane { plane } => Value::Plane(*plane),
-            GeometryData::Curve { curve } => Value::Curve(Arc::new(curve.clone())),
-            GeometryData::Mesh { mesh } => {
-                let mut mesh = mesh.clone();
-                mesh.recompute_normals();
-                Value::Mesh(Arc::new(mesh))
-            }
-        }
+        self.geometry.clone().into_value(false)
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -119,6 +110,22 @@ impl GeometryRecord {
                     return Err("Mesh contains an out-of-range vertex index.".into());
                 }
                 Ok(())
+            }
+        }
+    }
+}
+
+impl GeometryData {
+    pub(crate) fn into_value(self, preserve_normals: bool) -> Value {
+        match self {
+            Self::Point { point } => Value::Vector(point),
+            Self::Plane { plane } => Value::Plane(plane),
+            Self::Curve { curve } => Value::Curve(Arc::new(curve)),
+            Self::Mesh { mut mesh } => {
+                if !preserve_normals || mesh.normals.len() != mesh.positions.len() {
+                    mesh.recompute_normals();
+                }
+                Value::Mesh(Arc::new(mesh))
             }
         }
     }

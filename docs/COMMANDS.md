@@ -38,6 +38,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 폴리라인 꼭짓점 줄이기 | `ReducePolyline 0.1`, `ReducePolyline 0.1 Copy` | 허용 거리 안의 꼭짓점을 제거하고 끝점 또는 닫힘 상태 보존 |
 | 블록 정의·삽입 | `Block 0 0 0 Bracket`, `Insert 20 0 0 Bracket Rotation=90 Scale=2` | 여러 객체를 이름 있는 블록으로 묶고 원본 정의에 연결된 인스턴스를 배치 |
 | 블록 관리 | `BlockManager` | 이름과 인스턴스 수를 확인하고 보이는 인스턴스를 선택하거나 정의의 이름 변경 |
+| 블록 분해 | `ExplodeBlock`, `ExplodeBlock AllBlocks GroupOutput=Yes` | 배치된 블록을 현재 위치의 개별 형상으로 분리하고 선택적으로 그룹으로 묶기 |
 | 메시 결합·분리 | `Join`, `JoinCopy`, `SplitDisjointMesh` | 메시를 합치고 연결되지 않은 각 조각을 다시 분리 |
 | 메시 부울 분할 | `MeshBooleanSplit` | 절단 메시 내부와 외부에 걸친 대상 부피를 두 조각으로 분리 |
 | 메시 검사 | `Check` | 열린 모서리와 잘못되거나 중복된 면을 읽기 전용으로 검사 |
@@ -376,6 +377,12 @@ XZ, YZ, XY에 해당하는 평면을 사용합니다.
 MantisCAD에서 만든 블록을 `.3dm`으로 내보내면 Rhino의 블록 정의와 인스턴스로
 저장됩니다. 삽입 위치, 회전, 배율과 인스턴스 레이어가 함께 저장됩니다.
 [Rhino Block 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/block.htm)
+
+`ExplodeBlock`은 선택한 블록과 그 안의 중첩 블록을 현재 위치에서 편집 가능한
+개별 형상으로 분리합니다. `AllBlocks`를 붙이면 화면에 보이는 잠금 해제 블록을
+분해합니다. `GroupOutput=Yes`는 같은 인스턴스에서 나온 결과를 함께 묶습니다.
+분해된 형상은 현재 배치를 유지하며 이후 블록 정의를 편집해도 함께 바뀌지 않습니다.
+[Rhino ExplodeBlock 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/explode.htm)
 
 `JoinCopy`는 원래 곡선이나 메시의 미리보기도 남깁니다. `SplitDisjointMesh`는 공차 안에서
 같은 모서리를 공유하는 면을 묶어 각각 선택 가능한 메시로 분리합니다. 기본 공차는
