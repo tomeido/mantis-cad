@@ -455,6 +455,15 @@ pub struct Persistence {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Persistence {
+    #[cfg(test)]
+    pub(crate) fn for_test(path: std::path::PathBuf) -> Self {
+        Self {
+            path,
+            events: Vec::new(),
+            next_generation: 0,
+        }
+    }
+
     pub fn new() -> Self {
         let path = native_catalog_path();
         let loaded = match std::fs::read_to_string(&path) {
