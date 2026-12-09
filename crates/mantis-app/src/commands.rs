@@ -712,6 +712,10 @@ const VIEW_COMMANDS: &[CommandSpec] = &[
         help: "Project object snaps to the active construction plane, or the previous point's elevation in Planar mode. Use Enable, Disable, or Toggle.",
     },
     CommandSpec {
+        name: "Osnap", component: "", example: "Osnap Once End",
+        help: "Use one object snap for the next viewport pick. Use Osnap Once Off to cancel it.",
+    },
+    CommandSpec {
         name: "DisableOsnap", component: "", example: "DisableOsnap On",
         help: "Suspend object snaps while keeping the chosen mode. Use On, Off, or Toggle. Hold Alt to reverse temporarily.",
     },
@@ -947,6 +951,12 @@ impl CommandPalette {
                     }),
                 Ok((spec, options)) if spec.name == "ProjectOsnap" => viewport
                     .set_snap_projection(&options)
+                    .map(|message| CommandResult {
+                        selection: selection.clone(),
+                        message,
+                    }),
+                Ok((spec, options)) if spec.name == "Osnap" => viewport
+                    .one_shot_snap_command(&options)
                     .map(|message| CommandResult {
                         selection: selection.clone(),
                         message,

@@ -1927,7 +1927,15 @@ impl ViewportPanel {
                     ) {
                         None if self.drawing.intersection_search_pending(drawing_settings) => None,
                         Some((point, _)) => match self.drawing.place(point, &plane) {
-                            Ok(action) => action.map(ViewportEvent::Draw),
+                            Ok(action) => {
+                                self.drawing.set_one_shot_snap(
+                                    None,
+                                    &self.scene,
+                                    plane,
+                                    self.drawing_settings,
+                                );
+                                action.map(ViewportEvent::Draw)
+                            }
                             Err(error) => Some(ViewportEvent::InvalidDraw(error)),
                         },
                         None => Some(ViewportEvent::InvalidDraw(
@@ -2200,6 +2208,41 @@ impl ViewportPanel {
             "Object snaps enabled."
         }
         .into())
+    }
+
+    pub fn one_shot_snap_command(&mut self, options: &[&str]) -> Result<String, String> {
+        use snapping::Snap;
+        const USAGE: &str = "Use Osnap Once followed by End, Mid, Cen, Quad, Vertex, MeshEdge, Int, Near, Perp, Tan, or Off.";
+        let [once, name] = options else {
+            return Err(USAGE.into());
+        };
+        if !once.eq_ignore_ascii_case("once") {
+            return Err(USAGE.into());
+        }
+        let mode = match name.to_ascii_lowercase().as_str() {
+            "end" => Some(Snap::Endpoints),
+            "mid" => Some(Snap::Midpoints),
+            "cen" => Some(Snap::Centers),
+            "quad" => Some(Snap::Quadrants),
+            "vertex" => Some(Snap::Vertices),
+            "meshedge" => Some(Snap::MeshEdges),
+            "int" => Some(Snap::Intersections),
+            "near" => Some(Snap::NearCurves),
+            "perp" => Some(Snap::Perpendicular),
+            "tan" => Some(Snap::Tangent),
+            "off" => None,
+            _ => return Err(USAGE.into()),
+        };
+        if mode.is_some() && (self.drawing.tool == Tool::Select || self.zoom_window.is_some()) {
+            return Err("Choose a viewport tool that is waiting for a point.".into());
+        }
+        let plane = self.construction_plane();
+        self.drawing
+            .set_one_shot_snap(mode, &self.scene, plane, self.drawing_settings);
+        Ok(mode.map_or_else(
+            || "One-time snap cleared.".into(),
+            |mode| format!("Next pick uses {}.", mode.label().to_ascii_lowercase()),
+        ))
     }
 
     pub fn set_snap_to_locked(&mut self, options: &[&str]) -> Result<String, String> {
