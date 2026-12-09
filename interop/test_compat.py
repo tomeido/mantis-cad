@@ -1989,6 +1989,39 @@ class CompatibilityTests(unittest.TestCase):
         with self.assertRaisesRegex(common.BridgeError, "strictly inside"):
             ocp.brep(dict(request, parameters={"iso_direction": "u", "u": 1}))
 
+    def test_extract_surface_control_points_preserves_uv_order_and_rhino_units(self):
+        surface = rhino.NurbsSurface.Create(3, False, 3, 2, 3, 2)
+        positions = [p(x, y, z) for y in (0, 2) for x, z in ((0, 0), (2, 3), (4, 0))]
+        for index, coords in enumerate(positions):
+            v, u = divmod(index, 3)
+            surface.Points[u, v] = rhino.Point4d(*common.xyz(coords), 1.)
+        for index, knot in enumerate((0, 0, 1, 1)):
+            surface.KnotsU[index] = knot
+        for index, knot in enumerate((0, 1)):
+            surface.KnotsV[index] = knot
+        self.assertTrue(surface.IsValid)
+        model = rhino.File3dm()
+        model.Settings.ModelUnitSystem = rhino.UnitSystem.Centimeters
+        attributes = rhino.ObjectAttributes()
+        attributes.Name = "Fixture surface"
+        model.Objects.AddBrep(rhino.Brep.CreateFromSurface(surface), attributes)
+        source = self.root / "control-source.3dm"
+        self.assertTrue(model.Write(str(source), 8))
+        imported = bridge.import_3dm({"path": str(source)})
+        result = ocp.brep({"operation": "extract_surface_control_points", "objects": imported["objects"],
+                           "document": imported["document"]})
+        self.assertEqual(result["metrics"]["surface_controls"],
+                         {"u_count": 3, "v_count": 2, "u_degree": 2, "v_degree": 1})
+        self.assertEqual([item["geometry"]["point"] for item in result["objects"]], positions)
+        self.assertEqual([item["name"] for item in result["objects"]],
+                         [f"Fixture surface U{u} V{v}" for v in (1, 2) for u in (1, 2, 3)])
+        path = self.root / "control-points.3dm"
+        bridge.export_3dm({"path": str(path), "objects": result["objects"], "document": result["document"]})
+        saved = rhino.File3dm.Read(str(path))
+        self.assertEqual(saved.Settings.ModelUnitSystem, rhino.UnitSystem.Centimeters)
+        self.assertEqual([p(item.Geometry.Location.X, item.Geometry.Location.Y, item.Geometry.Location.Z)
+                          for item in saved.Objects], positions)
+
     def test_extend_nurbs_surface_keeps_original_region_and_exports_editable_3dm(self):
         def make_surface(bulge):
             points = [{"geometry": {"kind": "point", "point": p(x, y, z)}}
