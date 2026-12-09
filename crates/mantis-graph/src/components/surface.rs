@@ -3,7 +3,7 @@
 use super::{util, FnComponent};
 use crate::component::{Component, PortSpec};
 use crate::value::{Value, ValueKind};
-use mantis_kernel::edge_surface::{corner_surface, edge_surface};
+use mantis_kernel::edge_surface::{control_point_grid, corner_surface, edge_surface};
 use mantis_kernel::sweep::{sweep_one, sweep_two};
 use mantis_kernel::{ops, Mesh, Plane, Vec3};
 use std::sync::Arc;
@@ -113,6 +113,36 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
                 Ok(vec![Value::Mesh(Arc::new(corner_surface(
                     &corners, segments,
                 )?))])
+            },
+        }),
+        Arc::new(FnComponent {
+            type_name: "surface_control_grid",
+            label: "Control Point Surface Grid",
+            category: "Surface",
+            inputs: || {
+                vec![
+                    PortSpec::list("controls", ValueKind::Vector),
+                    PortSpec::item("u_count", ValueKind::Number),
+                    PortSpec::item("v_count", ValueKind::Number),
+                    PortSpec::item("u_degree", ValueKind::Number),
+                    PortSpec::item("v_degree", ValueKind::Number),
+                    segments_default(16.0),
+                ]
+            },
+            outputs: mesh_out,
+            eval: |inputs, _| {
+                let controls = util::vectors(inputs, 0, "controls")?;
+                let counts = [
+                    util::count(inputs, 1, "U point count", 100)?,
+                    util::count(inputs, 2, "V point count", 100)?,
+                ];
+                let degrees = [
+                    util::count(inputs, 3, "U degree", 11)?,
+                    util::count(inputs, 4, "V degree", 11)?,
+                ];
+                let segments = util::count(inputs, 5, "segments", 128)?;
+                let mesh = control_point_grid(&controls, counts, degrees, segments)?;
+                Ok(vec![Value::Mesh(Arc::new(mesh))])
             },
         }),
         Arc::new(FnComponent {
