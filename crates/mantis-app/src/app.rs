@@ -2578,6 +2578,7 @@ mod tests {
         let metadata = CameraMetadataV1 {
             view: viewport::CameraView::Right,
             plan: None,
+            orientation: None,
             target: [2.0, -4.5, 9.25],
             distance: 31.0,
             yaw: -1.2,
