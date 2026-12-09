@@ -17,6 +17,7 @@ use crate::workspace::{
     RemoteAnchorV1, ViewMetadataV1, WorkspaceCatalogV1, WorkspaceSnapshotV1,
     CATALOG_FORMAT_VERSION, WORKSPACE_FORMAT_VERSION,
 };
+use crate::workspace_file::{LocalFile, LocalFileKind};
 use mantis_chain::Identity;
 use mantis_graph::NodeId;
 use mantis_protocol::ProjectSummaryV1;
@@ -1336,7 +1337,12 @@ impl MantisApp {
                 }
                 ui.menu_button("File", |ui| {
                     if ui.button("Open workspace / chain…    Ctrl/Cmd+O").clicked() {
-                        if let Err(error) = self.workspace_files.open(ctx) { errors.push(error); }
+                        if let Err(error) = self.workspace_files.open(ctx, LocalFileKind::Workspace) { errors.push(error); }
+                        ui.close_menu();
+                    }
+                    if ui.add_enabled(self.doc.editable(), egui::Button::new("Import STL mesh…")).clicked() {
+                        let kind = LocalFileKind::Stl { workspace_id: self.catalog.active_id.clone() };
+                        if let Err(error) = self.workspace_files.open(ctx, kind) { errors.push(error); }
                         ui.close_menu();
                     }
                     if ui.button("Save .mantis as…    Ctrl/Cmd+S").clicked() {
@@ -1895,50 +1901,60 @@ impl MantisApp {
         }
     }
 
+    fn import_local_file(&mut self, file: LocalFile) -> Result<(), String> {
+        match file.kind {
+            LocalFileKind::Workspace => self.import_workspace_file(&file.bytes),
+            LocalFileKind::Stl { workspace_id } => {
+                if self.catalog.active_id != workspace_id {
+                    return Err("The workspace changed. Open the STL file again in its destination workspace.".into());
+                }
+                let result = crate::commands::import_stl(&mut self.doc, &file.name, &file.bytes)?;
+                self.editor.selection = result.selection;
+                self.editor.focus_selection(&self.doc);
+                self.toast(result.message, false);
+                Ok(())
+            }
+        }
+    }
+
     fn workspace_file_actions(&mut self, ctx: &egui::Context, errors: &mut Vec<String>) {
         for result in self.workspace_files.drain() {
-            if let Err(error) = result.and_then(|payload| self.import_workspace_file(&payload)) {
+            if let Err(error) = result.and_then(|file| self.import_local_file(file)) {
                 errors.push(error);
             }
         }
         for file in ctx.input(|input| input.raw.dropped_files.clone()) {
-            let is_workspace = [".mantis", ".json"]
-                .iter()
-                .any(|extension| file.name.to_ascii_lowercase().ends_with(extension))
-                || file
-                    .path
-                    .as_ref()
-                    .and_then(|path| path.extension())
-                    .and_then(|ext| ext.to_str())
-                    .is_some_and(|ext| {
-                        ext.eq_ignore_ascii_case("mantis") || ext.eq_ignore_ascii_case("json")
-                    });
-            if !is_workspace {
+            let name = file
+                .path
+                .as_deref()
+                .and_then(std::path::Path::file_name)
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or(file.name);
+            let lower = name.to_ascii_lowercase();
+            let kind = if lower.ends_with(".stl") {
+                LocalFileKind::Stl {
+                    workspace_id: self.catalog.active_id.clone(),
+                }
+            } else if lower.ends_with(".mantis") || lower.ends_with(".json") {
+                LocalFileKind::Workspace
+            } else {
                 continue;
-            }
+            };
             let result = if let Some(bytes) = file.bytes {
-                self.import_workspace_file(&bytes)
+                Ok(LocalFile { kind, name, bytes })
             } else {
                 #[cfg(not(target_arch = "wasm32"))]
                 {
                     file.path
-                        .ok_or_else(|| "Dropped workspace has no path".to_string())
-                        .and_then(|path| {
-                            use std::io::Read as _;
-                            let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-                            let mut bytes = Vec::new();
-                            file.take(crate::workspace_file::MAX_WORKSPACE_BYTES as u64 + 1)
-                                .read_to_end(&mut bytes)
-                                .map_err(|e| e.to_string())?;
-                            self.import_workspace_file(&bytes)
-                        })
+                        .ok_or_else(|| "Dropped file has no path".into())
+                        .and_then(|path| LocalFile::read(&path, kind))
                 }
                 #[cfg(target_arch = "wasm32")]
                 {
-                    Err("Dropped workspace has no readable content".into())
+                    Err("Dropped file has no readable content".into())
                 }
             };
-            if let Err(error) = result {
+            if let Err(error) = result.and_then(|file| self.import_local_file(file)) {
                 errors.push(error);
             }
         }
@@ -1955,7 +1971,7 @@ impl MantisApp {
             ))
         });
         if open {
-            if let Err(error) = self.workspace_files.open(ctx) {
+            if let Err(error) = self.workspace_files.open(ctx, LocalFileKind::Workspace) {
                 errors.push(error);
             }
         }

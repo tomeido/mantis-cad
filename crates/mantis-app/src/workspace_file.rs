@@ -1,6 +1,6 @@
 //! Portable workspace files share one parser across paste, native and browser I/O.
 use crate::workspace::{ViewMetadataV1, WorkspaceSnapshotV1, WORKSPACE_FORMAT_VERSION};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc};
 
 pub const MAX_WORKSPACE_BYTES: usize = 64 * 1024 * 1024;
 
@@ -74,8 +74,59 @@ fn filename(name: &str) -> String {
 }
 
 pub struct WorkspaceFiles {
-    sender: mpsc::Sender<Result<Vec<u8>, String>>,
-    receiver: mpsc::Receiver<Result<Vec<u8>, String>>,
+    sender: mpsc::Sender<Result<LocalFile, String>>,
+    receiver: mpsc::Receiver<Result<LocalFile, String>>,
+}
+
+pub enum LocalFileKind {
+    Workspace,
+    Stl { workspace_id: String },
+}
+
+impl LocalFileKind {
+    fn limit(&self) -> usize {
+        match self {
+            Self::Workspace => MAX_WORKSPACE_BYTES,
+            Self::Stl { .. } => mantis_kernel::MAX_STL_BYTES,
+        }
+    }
+
+    fn size_error(&self) -> String {
+        match self {
+            Self::Workspace => "Workspace files must be smaller than 64 MiB.".into(),
+            Self::Stl { .. } => "STL file exceeds 64 MiB.".into(),
+        }
+    }
+}
+
+pub struct LocalFile {
+    pub kind: LocalFileKind,
+    pub name: String,
+    pub bytes: Arc<[u8]>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl LocalFile {
+    pub fn read(path: &std::path::Path, kind: LocalFileKind) -> Result<Self, String> {
+        use std::io::Read as _;
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)
+            .and_then(|file| file.take(kind.limit() as u64 + 1).read_to_end(&mut bytes))
+            .map_err(|error| format!("Cannot open {}: {error}", path.display()))?;
+        if bytes.len() > kind.limit() {
+            return Err(kind.size_error());
+        }
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        Ok(Self {
+            kind,
+            name,
+            bytes: bytes.into(),
+        })
+    }
 }
 
 impl Default for WorkspaceFiles {
@@ -86,36 +137,31 @@ impl Default for WorkspaceFiles {
 }
 
 impl WorkspaceFiles {
-    pub fn drain(&self) -> Vec<Result<Vec<u8>, String>> {
+    pub fn drain(&self) -> Vec<Result<LocalFile, String>> {
         self.receiver.try_iter().collect()
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn open(&self, ctx: &egui::Context) -> Result<(), String> {
-        use std::io::Read as _;
-        if let Some(path) = rfd::FileDialog::new()
-            .set_title("Open Mantis workspace")
-            .add_filter("Mantis workspace", &["mantis"])
-            .add_filter("Mantis chain JSON", &["json"])
-            .add_filter("All files", &["*"])
-            .pick_file()
-        {
-            let result = std::fs::File::open(&path)
-                .and_then(|file| {
-                    let mut payload = Vec::new();
-                    file.take(MAX_WORKSPACE_BYTES as u64 + 1)
-                        .read_to_end(&mut payload)?;
-                    Ok(payload)
-                })
-                .map_err(|error| format!("Cannot open {}: {error}", path.display()));
-            let _ = self.sender.send(result);
+    pub fn open(&self, ctx: &egui::Context, kind: LocalFileKind) -> Result<(), String> {
+        let dialog = match kind {
+            LocalFileKind::Workspace => rfd::FileDialog::new()
+                .set_title("Open Mantis workspace")
+                .add_filter("Mantis workspace", &["mantis"])
+                .add_filter("Mantis chain JSON", &["json"])
+                .add_filter("All files", &["*"]),
+            LocalFileKind::Stl { .. } => rfd::FileDialog::new()
+                .set_title("Import STL mesh")
+                .add_filter("STL mesh", &["stl"]),
+        };
+        if let Some(path) = dialog.pick_file() {
+            let _ = self.sender.send(LocalFile::read(&path, kind));
             ctx.request_repaint();
         }
         Ok(())
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub fn open(&self, ctx: &egui::Context) -> Result<(), String> {
+    pub fn open(&self, ctx: &egui::Context, kind: LocalFileKind) -> Result<(), String> {
         use wasm_bindgen::{closure::Closure, JsCast as _};
         let document = web_sys::window()
             .and_then(|w| w.document())
@@ -127,7 +173,10 @@ impl WorkspaceFiles {
             .dyn_into::<web_sys::HtmlInputElement>()
             .map_err(|_| "File picker unavailable")?;
         input.set_type("file");
-        input.set_accept(".mantis,.json,application/json");
+        input.set_accept(match kind {
+            LocalFileKind::Workspace => ".mantis,.json,application/json",
+            LocalFileKind::Stl { .. } => ".stl,model/stl",
+        });
         input
             .set_attribute("hidden", "")
             .map_err(|_| "Cannot create file picker")?;
@@ -143,13 +192,18 @@ impl WorkspaceFiles {
             selected_input.remove();
             if let Some(file) = file {
                 wasm_bindgen_futures::spawn_local(async move {
-                    let result = if file.size() > MAX_WORKSPACE_BYTES as f64 {
-                        Err("Workspace files must be smaller than 64 MiB.".into())
+                    let result = if file.size() > kind.limit() as f64 {
+                        Err(kind.size_error())
                     } else {
+                        let name = file.name();
                         wasm_bindgen_futures::JsFuture::from(file.array_buffer())
                             .await
-                            .map(|buffer| js_sys::Uint8Array::new(&buffer).to_vec())
-                            .map_err(|_| "Cannot read selected workspace file".into())
+                            .map(|buffer| LocalFile {
+                                kind,
+                                name,
+                                bytes: js_sys::Uint8Array::new(&buffer).to_vec().into(),
+                            })
+                            .map_err(|_| "Cannot read selected file".into())
                     };
                     let _ = sender.send(result);
                     ctx.request_repaint();

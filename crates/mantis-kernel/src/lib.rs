@@ -15,6 +15,7 @@ pub mod math;
 pub mod mesh;
 pub mod mesh_projection;
 pub mod mesh_pull;
+mod mesh_stl;
 pub mod ops;
 pub mod orient;
 pub mod polycurve;
@@ -30,3 +31,4 @@ pub use curve_quality::{
 };
 pub use math::{BBox, Mat4, Plane, Vec3};
 pub use mesh::Mesh;
+pub use mesh_stl::MAX_STL_BYTES;
