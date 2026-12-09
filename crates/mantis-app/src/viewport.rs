@@ -6,6 +6,7 @@
 
 mod boundary_selection;
 mod construction_plane;
+mod curve_chain_selection;
 mod curve_snap;
 mod drawing;
 mod duplicate_objects;
@@ -1610,6 +1611,11 @@ impl ViewportPanel {
         command: &str,
         options: &[&str],
     ) -> Result<BTreeSet<NodeId>, String> {
+        match command {
+            "SelBoundary" => return self.select_curve_boundary(selection, options),
+            "SelChain" => return self.select_curve_chain(selection, options),
+            _ => {}
+        }
         if matches!(command, "SelSmall" | "SelShortCrv") {
             let [size] = options else {
                 return Err(format!("Use {command} with a size in model units."));

@@ -86,6 +86,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 크기별 선택 | `SelSmall 2`, `SelShortCrv 2` | 모델 단위로 지정한 값보다 경계 상자 대각선이 짧은 객체 또는 실제 길이가 짧은 곡선을 선택 |
 | 곡선 형태별 선택 | `SelPlanarCrv`, `SelLine`, `SelPolyline` | 한 평면에 놓인 곡선, 선과 곧은 단일 구간 곡선, 폴리라인을 선택 |
 | 경계 곡선으로 선택 | `SelBoundary Window`, `SelBoundary Crossing` | 닫힌 곡선을 하나 선택한 뒤 `Window`는 경계 안에 완전히 들어오는 객체, `Crossing`은 경계에 닿거나 안에 들어오는 객체를 선택. `InvertWindow`는 완전히 바깥에 있는 객체, `InvertCrossing`은 일부라도 바깥에 있는 객체를 선택 |
+| 연결 곡선 선택 | `SelChain`, `SelChain ChainContinuity=Tangency` | 열린 곡선 하나에서 시작해 끝점끼리 맞닿는 곡선을 따라 선택 |
 | 레이어별 선택 | `SelLayer Fixtures`, `SelLayer Pick`, `SelLayerNumber 0` | 레이어 이름, 뷰포트에서 클릭한 객체 또는 `Layer list` 순서로 레이어를 지정해 표시된 객체 선택. 기본 레이어는 번호 0 |
 | 메시 상태별 선택 | `SelOpenMesh`, `SelClosedMesh`, `SelNonManifold` | 보이는 메시 중 열린 경계가 있는 메시, 모서리가 닫힌 메시, 세 면 이상이 만나는 모서리가 있는 메시를 선택 |
 | 이름 있는 선택 | `NamedSelections save Fixture curves` | 표시된 선택 객체를 저장하고 다시 선택 |
@@ -176,6 +177,13 @@ XZ, YZ, XY에 해당하는 평면을 사용합니다.
 개인 노드는 조건에 맞는 형상이 하나라도 있으면 선택됩니다. `Invert`는 표시된 객체 중
 현재 선택에 포함되지 않은 객체를 선택하고, `SelNone`은 선택을 비웁니다.
 [Rhino 선택 명령 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/selection_commands.htm)
+
+`SelChain`은 열린 곡선 하나를 선택한 상태에서 시작합니다. `Direction=Forward`는
+곡선의 끝점에서, `Direction=Backward`는 시작점에서 이어집니다. 기본값
+`Direction=Both`는 양쪽 끝점을 사용합니다. 기본 끝점 간격은 모델 단위로
+0.001이며 `GapTolerance=0.01`처럼 설정할 수 있습니다.
+`ChainContinuity=Tangency AngleTolerance=5`는 접선 방향 차이를 5도로 제한합니다.
+분기에서 멈추며 `SelChain All`을 지정하면 모든 연결 분기를 선택합니다.
 
 `NamedSelections save Fixture curves`는 현재 선택을 이 기기의 작업 공간에 저장합니다.
 뷰포트의 **Selections** 메뉴 또는 `NamedSelections select Fixture curves`로 표시된
