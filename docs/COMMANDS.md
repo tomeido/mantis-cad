@@ -38,6 +38,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 메시 결합·분리 | `Join`, `JoinCopy`, `SplitDisjointMesh` | 메시를 합치고 연결되지 않은 각 조각을 다시 분리 |
 | 메시 부울 분할 | `MeshBooleanSplit` | 절단 메시 내부와 외부에 걸친 대상 부피를 두 조각으로 분리 |
 | 메시 검사 | `Check` | 열린 모서리와 잘못되거나 중복된 면을 읽기 전용으로 검사 |
+| 퇴화한 메시 면 제거 | `CullDegenerateMeshFaces` | 선택한 메시에서 넓이가 0인 면과 결과에 쓰이지 않는 꼭짓점을 제거 |
 | 모서리 강조 | `ShowEdges Naked`, `ShowEdgesOff` | 선택 메시의 열린 모서리를 뷰포트에 강조하거나 해제 |
 | 모서리 확대 | `ZoomNaked All`, `ZoomNonManifold Next` | 전체 또는 한 모서리에 맞춰 확대하고 앞뒤 모서리로 이동 |
 | 메시 법선 | `RebuildMeshNormals`, `UnifyMeshNormals` | 꼭짓점 법선을 다시 계산하거나 연결된 면의 방향을 정리 |
@@ -184,6 +185,11 @@ XZ, YZ, XY에 해당하는 평면을 사용합니다.
 `SelBadObjects`는 표시된 형상에서 잘못된 정의와 메시 결함을 검사합니다.
 예를 들어 같은 위치를 잇는 선, 잘못된 NURBS 매듭, 중복 면, 비다양체 모서리를
 선택합니다. 정상적인 열린 메시도 모델에 함께 둘 수 있습니다.
+
+`CullDegenerateMeshFaces`는 남은 면의 방향과 분리된 꼭짓점을 보존합니다.
+정상 면이 하나 이상 남으면 정리된 결과를 원본 노드에 연결하고 원본 미리보기를
+숨깁니다. 원본은 작업 기록에서 계속 편집할 수 있습니다.
+[Rhino CullDegenerateMeshFaces 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/culldegeneratemeshfaces.htm)
 
 `SelLast`는 가져온 객체나 여러 객체를 만든 한 번의 작업을 함께 선택합니다.
 변경된 입력에 연결된 형상도 포함하며, 숨겨졌거나 잠긴 객체는 선택에서 제외합니다.

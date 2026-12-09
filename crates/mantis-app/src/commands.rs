@@ -101,6 +101,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Separate a mesh into edge-connected pieces. Optionally supply an edge tolerance.",
     },
     CommandSpec {
+        name: "CullDegenerateMeshFaces",
+        component: "cull_degenerate_mesh_faces",
+        example: "CullDegenerateMeshFaces",
+        help: "Remove zero-area faces and unused result vertices from selected meshes.",
+    },
+    CommandSpec {
         name: "RebuildMeshNormals",
         component: "rebuild_mesh_normals",
         example: "RebuildMeshNormals",
@@ -2521,6 +2527,7 @@ fn execute_with_context(
             | "CloseCrv"
             | "Mirror"
             | "Flip"
+            | "CullDegenerateMeshFaces"
     );
     for source in sources {
         let component = if mesh_join {
@@ -3189,6 +3196,7 @@ fn execute_with_context(
         "Flip",
         "Join",
         "SplitDisjointMesh",
+        "CullDegenerateMeshFaces",
         "UnifyMeshNormals",
         "RebuildMeshNormals",
         "Explode",
@@ -4257,6 +4265,43 @@ mod tests {
     }
 
     #[test]
+    fn cull_degenerate_mesh_faces_repairs_a_projection_and_is_undoable() {
+        use crate::viewport::{layers, ViewportPanel};
+        let mut d = doc();
+        let mut viewport = ViewportPanel::new();
+        let box_nodes = run(&mut d, &BTreeSet::new(), "Box 2 3 4");
+        let flattened = run(&mut d, &box_nodes, "ProjectToCPlane xy");
+        viewport
+            .layer_command(&mut d, &BTreeSet::new(), &["add", "Repairs"])
+            .unwrap();
+        viewport
+            .change_layer(&mut d, &flattened, "Repairs")
+            .unwrap();
+        let source_layer =
+            layers::membership(&d.graph, &d.graph.nodes[flattened.first().unwrap()]).unwrap();
+        let source = first(&mut d, &flattened).as_mesh().unwrap();
+        let before = mantis_kernel::solid::check_mesh(&source, 1e-7).unwrap();
+        assert_eq!(before.triangles, 12);
+        assert_eq!(before.degenerate_triangles, 8);
+        let before_ops = d.pending.clone();
+        let repaired = run(&mut d, &flattened, "CullDegenerateMeshFaces");
+        let mesh = first(&mut d, &repaired).as_mesh().unwrap();
+        let after = mantis_kernel::solid::check_mesh(&mesh, 1e-7).unwrap();
+        assert_eq!(after.triangles, 4);
+        assert_eq!(after.degenerate_triangles, 0);
+        assert_eq!(after.duplicate_triangles, before.duplicate_triangles);
+        assert_eq!(mesh.bbox(), source.bbox());
+        assert_eq!(
+            layers::membership(&d.graph, &d.graph.nodes[repaired.first().unwrap()]),
+            Some(source_layer)
+        );
+        assert!(!d.graph.nodes[flattened.first().unwrap()].preview());
+        d.undo_pending().unwrap();
+        assert_eq!(d.pending, before_ops);
+        assert!(d.graph.nodes[flattened.first().unwrap()].preview());
+    }
+
+    #[test]
     fn mesh_join_copy_and_split_preserve_sources_and_select_independent_results() {
         let mut d = doc();
         let a = run(&mut d, &BTreeSet::new(), "Box 1 1 1");
@@ -5090,9 +5135,11 @@ mod tests {
                     let b = run(&mut d, &a, "Copy 1 0 0");
                     a.union(&b).copied().collect()
                 }
-                "MeshTrimPlane" | "MeshSplitPlane" | "RebuildMeshNormals" | "UnifyMeshNormals" => {
-                    run(&mut d, &BTreeSet::new(), "Box 10 10 10")
-                }
+                "MeshTrimPlane"
+                | "MeshSplitPlane"
+                | "RebuildMeshNormals"
+                | "UnifyMeshNormals"
+                | "CullDegenerateMeshFaces" => run(&mut d, &BTreeSet::new(), "Box 10 10 10"),
                 "Area" | "Volume" | "Section" | "Contour" | "ExtractWireframe" => {
                     run(&mut d, &BTreeSet::new(), "Box 1 2 3")
                 }
