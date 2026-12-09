@@ -30,18 +30,18 @@ from OCP.BRepTools import BRepTools
 from OCP.BRepBndLib import BRepBndLib
 from OCP.Bnd import Bnd_Box
 from OCP.GProp import GProp_GProps
-from OCP.Geom import Geom_BSplineCurve
+from OCP.Geom import Geom_BSplineCurve, Geom_BSplineSurface
 from OCP.GeomAbs import GeomAbs_Arc, GeomAbs_Intersection
 from OCP.IFSelect import IFSelect_RetDone
 from OCP.ShapeAnalysis import ShapeAnalysis_FreeBounds
 from OCP.STEPControl import STEPControl_AsIs, STEPControl_Reader, STEPControl_Writer
-from OCP.TColgp import TColgp_Array1OfPnt
-from OCP.TColStd import TColStd_Array1OfInteger, TColStd_Array1OfReal
+from OCP.TColgp import TColgp_Array1OfPnt, TColgp_Array2OfPnt
+from OCP.TColStd import TColStd_Array1OfInteger, TColStd_Array1OfReal, TColStd_Array2OfReal
 from OCP.TopAbs import (TopAbs_COMPOUND, TopAbs_EDGE, TopAbs_FACE, TopAbs_REVERSED,
                         TopAbs_SHELL, TopAbs_SOLID, TopAbs_WIRE)
 from OCP.TopExp import TopExp, TopExp_Explorer
 from OCP.TopLoc import TopLoc_Location
-from OCP.TopoDS import TopoDS, TopoDS_Compound, TopoDS_Iterator, TopoDS_Shape
+from OCP.TopoDS import TopoDS, TopoDS_Compound, TopoDS_Iterator, TopoDS_Shape, TopoDS_Shell
 from OCP.TopTools import TopTools_FormatVersion_VERSION_3, TopTools_IndexedMapOfShape, TopTools_ListOfShape
 from OCP.gp import gp_Ax1, gp_Ax2, gp_Dir, gp_Pln, gp_Pnt, gp_Trsf, gp_Vec
 
@@ -109,6 +109,13 @@ def sew_faces(faces, require_solid):
     sewing = sew_shapes(faces, 1e-7)
     shape = sewing.SewedShape()
     if require_solid:
+        if shape.ShapeType() == TopAbs_FACE:
+            shell = TopoDS_Shell()
+            builder = BRep_Builder()
+            builder.MakeShell(shell)
+            builder.Add(shell, shape)
+            shell.Closed(BRep_Tool.IsClosed_s(shell))
+            shape = shell
         solids = [solid_from_shell(shell) for shell in explore(shape, TopAbs_SHELL)]
         if not solids:
             raise BridgeError("No closed shell could be constructed from the input")
@@ -147,6 +154,22 @@ def mesh_to_shape(mesh):
     return sew_faces(faces, True)
 
 
+def spline_knots(values):
+    unique, counts = [], []
+    for knot in values:
+        if unique and knot == unique[-1]:
+            counts[-1] += 1
+        else:
+            unique.append(knot)
+            counts.append(1)
+    knots = TColStd_Array1OfReal(1, len(unique))
+    multiplicities = TColStd_Array1OfInteger(1, len(unique))
+    for i, (knot, count) in enumerate(zip(unique, counts), 1):
+        knots.SetValue(i, knot)
+        multiplicities.SetValue(i, count)
+    return knots, multiplicities
+
+
 def rhino_edge(edge):
     import rhino_bridge
     if edge.IsLinear():
@@ -161,31 +184,52 @@ def rhino_edge(edge):
     for i, (p, w) in enumerate(zip(curve["control_points"], curve["weights"]), 1):
         poles.SetValue(i, gp_Pnt(*xyz(p)))
         weights.SetValue(i, w)
-    unique, counts = [], []
-    for knot in curve["knots"]:
-        if unique and knot == unique[-1]:
-            counts[-1] += 1
-        else:
-            unique.append(knot)
-            counts.append(1)
-    knots = TColStd_Array1OfReal(1, len(unique))
-    multiplicities = TColStd_Array1OfInteger(1, len(unique))
-    for i, (knot, count) in enumerate(zip(unique, counts), 1):
-        knots.SetValue(i, knot)
-        multiplicities.SetValue(i, count)
+    knots, multiplicities = spline_knots(curve["knots"])
     geometry = Geom_BSplineCurve(poles, weights, knots, multiplicities, curve["degree"], False)
     return BRepBuilderAPI_MakeEdge(geometry).Edge()
 
 
-def planar_rhino_brep(brep):
-    """Preserve true planar faces and their trimmed loop boundaries, including holes."""
+def natural_rhino_face(face):
+    if not face.DuplicateFace(False).IsSurface:
+        raise BridgeError("Exact conversion of trimmed curved Rhino faces requires STEP input")
+    surface = face.ToNurbsSurface()
+    if surface is None:
+        raise BridgeError("Rhino could not provide an exact NURBS surface")
+    nu, nv = surface.Points.CountU, surface.Points.CountV
+    if nu * nv > MAX_VERTICES:
+        raise BridgeError("Rhino NURBS surface exceeds the control-point limit")
+    poles = TColgp_Array2OfPnt(1, nu, 1, nv)
+    weights = TColStd_Array2OfReal(1, nu, 1, nv)
+    for u in range(nu):
+        for v in range(nv):
+            pole = surface.Points.GetControlPoint(u, v)
+            poles.SetValue(u + 1, v + 1, gp_Pnt(pole.X / pole.W, pole.Y / pole.W, pole.Z / pole.W))
+            weights.SetValue(u + 1, v + 1, pole.W)
+    # OpenNURBS omits the superfluous end knots in each direction.
+    u_values, v_values = list(surface.KnotsU), list(surface.KnotsV)
+    uk, um = spline_knots([u_values[0], *u_values, u_values[-1]])
+    vk, vm = spline_knots([v_values[0], *v_values, v_values[-1]])
+    geometry = Geom_BSplineSurface(poles, weights, uk, vk, um, vm,
+                                   surface.OrderU - 1, surface.OrderV - 1, False, False)
+    builder = BRepBuilderAPI_MakeFace(geometry, 1e-7)
+    if not builder.IsDone():
+        raise BridgeError("The natural boundaries of the Rhino NURBS surface could not be reconstructed")
+    return valid(builder.Face())
+
+
+def rhino_brep(brep):
+    """Reconstruct planar trims and naturally bounded curved faces."""
     import rhino3dm
     faces = []
     if len(brep.Faces) > 20000:
         raise BridgeError("B-rep exceeds the face-conversion limit")
     for face in brep.Faces:
         if not face.IsPlanar(1e-7):
-            raise BridgeError("Exact Rhino-to-OpenCascade conversion currently supports planar B-rep faces only; use STEP for curved B-reps")
+            result = natural_rhino_face(face)
+            if face.OrientationIsReversed:
+                result.Reverse()
+            faces.append(result)
+            continue
         outer, inner = None, []
         for loop in face.Loops:
             wire = BRepBuilderAPI_MakeWire()
@@ -232,8 +276,10 @@ def _shape_from_record(record, warnings):
             geometry = preserved_object.Geometry
             if isinstance(geometry, rhino3dm.Extrusion):
                 geometry = geometry.ToBrep()
+            elif isinstance(geometry, rhino3dm.Surface):
+                geometry = rhino3dm.Brep.CreateFromSurface(geometry)
             if isinstance(geometry, rhino3dm.Brep):
-                return planar_rhino_brep(geometry)
+                return rhino_brep(geometry)
     if record["geometry"].get("kind") == "mesh":
         warnings.append(f"{record.get('name') or '(unnamed)'}: converted the closed triangle mesh into a faceted B-rep; smooth analytic surfaces were not reconstructed")
         return mesh_to_shape(record["geometry"]["mesh"])
@@ -300,11 +346,10 @@ def tessellate(shape, deflection=0.05):
 
 
 def metrics(shape):
-    volume, area = GProp_GProps(), GProp_GProps()
+    volume = GProp_GProps()
     # Adaptive integration measures closed rational surfaces without preview tessellation.
     BRepGProp.VolumeProperties_s(shape, volume, 1e-8, True, False)
-    BRepGProp.SurfaceProperties_s(shape, area)
-    return {"volume": volume.Mass(), "area": area.Mass(), "valid": True,
+    return {"volume": volume.Mass(), "area": surface_area(shape), "valid": True,
             "faces": len(list(explore(shape, TopAbs_FACE))), "edges": len(unique_edges(shape))}
 
 

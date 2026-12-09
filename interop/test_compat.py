@@ -293,6 +293,65 @@ class CompatibilityTests(unittest.TestCase):
         shape = ocp.shape_from_record(imported["objects"][3], [])
         self.assertAlmostEqual(ocp.metrics(shape)["volume"], 24, places=7)
 
+    def test_naturally_bounded_rhino_solids_preview_and_round_trip_step(self):
+        document = rhino.File3dm()
+        document.Settings.ModelUnitSystem = rhino.UnitSystem.Centimeters
+        sphere = rhino.Brep.CreateFromSphere(rhino.Sphere(rhino.Point3d(3, 4, 5), 2))
+        cylinder = rhino.Brep.CreateFromCylinder(rhino.Cylinder(rhino.Circle(3), 5), True, True)
+        for part in (sphere, cylinder):
+            self.assertTrue(all(face.GetMesh(rhino.MeshType.Render) is None for face in part.Faces))
+            document.Objects.AddBrep(part)
+        path = self.root / "natural-brep-solids.3dm"
+        self.assertTrue(document.Write(str(path), 8))
+        imported = bridge.import_3dm({"path": str(path)})
+        self.assertEqual(len(imported["objects"]), 2)
+        volume = 0
+        for record, expected_volume, expected_area in zip(
+                imported["objects"], (32 * math.pi / 3, 45 * math.pi), (16 * math.pi, 48 * math.pi)):
+            self.assertTrue(record["geometry"]["mesh"]["indices"])
+            self.assertEqual(record["source"]["format"], "rhino3dm")
+            shape = ocp.shape_from_record(record, [], imported["document"])
+            self.assertEqual(shape.ShapeType(), ocp.TopAbs_SOLID)
+            measurements = ocp.metrics(shape)
+            self.assertAlmostEqual(measurements["volume"] / 1000, expected_volume, places=5)
+            self.assertAlmostEqual(measurements["area"] / 100, expected_area, places=5)
+            volume += expected_volume * 1000
+        step = self.root / "natural-brep-solids.step"
+        ocp.export_step(dict(imported, path=str(step)))
+        restored = ocp.import_step({"path": str(step)})
+        self.assertAlmostEqual(restored["metrics"]["volume"], volume, delta=0.002)
+
+    def test_rhino_raw_periodic_surface_preserves_its_seam_and_parameters(self):
+        from OCP.BRepAdaptor import BRepAdaptor_Surface
+
+        def profile(radius, z):
+            points = [rhino.Point3d(radius * math.cos(i * math.tau / 6),
+                                    radius * math.sin(i * math.tau / 6), z)
+                      for i in range(6)]
+            return rhino.NurbsCurve.Create(True, 3, points)
+
+        surface = rhino.NurbsSurface.CreateRuledSurface(profile(2, 0), profile(3, 3))
+        self.assertTrue(surface.IsPeriodic(0))
+        document = rhino.File3dm()
+        document.Settings.ModelUnitSystem = rhino.UnitSystem.Millimeters
+        document.Objects.AddSurface(surface)
+        path = self.root / "native-periodic-surface.3dm"
+        self.assertTrue(document.Write(str(path), 8))
+        imported = bridge.import_3dm({"path": str(path)})
+        record, = imported["objects"]
+        self.assertTrue(record["geometry"]["mesh"]["indices"])
+        shape = ocp.shape_from_record(record, [], imported["document"])
+        face = ocp.TopoDS.Face_s(next(ocp.explore(shape, ocp.TopAbs_FACE)))
+        kernel = BRepAdaptor_Surface(face)
+        self.assertEqual(len(ocp.unique_edges(face)), 3)
+        self.assertEqual(ocp.metrics(shape)["volume"], 0)
+        u_bounds, v_bounds = surface.Domain(0), surface.Domain(1)
+        for fraction in (0, 0.17, 0.41, 0.72, 1):
+            u = u_bounds.T0 + (u_bounds.T1 - u_bounds.T0) * fraction
+            v = v_bounds.T0 + (v_bounds.T1 - v_bounds.T0) * 0.43
+            a = surface.PointAt(u, v)
+            self.assertLess(kernel.Value(u, v).Distance(ocp.gp_Pnt(a.X, a.Y, a.Z)), 1e-9)
+
     def test_source_units_scale_once_into_millimeters(self):
         imported = bridge.import_3dm({"path": str(self.fixture())})
         record = imported["objects"][3]
