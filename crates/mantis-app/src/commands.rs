@@ -2559,7 +2559,7 @@ fn execute_with_context(
         "Trim" => arity(&[1, 2])?,
         "Sweep1" | "Sweep2" | "EdgeSrf" => arity(&[0, 1, 2])?,
         "SrfPt" => arity(&[0, 9, 12])?,
-        "SrfControlPtGrid" => {}
+        "SrfControlPtGrid" | "SrfPtGrid" => {}
         "Project" => arity(&[0, 3, 4])?,
         "Pull" => arity(&[0, 1])?,
         "UnifyMeshNormals" => arity(&[0, 1])?,
