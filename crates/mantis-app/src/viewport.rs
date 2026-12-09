@@ -7,6 +7,7 @@
 mod boundary_selection;
 mod construction_plane;
 mod curve_chain_selection;
+mod curve_grips;
 mod curve_snap;
 mod drawing;
 mod duplicate_objects;
@@ -22,6 +23,7 @@ mod transform_handles;
 
 use crate::state::Document;
 pub use construction_plane::{ConstructionPlanes, NamedConstructionPlanes};
+use curve_grips::CurveGrips;
 pub(crate) use drawing::CoordinateAxes;
 use drawing::{Drawing, SnapPreview, Tool};
 use edge_overlay::EdgeOverlay;
@@ -1429,6 +1431,7 @@ pub struct ViewportPanel {
     pub named_views: NamedViewportViews,
     pub named_selections: NamedSelections,
     edge_overlay: Option<EdgeOverlay>,
+    curve_grips: CurveGrips,
     drawing: Drawing,
     transform_handles: TransformHandles,
     selection_bbox: BBox,
@@ -1458,6 +1461,7 @@ impl ViewportPanel {
             named_views: NamedViewportViews::default(),
             named_selections: NamedSelections::default(),
             edge_overlay: None,
+            curve_grips: CurveGrips::default(),
             drawing: Drawing::default(),
             transform_handles: TransformHandles::default(),
             selection_bbox: BBox::EMPTY,
@@ -1482,6 +1486,7 @@ impl ViewportPanel {
         if let Some(edges) = &mut self.edge_overlay {
             edges.refresh(&items);
         }
+        self.curve_grips.refresh(&items, selection);
         self.selection_bbox = selection_bounds(&items, selection);
         let plane = self.construction_plane();
         self.drawing
@@ -1545,6 +1550,24 @@ impl ViewportPanel {
             "Workspace layout restored."
         }
         .into())
+    }
+
+    pub fn control_points_command(
+        &mut self,
+        command: &str,
+        options: &[&str],
+        selection: &BTreeSet<NodeId>,
+    ) -> Result<String, String> {
+        if !options.is_empty() {
+            return Err(format!("{command} takes no arguments."));
+        }
+        if command == "PointsOff" {
+            self.curve_grips.cancel();
+            return Ok("Curve control points hidden.".into());
+        }
+        self.cancel_drawing();
+        let count = self.curve_grips.start(&self.scene, selection)?;
+        Ok(format!("Showing {count} curve control points."))
     }
 
     pub fn change_object_visibility(
@@ -2193,10 +2216,17 @@ impl ViewportPanel {
         {
             self.construction_plane_face = None;
         }
+        if zooming
+            || self.drawing.tool != Tool::Select
+            || self.layer_pick
+            || self.construction_plane_face.is_some()
+        {
+            self.curve_grips.cancel();
+        }
         let can_cancel = zooming
             || self.construction_plane_face.is_some()
             || self.layer_pick
-            || (self.drawing.tool != Tool::Select
+            || ((self.drawing.tool != Tool::Select || self.curve_grips.enabled)
                 && ui.ctx().memory(|memory| memory.focused().is_none()));
         if can_cancel
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
@@ -2207,6 +2237,8 @@ impl ViewportPanel {
                 self.construction_plane_face = None;
             } else if self.layer_pick {
                 self.layer_pick = false;
+            } else if self.curve_grips.enabled {
+                self.curve_grips.cancel();
             } else {
                 self.drawing.cancel();
             }
@@ -2219,11 +2251,14 @@ impl ViewportPanel {
         let zoom_overlay = self.drag_zoom_window(ui, &response, rect);
         let project = ViewportProjection::new(&self.camera, rect);
         let drawing = self.drawing.tool != Tool::Select;
+        let (moving_control, control_edit) =
+            self.curve_grips.interact(ui, &response, &project, editable);
         let transform_frame = (editable
             && !zooming
             && face_selection.is_none()
             && !picking_layer
             && !drawing
+            && !self.curve_grips.enabled
             && self.drawing_settings.show_move_handles
             && !self.selection_bbox.is_empty())
         .then_some((self.selection_bbox, plane));
@@ -2245,6 +2280,8 @@ impl ViewportPanel {
             Some(ViewportEvent::SetLayerVisibility { layer, visible })
         } else if let Some(selection) = named_selection {
             Some(ViewportEvent::RestoreSelection(selection))
+        } else if let Some(control_edit) = control_edit {
+            Some(ViewportEvent::Draw(control_edit))
         } else if let Some(transform) = transform {
             Some(ViewportEvent::Draw(transform))
         } else if enter && self.drawing.tool.accepts_point_sequence() {
@@ -2259,6 +2296,7 @@ impl ViewportPanel {
         };
         if !zooming
             && !transforming
+            && !moving_control
             && event.is_none()
             && response.clicked_by(egui::PointerButton::Primary)
         {
@@ -2329,7 +2367,7 @@ impl ViewportPanel {
                 }
             }
         }
-        if !zooming && !transforming {
+        if !zooming && !transforming && !moving_control {
             if response.dragged_by(egui::PointerButton::Middle)
                 || (response.dragged_by(egui::PointerButton::Primary)
                     && (shift || !self.camera.view.is_perspective()))
@@ -2342,7 +2380,7 @@ impl ViewportPanel {
                 self.camera.orbit(d.x as f64, d.y as f64);
             }
         }
-        if !zooming && !transforming && response.hovered() {
+        if !zooming && !transforming && !moving_control && response.hovered() {
             let scroll = ui.input(|i| i.raw_scroll_delta.y);
             if scroll.abs() > 0.0 {
                 self.camera.dolly(-scroll as f64);
@@ -2422,6 +2460,10 @@ impl ViewportPanel {
             overlay.push_str(" · ");
             overlay.push_str(&edges.status());
         }
+        if self.curve_grips.enabled {
+            self.curve_grips
+                .paint(&painter, &ViewportProjection::new(&self.camera, rect));
+        }
         painter.text(
             rect.left_top() + egui::vec2(8.0, 6.0),
             egui::Align2::LEFT_TOP,
@@ -2438,6 +2480,8 @@ impl ViewportPanel {
                 CPLANE_FACE_HINT
             } else if self.layer_pick {
                 layers::PICK_LAYER_HINT
+            } else if self.curve_grips.enabled {
+                self.curve_grips.hint(editable)
             } else if self.drawing.tool != Tool::Select {
                 if response.hovered() && self.drawing.intersection_search_pending(drawing_settings) {
                     "Finding curve intersections · Esc cancel"
@@ -2495,6 +2539,7 @@ impl ViewportPanel {
         self.layer_pick = false;
         self.drawing.cancel();
         self.transform_handles.cancel();
+        self.curve_grips.cancel();
     }
 
     pub fn construction_plane(&self) -> Plane {

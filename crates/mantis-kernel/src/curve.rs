@@ -12,6 +12,7 @@
 use crate::math::{BBox, Mat4, Plane, Vec3, EPS};
 use crate::polycurve::PolyCurve;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 #[path = "curve_array.rs"]
 mod array;
 pub use array::{ArrayCurveOrientation, ArrayCurveSpacing, MAX_CURVE_ARRAY_COUNT};
@@ -127,7 +128,7 @@ impl NurbsCurve {
             && self.knots.windows(2).all(|pair| pair[0] <= pair[1])
     }
 
-    fn set_control_vertex(&mut self, index: usize, point: Vec3) -> Result<(), String> {
+    fn repeated_control_vertices(&self) -> Result<usize, String> {
         if !self.has_valid_data() {
             return Err("The NURBS control points, knots or weights are invalid.".into());
         }
@@ -143,15 +144,18 @@ impl NurbsCurve {
             && self.point_at(0.0).distance(self.point_at(1.0))
                 < 1e-9 * BBox::from_points(&self.control_points).diagonal().max(1.0);
         let seam = clamped_start && clamped_end && coincident_curve_endpoints(&self.control_points);
-        let count = total - if periodic { degree } else { usize::from(seam) };
+        Ok(if periodic { degree } else { usize::from(seam) })
+    }
+
+    fn set_control_vertex(&mut self, index: usize, point: Vec3) -> Result<(), String> {
+        let repeated = self.repeated_control_vertices()?;
+        let count = self.control_points.len() - repeated;
         if index >= count {
             return Err(control_vertex_range(count));
         }
         self.control_points[index] = point;
-        if periodic && index < degree {
+        if index < repeated {
             self.control_points[count + index] = point;
-        } else if seam && index == 0 {
-            self.control_points[total - 1] = point;
         }
         Ok(())
     }
@@ -989,7 +993,7 @@ impl Curve {
         if !point.is_finite() {
             return Err("Enter a finite control point position.".into());
         }
-        let mut spline = match self {
+        match self {
             Curve::Line { a, b } => {
                 return match index {
                     0 => Ok(Curve::Line { a: point, b: *b }),
@@ -1016,10 +1020,42 @@ impl Curve {
                     closed: *closed,
                 });
             }
-            Curve::Nurbs(curve) => curve.clone(),
-            Curve::Circle { plane, radius } => {
-                arc_to_nurbs(plane, *radius, 0.0, std::f64::consts::TAU)
+            _ => {}
+        }
+        let mut spline = self.control_edit_spline()?.into_owned();
+        spline.set_control_vertex(index, point)?;
+        Ok(Curve::Nurbs(spline))
+    }
+
+    /// Control vertices in edit order, with each shared seam vertex included once.
+    pub fn editable_control_vertices(&self) -> Result<Vec<Vec3>, String> {
+        let points = match self {
+            Curve::Line { a, b } => vec![*a, *b],
+            Curve::Polyline { points, .. } => {
+                let count = points.len() - usize::from(coincident_curve_endpoints(points));
+                points[..count].to_vec()
             }
+            _ => {
+                let spline = self.control_edit_spline()?;
+                let repeated = spline.repeated_control_vertices()?;
+                spline.control_points[..spline.control_points.len() - repeated].to_vec()
+            }
+        };
+        if points.len() < 2 || points.iter().any(|point| !point.is_finite()) {
+            return Err("The curve needs at least two finite control points.".into());
+        }
+        Ok(points)
+    }
+
+    fn control_edit_spline(&self) -> Result<Cow<'_, NurbsCurve>, String> {
+        match self {
+            Curve::Nurbs(curve) => Ok(Cow::Borrowed(curve)),
+            Curve::Circle { plane, radius } => Ok(Cow::Owned(arc_to_nurbs(
+                plane,
+                *radius,
+                0.0,
+                std::f64::consts::TAU,
+            ))),
             Curve::Arc {
                 plane,
                 radius,
@@ -1030,14 +1066,18 @@ impl Curve {
                 if !sweep.is_finite() || sweep > std::f64::consts::TAU + 1e-8 {
                     return Err("Edit arcs of at most one revolution.".into());
                 }
-                arc_to_nurbs(plane, *radius, *start_angle, *end_angle)
+                Ok(Cow::Owned(arc_to_nurbs(
+                    plane,
+                    *radius,
+                    *start_angle,
+                    *end_angle,
+                )))
             }
             Curve::PolyCurve(_) => {
-                return Err("Explode the joined curve to edit a segment's control points.".into())
+                Err("Explode the joined curve to edit a segment's control points.".into())
             }
-        };
-        spline.set_control_vertex(index, point)?;
-        Ok(Curve::Nurbs(spline))
+            _ => Err("Select a spline or a single unjoined curve.".into()),
+        }
     }
 
     /// Join consecutive control vertices into a polyline with the source closure.
@@ -1312,6 +1352,7 @@ mod tests {
         let source = NurbsCurve::from_points(&vertices, 2, true).unwrap();
         let destination = Vec3::new(-1., 0., 2.);
         let periodic = Curve::Nurbs(source.clone());
+        assert_eq!(periodic.editable_control_vertices().unwrap(), vertices);
         let result = periodic.with_control_vertex(0, destination).unwrap();
         assert!(result.is_closed());
         let Curve::Nurbs(edited) = result else {
@@ -1330,6 +1371,7 @@ mod tests {
             plane: Plane::world_xy(),
             radius: 3.,
         };
+        assert_eq!(circle.editable_control_vertices().unwrap().len(), 8);
         let result = circle.with_control_vertex(0, destination).unwrap();
         assert!(result.is_closed());
         assert_eq!(result.point_at(0.), destination);
