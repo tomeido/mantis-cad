@@ -22,7 +22,7 @@ from OCP.BRepOffset import BRepOffset_Skin
 from OCP.BRepOffsetAPI import (BRepOffsetAPI_MakeOffsetShape, BRepOffsetAPI_MakeThickSolid,
                                BRepOffsetAPI_ThruSections)
 from OCP.BRepPrimAPI import (BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder,
-                            BRepPrimAPI_MakeHalfSpace, BRepPrimAPI_MakeSphere)
+                            BRepPrimAPI_MakeHalfSpace, BRepPrimAPI_MakePrism, BRepPrimAPI_MakeSphere)
 from OCP.BRepTools import BRepTools
 from OCP.BRepBndLib import BRepBndLib
 from OCP.Bnd import Bnd_Box
@@ -38,7 +38,7 @@ from OCP.TopExp import TopExp, TopExp_Explorer
 from OCP.TopLoc import TopLoc_Location
 from OCP.TopoDS import TopoDS, TopoDS_Compound, TopoDS_Iterator, TopoDS_Shape
 from OCP.TopTools import TopTools_FormatVersion_VERSION_3, TopTools_IndexedMapOfShape, TopTools_ListOfShape
-from OCP.gp import gp_Ax2, gp_Dir, gp_Pln, gp_Pnt, gp_Trsf
+from OCP.gp import gp_Ax2, gp_Dir, gp_Pln, gp_Pnt, gp_Trsf, gp_Vec
 
 from common import (BridgeError, MAX_TRIANGLES, MAX_VERTICES, atomic_export,
                     decode_base64, mesh_data, number, point, read_file, records,
@@ -493,12 +493,12 @@ def profile_edges(curve):
             yield BRepBuilderAPI_MakeEdge(start, end).Edge()
 
 
-def loft_wire(value, scale):
+def curve_wire(value, scale):
     import rhino_bridge
     rhino = rhino_bridge.rhino
     curve = rhino_bridge.curve_to_rhino(value)
     if scale != 1 and not curve.Transform(rhino.Transform.Scale(rhino.Point3d(0, 0, 0), scale)):
-        raise BridgeError("Loft profile could not be scaled to millimeters")
+        raise BridgeError("Curve profile could not be scaled to millimeters")
     if isinstance(curve, rhino.PolyCurve):
         segments = (curve.SegmentCurve(index) for index in range(curve.SegmentCount))
     else:
@@ -508,12 +508,12 @@ def loft_wire(value, scale):
         for edge in profile_edges(segment):
             wire.Add(edge)
             if not wire.IsDone():
-                raise BridgeError("Loft profile edges do not form a connected wire")
+                raise BridgeError("Profile edges do not form a connected wire")
     if not wire.IsDone():
-        raise BridgeError("Loft profile has no usable edges")
+        raise BridgeError("Curve profile has no usable edges")
     result = wire.Wire()
     if BRep_Tool.IsClosed_s(result) != curve.IsClosed:
-        raise BridgeError("Loft profile closure could not be preserved")
+        raise BridgeError("Curve profile closure could not be preserved")
     return result
 
 
@@ -538,7 +538,7 @@ def loft_profiles(inputs, parameters, warnings, document):
             position = gp_Pnt(*(value * scale for value in xyz(geometry["point"])))
             builder.AddVertex(BRepBuilderAPI_MakeVertex(position).Vertex())
         elif kind == "curve":
-            wire = loft_wire(geometry["curve"], scale)
+            wire = curve_wire(geometry["curve"], scale)
             wire_closed = BRep_Tool.IsClosed_s(wire)
             if closed is not None and closed != wire_closed:
                 raise BridgeError("Loft profiles must all be open or all be closed")
@@ -557,6 +557,59 @@ def loft_profiles(inputs, parameters, warnings, document):
     if solid and next(explore(result, TopAbs_SOLID), None) is None:
         raise BridgeError("OpenCascade could not form a closed loft solid")
     return result
+
+
+def extrude_curves(inputs, parameters, warnings, document):
+    import rhino_bridge
+    if not 1 <= len(inputs) <= 64:
+        raise BridgeError("Extrude requires 1–64 profile curves")
+    distance = number(parameters.get("distance", 10), "extrusion distance")
+    if abs(distance) < 1e-12:
+        raise BridgeError("Extrusion distance must not be zero")
+    direction = vector(parameters.get("direction", Z))
+    solid = parameters.get("solid", False)
+    both_sides = parameters.get("both_sides", False)
+    if type(solid) is not bool or type(both_sides) is not bool:
+        raise BridgeError("Extrusion cap and both sides options must be boolean")
+    scale = rhino_bridge.unit_scale_to_mm(document, warnings)
+    sweep = gp_Vec(*(component * distance for component in xyz(direction)))
+    shift = gp_Trsf()
+    if both_sides:
+        shift.SetTranslation(sweep.Reversed())
+        sweep.Multiply(2)
+
+    pieces = []
+    for index, record in enumerate(inputs, 1):
+        geometry = record["geometry"]
+        if geometry.get("kind") != "curve":
+            raise BridgeError("Extrude needs curve profiles")
+        wire = curve_wire(geometry["curve"], scale)
+        base = wire
+        capped = False
+        if solid and BRep_Tool.IsClosed_s(wire):
+            face = BRepBuilderAPI_MakeFace(wire, True)
+            if face.IsDone():
+                base = valid(face.Face())
+                capped = True
+            else:
+                warnings.append(f"Profile {index} is not planar. Its extrusion has open ends.")
+        if both_sides:
+            base = valid(BRepBuilderAPI_Transform(base, shift, True).Shape())
+        prism = BRepPrimAPI_MakePrism(base, sweep, True)
+        if not prism.IsDone():
+            raise BridgeError(f"OpenCascade could not extrude profile {index} in this direction")
+        piece = valid(prism.Shape())
+        if next(explore(piece, TopAbs_FACE), None) is None:
+            raise BridgeError(f"Profile {index} produced no extrusion surface")
+        if capped and next(explore(piece, TopAbs_SOLID), None) is None:
+            raise BridgeError(f"Profile {index} could not form a closed extrusion solid")
+        pieces.append(piece)
+
+    deflection = parameters.get("deflection", 0.05)
+    objects = [shape_record(piece, f"Extruded profile {index}", deflection)
+               for index, piece in enumerate(pieces, 1)]
+    result = pieces[0] if len(pieces) == 1 else compound(pieces)
+    return {"objects": objects, "warnings": warnings, "metrics": metrics(result)}
 
 
 def brep(request):
@@ -594,6 +647,8 @@ def brep(request):
         return join_open_surfaces(inputs, parameters, warnings, request.get("document"))
     elif operation == "loft":
         shape = loft_profiles(inputs, parameters, warnings, request.get("document"))
+    elif operation == "extrude_curve":
+        return extrude_curves(inputs, parameters, warnings, request.get("document"))
     elif operation in ("trim", "split_plane"):
         if len(inputs) != 1:
             raise BridgeError("Plane trim requires one object" if operation == "trim" else "Plane split requires one closed solid")

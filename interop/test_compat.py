@@ -552,6 +552,46 @@ class CompatibilityTests(unittest.TestCase):
         self.assertEqual(result["metrics"]["faces"], 6)
         self.assertAlmostEqual(result["metrics"]["volume"], 24)
 
+    def test_brep_extrusion_caps_closed_profiles_and_keeps_open_profiles(self):
+        rectangle = {"geometry": {"kind": "curve", "curve": {"Polyline": {
+            "points": [p(), p(2), p(2, 3), p(0, 3)], "closed": True,
+        }}}}
+        line = {"geometry": {"kind": "curve", "curve": {"Line": {"a": p(0, 5), "b": p(4, 5)}}}}
+        request = {"operation": "extrude_curve", "objects": [rectangle, line]}
+        options = {"direction": p(1, 0, 1), "distance": 4 * math.sqrt(2), "solid": True}
+        result = ocp.brep(dict(request, parameters=options))
+        self.assertEqual(len(result["objects"]), 2)
+        self.assertAlmostEqual(result["metrics"]["volume"], 24)
+        closed, opened = [ocp.shape_from_record(item, []) for item in result["objects"]]
+        self.assertEqual(closed.ShapeType(), ocp.TopAbs_SOLID)
+        self.assertEqual(ocp.metrics(opened)["volume"], 0)
+        vertices = result["objects"][0]["geometry"]["mesh"]["positions"]
+        self.assertAlmostEqual(max(vertex["x"] for vertex in vertices), 6)
+        self.assertAlmostEqual(max(vertex["z"] for vertex in vertices), 4)
+        target = self.root / "oblique-extrusion.step"
+        ocp.export_step({"path": str(target), "objects": result["objects"]})
+        imported = ocp.import_step({"path": str(target)})
+        self.assertAlmostEqual(imported["metrics"]["volume"], 24, places=6)
+
+    def test_brep_extrusion_both_sides_and_nonplanar_profile(self):
+        rectangle = {"geometry": {"kind": "curve", "curve": {"Polyline": {
+            "points": [p(), p(2), p(2, 3), p(0, 3)], "closed": True,
+        }}}}
+        request = {"operation": "extrude_curve", "objects": [rectangle]}
+        options = {"distance": 2, "solid": True, "both_sides": True}
+        result = ocp.brep(dict(request, parameters=options))
+        vertices = result["objects"][0]["geometry"]["mesh"]["positions"]
+        self.assertAlmostEqual(min(vertex["z"] for vertex in vertices), -2)
+        self.assertAlmostEqual(max(vertex["z"] for vertex in vertices), 2)
+        self.assertAlmostEqual(result["metrics"]["volume"], 24)
+
+        profile = {"geometry": {"kind": "curve", "curve": {"Polyline": {
+            "points": [p(), p(2), p(2, 3, 1), p(0, 3)], "closed": True,
+        }}}}
+        open_ends = ocp.brep(dict(request, objects=[profile], parameters={"distance": -2, "solid": True}))
+        self.assertEqual(open_ends["metrics"]["volume"], 0)
+        self.assertTrue(any("open ends" in warning for warning in open_ends["warnings"]))
+
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
         bridge.export_3dm({"path": str(path), "objects": [self.box()]})

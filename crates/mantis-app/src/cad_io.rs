@@ -88,6 +88,11 @@ pub struct CadIo {
     loft_ruled: bool,
     loft_solid: bool,
     loft_keep_input: bool,
+    extrude_direction: [f64; 3],
+    extrude_distance: f64,
+    extrude_solid: bool,
+    extrude_both_sides: bool,
+    extrude_keep_input: bool,
     shell_thickness: f64,
     shell_faces: String,
     height: f64,
@@ -124,6 +129,11 @@ impl Default for CadIo {
             loft_ruled: false,
             loft_solid: false,
             loft_keep_input: true,
+            extrude_direction: [0., 0., 1.],
+            extrude_distance: 10.,
+            extrude_solid: false,
+            extrude_both_sides: false,
+            extrude_keep_input: true,
             shell_thickness: 1.,
             shell_faces: String::new(),
             height: 10.,
@@ -211,7 +221,8 @@ impl CadIo {
                             ("trim", "Trim with plane"), ("fillet", "Fillet edges"), ("chamfer", "Chamfer edges"),
                             ("offset", "Offset surface"), ("shell", "Shell solid"),
                             ("split_plane", "Split solid with plane"), ("split_solid", "Boolean Split"),
-                            ("join_surfaces", "Join B-rep surfaces"), ("loft", "B-rep Loft")];
+                            ("join_surfaces", "Join B-rep surfaces"), ("loft", "B-rep Loft"),
+                            ("extrude_curve", "B-rep Extrude curve")];
                         egui::ComboBox::from_id_salt("brep_operation").selected_text(OPS[self.operation].1)
                             .show_ui(ui, |ui| { for (index, (_, label)) in OPS.iter().enumerate() {
                                 ui.selectable_value(&mut self.operation, index, *label);
@@ -293,6 +304,16 @@ impl CadIo {
                             ui.checkbox(&mut self.loft_solid, "Create capped solid");
                             ui.checkbox(&mut self.loft_keep_input, "Keep input visible");
                         }
+                        if operation == "extrude_curve" {
+                            vector_ui(ui, "Extrusion direction", &mut self.extrude_direction);
+                            ui.horizontal(|ui| {
+                                ui.label("Distance");
+                                ui.add(egui::DragValue::new(&mut self.extrude_distance).speed(0.1).range(-1e6..=1e6));
+                            });
+                            ui.checkbox(&mut self.extrude_both_sides, "Both sides");
+                            ui.checkbox(&mut self.extrude_solid, "Cap closed planar profiles");
+                            ui.checkbox(&mut self.extrude_keep_input, "Keep input visible");
+                        }
                         ui.weak("Creates an independent result with an exact B-rep and a mesh preview. Mesh inputs become faceted B-reps.");
                         if ui.add_enabled(doc.editable(), egui::Button::new("Run B-rep operation")).clicked() {
                             let records = if self.operation <= 2 { Ok((Vec::new(), None)) }
@@ -304,7 +325,11 @@ impl CadIo {
                             };
                             match records.and_then(|r| indices.map(|e| (r, e))).and_then(|(r,e)| graph_revision(&doc.graph).map(|rev| (r,e,rev))) {
                                 Ok(((objects, document), indices, revision)) => {
-                                    let distance = if operation == "offset" { self.offset_distance } else { self.chamfer_distance };
+                                    let distance = match operation {
+                                        "offset" => self.offset_distance,
+                                        "extrude_curve" => self.extrude_distance,
+                                        _ => self.chamfer_distance,
+                                    };
                                     let index_key = if operation == "shell" { "faces" } else { "edges" };
                                     let tolerance = match operation {
                                         "offset" => self.offset_tolerance,
@@ -312,12 +337,18 @@ impl CadIo {
                                         "loft" => self.loft_tolerance,
                                         _ => 0.00001,
                                     };
-                                    let create_solid = if operation == "loft" { self.loft_solid } else { self.offset_solid };
+                                    let create_solid = match operation {
+                                        "loft" => self.loft_solid,
+                                        "extrude_curve" => self.extrude_solid,
+                                        _ => self.offset_solid,
+                                    };
+                                    let direction = if operation == "extrude_curve" { self.extrude_direction } else { self.normal };
                                     let parameters = json!({"origin": xyz(self.origin), "center":xyz(self.origin),
-                                        "size":xyz(self.size), "direction":xyz(self.normal), "normal":xyz(self.normal),
+                                        "size":xyz(self.size), "direction":xyz(direction), "normal":xyz(self.normal),
                                         "radius":self.radius, "distance":distance, "height":self.height,
                                         "tolerance":tolerance, "corner":if self.offset_round {"round"} else {"sharp"},
-                                        "solid":create_solid, "ruled":self.loft_ruled, "thickness":self.shell_thickness,
+                                        "solid":create_solid, "ruled":self.loft_ruled, "both_sides":self.extrude_both_sides,
+                                        "thickness":self.shell_thickness,
                                         "keep":if self.keep_positive {"positive"} else {"negative"}, (index_key):indices});
                                     let request = json!({"operation":operation,"objects":objects,"document":document,"parameters":parameters});
                                     let hide_input = match operation {
@@ -325,6 +356,7 @@ impl CadIo {
                                         "split_solid" => !self.split_keep_input,
                                         "join_surfaces" => !self.join_keep_input,
                                         "loft" => !self.loft_keep_input,
+                                        "extrude_curve" => !self.extrude_keep_input,
                                         _ => self.operation >= 3,
                                     };
                                     let hide = if hide_input { selection.iter().copied().collect() } else { Vec::new() };

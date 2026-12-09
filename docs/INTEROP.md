@@ -159,6 +159,10 @@ Series 개수, Divide Curve 분할 수, NURBS 차수, List Item 인덱스에 실
   **Straight sections**는 단면 사이를 직선으로 연결하며, 닫힌 단면에는
   **Create capped solid**로 끝을 막을 수 있습니다.
   [Rhino Loft 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/loft.htm)
+- **B-rep Extrude curve**는 지정한 방향과 거리만큼 곡선을 직선으로 돌출합니다.
+  **Both sides**는 입력 곡선을 기준으로 양쪽에 같은 거리만큼 돌출하고,
+  **Cap closed planar profiles**는 닫힌 평면 단면으로부터 솔리드를 만듭니다.
+  [Rhino ExtrudeCrv 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/extrudecrv.htm)
 - **Fillet edges:** 반지름과 0부터 시작하는 모서리 번호를 입력합니다.
 - **Chamfer edges**는 지정한 모서리의 양쪽 면을 같은 거리만큼 깎습니다.
   거리 단위는 mm이며 모서리 번호를 비워 두면 전체에 적용합니다.
