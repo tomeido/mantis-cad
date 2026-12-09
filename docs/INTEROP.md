@@ -202,6 +202,10 @@ Series 개수, Divide Curve 분할 수, NURBS 차수, List Item 인덱스에 실
   곡선을 면의 법선 방향으로 투영합니다. 면이 여러 개면 0부터 시작하는 면 번호를
   지정합니다. **Curve fit tolerance**로 곡선 근사 공차를 조절할 수 있습니다.
   [Rhino Pull 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/pull.htm)
+- **Extract B-rep isocurves**는 지정한 면의 U·V 방향 등매개곡선을 복제합니다.
+  반대쪽 매개변수를 0부터 1 사이에서 정해 위치를 선택합니다. **Ignore trims**를
+  켜면 구멍과 잘린 경계를 건너며, 기본값은 면 안의 구간만 추출합니다.
+  [Rhino ExtractIsocurve 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/extractisocurve.htm)
 - **Split surface with curves**는 작업 평면의 Z 방향이나 지정한 방향으로
   절단 곡선을 투영해 열린 B-rep 곡면을 개별 조각으로 나눕니다. 접힌
   폴리서피스의 절단선 바깥에서 이어지는 면은 같은 조각으로 유지됩니다.

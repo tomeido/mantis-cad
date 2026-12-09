@@ -112,8 +112,12 @@ pub struct CadIo {
     cap_keep_input: bool,
     project_custom_direction: bool,
     project_direction: [f64; 3],
-    pull_face: usize,
+    brep_face: usize,
     pull_tolerance: f64,
+    iso_direction: usize,
+    iso_u: f64,
+    iso_v: f64,
+    iso_ignore_trims: bool,
     drawing_view: usize,
     drawing_hidden: bool,
     drawing_tangent: bool,
@@ -175,8 +179,12 @@ impl Default for CadIo {
             cap_keep_input: false,
             project_custom_direction: false,
             project_direction: [0., 0., 1.],
-            pull_face: 0,
+            brep_face: 0,
             pull_tolerance: 0.00001,
+            iso_direction: 2,
+            iso_u: 0.5,
+            iso_v: 0.5,
+            iso_ignore_trims: false,
             drawing_view: 0,
             drawing_hidden: false,
             drawing_tangent: false,
@@ -277,10 +285,12 @@ impl CadIo {
                             ("make_brep_drawing", "B-rep Make2D"),
                             ("section_brep", "B-rep Section"), ("contour_brep", "B-rep Contour"),
                             ("sweep_two", "B-rep Sweep 2 Rails"), ("planar_srf", "B-rep Planar Surface"),
-                            ("intersect_objects", "B-rep Intersect"), ("pull_to_brep", "Pull onto B-rep face")];
+                            ("intersect_objects", "B-rep Intersect"), ("pull_to_brep", "Pull onto B-rep face"),
+                            ("extract_isocurves", "Extract B-rep isocurves")];
                         const SWEEP_TRANSITIONS: &[(&str, &str)] = &[
                             ("miter", "Miter"), ("round", "Round"), ("transformed", "Transformed")
                         ];
+                        const ISO_DIRECTIONS: &[(&str, &str)] = &[("u", "U"), ("v", "V"), ("both", "U and V")];
                         const DRAWING_VIEWS: &[&str] = &["Construction plane", "Top", "Front", "Right"];
                         egui::ComboBox::from_id_salt("brep_operation").selected_text(OPS[self.operation].1)
                             .show_ui(ui, |ui| { for (index, (_, label)) in OPS.iter().enumerate() {
@@ -455,16 +465,37 @@ impl CadIo {
                             ui.checkbox(&mut self.drawing_hidden, "Include hidden lines");
                             ui.checkbox(&mut self.drawing_tangent, "Include tangent edges");
                         }
-                        if operation == "pull_to_brep" {
+                        if matches!(operation, "pull_to_brep" | "extract_isocurves") {
                             ui.horizontal(|ui| {
                                 ui.label("Face index (0-based)");
-                                ui.add(egui::DragValue::new(&mut self.pull_face).range(0..=1_000_000));
+                                ui.add(egui::DragValue::new(&mut self.brep_face).range(0..=1_000_000));
                             });
+                        }
+                        if operation == "pull_to_brep" {
                             ui.horizontal(|ui| {
                                 ui.label("Curve fit tolerance");
                                 ui.add(egui::DragValue::new(&mut self.pull_tolerance)
                                     .speed(0.00001).range(0.0000001..=1e6));
                             });
+                        }
+                        if operation == "extract_isocurves" {
+                            egui::ComboBox::from_id_salt("brep_iso_direction")
+                                .selected_text(ISO_DIRECTIONS[self.iso_direction].1)
+                                .show_ui(ui, |ui| {
+                                    for (index, (_, label)) in ISO_DIRECTIONS.iter().enumerate() {
+                                        ui.selectable_value(&mut self.iso_direction, index, *label);
+                                    }
+                                });
+                            for (direction, label, parameter) in [(0, "Normalized V", &mut self.iso_v),
+                                (1, "Normalized U", &mut self.iso_u)] {
+                                if self.iso_direction == direction || self.iso_direction == 2 {
+                                    ui.horizontal(|ui| {
+                                        ui.label(label);
+                                        ui.add(egui::DragValue::new(parameter).range(0.0..=1.0).speed(0.01));
+                                    });
+                                }
+                            }
+                            ui.checkbox(&mut self.iso_ignore_trims, "Ignore trims");
                         }
                         ui.weak(match operation {
                             "duplicate_edges" => "Copies the edges of one object as editable curves.",
@@ -476,6 +507,7 @@ impl CadIo {
                             "planar_srf" => "Select closed curves in one plane. Inner boundaries form holes.",
                             "intersect_objects" => "Select curves or B-reps to find their intersection curves and points.",
                             "pull_to_brep" => "Select source points or curves and one target B-rep.",
+                            "extract_isocurves" => "Select one B-rep. The curves follow the selected face's UV directions.",
                             _ => "Creates an independent result with an exact B-rep and a mesh preview. Mesh inputs become faceted B-reps.",
                         });
                         if ui.add_enabled(doc.editable(), egui::Button::new("Run B-rep operation")).clicked() {
@@ -547,7 +579,9 @@ impl CadIo {
                                         "tangent_edges":self.drawing_tangent,
                                         "spacing":self.contour_spacing,
                                         "thickness":self.shell_thickness,
-                                        "face_index":self.pull_face,
+                                        "face_index":self.brep_face,
+                                        "iso_direction":ISO_DIRECTIONS[self.iso_direction].0, "u":self.iso_u, "v":self.iso_v,
+                                        "ignore_trims":self.iso_ignore_trims,
                                         "keep":if self.keep_positive {"positive"} else {"negative"}, (index_key):indices});
                                     let request = json!({"operation":operation,"objects":objects,"document":document,"parameters":parameters});
                                     let hide_input = match operation {
@@ -561,7 +595,7 @@ impl CadIo {
                                         "cap_planar_holes" => !self.cap_keep_input,
                                         "duplicate_edges" | "duplicate_borders" | "project_to_brep" | "split_surface_curves"
                                             | "make_brep_drawing" | "section_brep" | "contour_brep" | "planar_srf"
-                                            | "intersect_objects" | "pull_to_brep" => false,
+                                            | "intersect_objects" | "pull_to_brep" | "extract_isocurves" => false,
                                         _ => self.operation >= 3,
                                     };
                                     let hide = if !hide_input { Vec::new() } else if operation == "cap_planar_holes" {

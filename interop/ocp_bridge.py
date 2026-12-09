@@ -44,6 +44,7 @@ from OCP.HLRAlgo import HLRAlgo_Projector
 from OCP.HLRBRep import HLRBRep_Algo, HLRBRep_HLRToShape
 from OCP.IFSelect import IFSelect_RetDone
 from OCP.IntCurvesFace import IntCurvesFace_ShapeIntersector
+from OCP.Precision import Precision
 from OCP.ShapeAnalysis import ShapeAnalysis_FreeBounds
 from OCP.STEPControl import STEPControl_AsIs, STEPControl_Reader, STEPControl_Writer
 from OCP.TColgp import TColgp_Array1OfPnt, TColgp_Array2OfPnt
@@ -584,12 +585,7 @@ def pull_to_brep(inputs, parameters, warnings, document):
         selection.append(record)
     if len(targets) != 1 or not sources:
         raise BridgeError("Select exactly one target B-rep and at least one source point or curve")
-    shape = shape_from_record(targets[0], warnings, document)
-    faces = list(explore(shape, TopAbs_FACE))
-    index = parameters.get("face_index", 0)
-    if type(index) is not int or not 0 <= index < len(faces):
-        raise BridgeError(f"Pull face index must identify one of the target's {len(faces)} faces")
-    target = TopoDS.Face_s(faces[index])
+    target = indexed_face(targets[0], parameters, warnings, document, "Pull")
     tolerance = number(parameters.get("tolerance", 1e-5), "pull tolerance", positive=True)
     scale = rhino_bridge.unit_scale_to_mm(document, warnings)
     objects = []
@@ -622,6 +618,61 @@ def pull_to_brep(inputs, parameters, warnings, document):
                 raise BridgeError("Pull exceeds the result geometry limit")
     if not objects:
         raise BridgeError("No source geometry reached the selected face")
+    return {"objects": objects, "warnings": warnings}
+
+
+def indexed_face(record, parameters, warnings, document, operation):
+    faces = list(explore(shape_from_record(record, warnings, document), TopAbs_FACE))
+    index = parameters.get("face_index", 0)
+    if type(index) is not int or not 0 <= index < len(faces):
+        raise BridgeError(f"{operation} face index must identify one of the target's {len(faces)} faces")
+    return TopoDS.Face_s(faces[index])
+
+
+def extract_isocurves(inputs, parameters, warnings, document):
+    if len(inputs) != 1:
+        raise BridgeError("ExtractIsocurve requires one B-rep object")
+    direction = parameters.get("iso_direction", "both")
+    if direction not in ("u", "v", "both"):
+        raise BridgeError("Isocurve direction must be U, V, or both")
+    ignore_trims = parameters.get("ignore_trims", False)
+    if type(ignore_trims) is not bool:
+        raise BridgeError("Ignore trims must be a boolean")
+    face = indexed_face(inputs[0], parameters, warnings, document, "ExtractIsocurve")
+    surface = BRep_Tool.Surface_s(face)
+    bounds = BRepTools.UVBounds_s(face)
+    if ignore_trims:
+        bounds = tuple(fallback if Precision.IsInfinite_s(limit) else limit
+                       for limit, fallback in zip(surface.Bounds(), bounds))
+    u0, u1, v0, v1 = bounds
+    objects = []
+    for axis, iso, low, high in (("u", surface.VIso, u0, u1), ("v", surface.UIso, v0, v1)):
+        if direction not in (axis, "both"):
+            continue
+        opposite, first, last = ("v", v0, v1) if axis == "u" else ("u", u0, u1)
+        parameter = number(parameters.get(opposite, .5), f"normalized {opposite.upper()}")
+        if not 0 <= parameter <= 1:
+            raise BridgeError("Normalized UV parameters must be between 0 and 1")
+        edge_builder = BRepBuilderAPI_MakeEdge(iso(first + (last - first) * parameter), low, high)
+        result = edge_builder.Edge() if edge_builder.IsDone() else None
+        length = GProp_GProps()
+        if result is not None:
+            BRepGProp.LinearProperties_s(result, length)
+        if result is None or length.Mass() <= Precision.Confusion_s():
+            warnings.append(f"The {axis.upper()} isocurve collapses at this parameter")
+            continue
+        if not ignore_trims:
+            common = BRepAlgoAPI_Common(face, result)
+            if not common.IsDone():
+                raise BridgeError(f"OpenCascade could not trim the {axis.upper()} isocurve")
+            result = common.Shape()
+        for geometry in intersection_geometry(result, warnings):
+            if geometry["kind"] == "curve":
+                objects.append({"name": f"{axis.upper()} isocurve", "layer": "MantisCAD BRep", "geometry": geometry})
+                if len(objects) > 10000:
+                    raise BridgeError("ExtractIsocurve exceeds the result geometry limit")
+    if not objects:
+        raise BridgeError("No usable isocurve remained at the selected parameters")
     return {"objects": objects, "warnings": warnings}
 
 
@@ -1700,6 +1751,8 @@ def brep(request):
         return project_to_brep(inputs, parameters, warnings, request.get("document"))
     elif operation == "pull_to_brep":
         return pull_to_brep(inputs, parameters, warnings, request.get("document"))
+    elif operation == "extract_isocurves":
+        return extract_isocurves(inputs, parameters, warnings, request.get("document"))
     elif operation == "split_surface_curves":
         return split_surface_curves(inputs, parameters, warnings, request.get("document"))
     elif operation == "make_brep_drawing":
