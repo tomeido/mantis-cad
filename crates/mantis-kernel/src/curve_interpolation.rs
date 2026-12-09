@@ -67,6 +67,18 @@ fn periodic_knots(parameters: &[f64], degree: usize) -> Vec<f64> {
         .collect()
 }
 
+fn interpolation_matrix(spline: &NurbsCurve, parameters: &[f64]) -> Vec<Vec<f64>> {
+    let count = parameters.len();
+    let mut matrix = vec![vec![0.0; count]; count];
+    for (row, &t) in matrix.iter_mut().zip(parameters) {
+        let (first, weights) = spline_basis(spline, t);
+        for (i, &weight) in weights[..=spline.degree].iter().enumerate() {
+            row[(first + i) % count] += weight;
+        }
+    }
+    matrix
+}
+
 fn solve(mut matrix: Vec<Vec<f64>>, mut rhs: Vec<Vec3>) -> Result<Vec<Vec3>, String> {
     for i in 0..matrix.len() {
         let pivot = (i..matrix.len())
@@ -102,6 +114,68 @@ fn solve(mut matrix: Vec<Vec<f64>>, mut rhs: Vec<Vec3>) -> Result<Vec<Vec3>, Str
         rhs[i] = value / matrix[i][i];
     }
     Ok(rhs)
+}
+
+pub(crate) struct UniformSplineFit {
+    template: NurbsCurve,
+    matrix: Vec<Vec<f64>>,
+    parameters: Vec<f64>,
+}
+
+impl UniformSplineFit {
+    /// The surface grid supplies validated counts and degrees for each axis.
+    pub(crate) fn new(count: usize, degree: usize) -> Self {
+        let parameters: Vec<_> = (0..count).map(|i| i as f64 / (count - 1) as f64).collect();
+        let template = NurbsCurve {
+            degree,
+            knots: clamped_knots(&parameters, degree),
+            control_points: vec![Vec3::ZERO; count],
+            weights: vec![1.0; count],
+        };
+        let matrix = interpolation_matrix(&template, &parameters);
+        Self {
+            template,
+            matrix,
+            parameters,
+        }
+    }
+
+    pub(crate) fn fit(&self, samples: &[Vec3]) -> Result<NurbsCurve, String> {
+        let origin = samples[0];
+        let scale = samples
+            .iter()
+            .map(|&sample| distance(origin, sample))
+            .fold(0.0, f64::max);
+        if !scale.is_finite() {
+            return Err("Point grid coordinates exceed the numeric range.".into());
+        }
+        let mut spline = self.template.clone();
+        if scale == 0.0 {
+            spline.control_points.fill(origin);
+            return Ok(spline);
+        }
+        let normalized: Vec<_> = samples
+            .iter()
+            .map(|&sample| (sample - origin) / scale)
+            .collect();
+        spline.control_points = solve(self.matrix.clone(), normalized.clone())
+            .map_err(|_| "Could not interpolate the point grid at the requested degree.")?;
+        if self.parameters.iter().zip(normalized).any(|(&t, sample)| {
+            let error = distance(spline.point_at(t), sample);
+            !error.is_finite() || error > 1e-8
+        }) {
+            return Err("Could not interpolate the point grid at the requested degree.".into());
+        }
+        for control in &mut spline.control_points {
+            *control = origin + *control * scale;
+            if !control.is_finite() {
+                return Err("Point grid controls exceed the numeric range.".into());
+            }
+        }
+        spline.control_points[0] = origin;
+        *spline.control_points.last_mut().unwrap() = samples[samples.len() - 1];
+        Ok(spline)
+    }
 }
 
 fn elevate_bezier(mut controls: Vec<Vec3>, degree: usize) -> Vec<Vec3> {
@@ -172,13 +246,7 @@ impl Curve {
             },
             weights: vec![1.0; control_count],
         };
-        let mut matrix = vec![vec![0.0; count]; count];
-        for (row, &t) in matrix.iter_mut().zip(&ts) {
-            let (first, weights) = spline_basis(&spline, t);
-            for (i, &weight) in weights[..=fit_degree].iter().enumerate() {
-                row[(first + i) % count] += weight;
-            }
-        }
+        let matrix = interpolation_matrix(&spline, &ts);
         let mut controls = solve(matrix, normalized.clone())?;
         if closed {
             for i in 0..degree {

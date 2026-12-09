@@ -23,6 +23,7 @@ pub use cutter::cut_curve;
 #[path = "curve_interpolation.rs"]
 mod interpolation;
 pub use interpolation::KnotSpacing;
+pub(crate) use interpolation::UniformSplineFit;
 #[path = "curve_insert_knot.rs"]
 mod insert_knot;
 #[path = "curve_rebuild.rs"]

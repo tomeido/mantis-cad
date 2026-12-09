@@ -1,6 +1,10 @@
 //! A triangulated Coons patch bounded by two, three, or four curves.
 
-use crate::{curve::curve_intersections, ops::planar_surface, Curve, Mesh, NurbsCurve, Vec3};
+use crate::{
+    curve::{curve_intersections, UniformSplineFit},
+    ops::planar_surface,
+    Curve, Mesh, NurbsCurve, Vec3,
+};
 
 #[derive(Clone, Copy)]
 struct Edge<'a> {
@@ -161,7 +165,7 @@ pub fn edge_surface(curves: &[&Curve], segments: usize, tolerance: f64) -> Resul
     mesh_grid(
         mesh,
         &grid,
-        n,
+        [n; 2],
         tolerance,
         "The selected edges enclose no surface area.",
     )
@@ -170,13 +174,13 @@ pub fn edge_surface(curves: &[&Curve], segments: usize, tolerance: f64) -> Resul
 fn mesh_grid(
     mut mesh: Mesh,
     indices: &[u32],
-    segments: usize,
+    [segments_u, segments_v]: [usize; 2],
     tolerance: f64,
     empty_error: &str,
 ) -> Result<Mesh, String> {
-    let width = segments + 1;
-    for j in 0..segments {
-        for i in 0..segments {
+    let width = segments_u + 1;
+    for j in 0..segments_v {
+        for i in 0..segments_u {
             let k = j * width + i;
             let [a, b, c, d] = [k, k + 1, k + width + 1, k + width].map(|index| indices[index]);
             for triangle in [[a, b, c], [a, c, d]] {
@@ -194,14 +198,12 @@ fn mesh_grid(
     Ok(mesh)
 }
 
-/// Tessellate a nonrational tensor-product B-spline. U runs across each control row.
-pub fn control_point_grid(
+fn validate_point_grid(
     points: &[Vec3],
     counts: [usize; 2],
     degrees: [usize; 2],
     segments: usize,
-) -> Result<Mesh, String> {
-    const TOLERANCE: f64 = 1e-7;
+) -> Result<(), String> {
     if counts.iter().any(|count| !(2..=100).contains(count)) {
         return Err("A control grid requires 2 to 100 points along each direction.".into());
     }
@@ -222,21 +224,74 @@ pub fn control_point_grid(
     if !(2..=128).contains(&segments) {
         return Err("Surface segments must be from 2 to 128.".into());
     }
+    Ok(())
+}
 
+/// Tessellate a nonrational tensor-product B-spline. U runs across each control row.
+pub fn control_point_grid(
+    points: &[Vec3],
+    [nu, nv]: [usize; 2],
+    degrees: [usize; 2],
+    segments: usize,
+) -> Result<Mesh, String> {
+    validate_point_grid(points, [nu, nv], degrees, segments)?;
     let rows = points
         .chunks_exact(nu)
         .map(|row| NurbsCurve::from_points(row, degrees[0], false).ok_or("Invalid control row."))
         .collect::<Result<Vec<_>, _>>()?;
-    let width = segments + 1;
+    let column = NurbsCurve::from_points(&vec![Vec3::ZERO; nv], degrees[1], false)
+        .ok_or("Invalid control column.")?;
+    sample_spline_grid(&rows, column, [segments; 2])
+}
+
+/// Tessellate a tensor-product B-spline interpolated through an ordered grid.
+pub fn interpolated_point_grid(
+    points: &[Vec3],
+    [nu, nv]: [usize; 2],
+    [degree_u, degree_v]: [usize; 2],
+    segments: usize,
+) -> Result<Mesh, String> {
+    validate_point_grid(points, [nu, nv], [degree_u, degree_v], segments)?;
+    let fit_u = UniformSplineFit::new(nu, degree_u);
+    let fit_v = UniformSplineFit::new(nv, degree_v);
+    let mut rows = points
+        .chunks_exact(nu)
+        .map(|row| fit_u.fit(row))
+        .collect::<Result<Vec<_>, _>>()?;
+    let columns = (0..nu)
+        .map(|i| {
+            let controls: Vec<_> = rows.iter().map(|row| row.control_points[i]).collect();
+            fit_v.fit(&controls)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    for (i, column) in columns.iter().enumerate() {
+        for (row, &control) in rows.iter_mut().zip(&column.control_points) {
+            row.control_points[i] = control;
+        }
+    }
+    // Include every interpolation parameter as a mesh vertex.
+    let resolution = [nu - 1, nv - 1].map(|intervals| segments.div_ceil(intervals) * intervals);
+    sample_spline_grid(&rows, columns[0].clone(), resolution)
+}
+
+fn sample_spline_grid(
+    rows: &[NurbsCurve],
+    mut column_curve: NurbsCurve,
+    resolution: [usize; 2],
+) -> Result<Mesh, String> {
+    let [segments_u, segments_v] = resolution;
+    let width = segments_u + 1;
+    let height = segments_v + 1;
     let mut mesh = Mesh::new();
-    mesh.positions.resize(width * width, Vec3::ZERO);
+    mesh.positions.resize(width * height, Vec3::ZERO);
     for column in 0..width {
-        let u = column as f64 / segments as f64;
-        let controls: Vec<_> = rows.iter().map(|row| row.point_at(u)).collect();
-        let curve = NurbsCurve::from_points(&controls, degrees[1], false)
-            .ok_or("Invalid control column.")?;
-        for row in 0..width {
-            mesh.positions[row * width + column] = curve.point_at(row as f64 / segments as f64);
+        let u = column as f64 / segments_u as f64;
+        for (point, row) in column_curve.control_points.iter_mut().zip(rows) {
+            *point = row.point_at(u);
+        }
+        for row in 0..height {
+            mesh.positions[row * width + column] =
+                column_curve.point_at(row as f64 / segments_v as f64);
         }
     }
     if mesh.positions.iter().any(|point| !point.is_finite()) {
@@ -246,9 +301,9 @@ pub fn control_point_grid(
     mesh_grid(
         mesh,
         &indices,
-        segments,
-        TOLERANCE,
-        "The control grid encloses no surface area.",
+        resolution,
+        1e-7,
+        "The point grid encloses no surface area.",
     )
 }
 
@@ -323,6 +378,26 @@ mod tests {
         assert!(control_point_grid(&points[..5], [3, 2], [2, 1], 4).is_err());
         assert!(control_point_grid(&points, [3, 2], [3, 1], 4).is_err());
         assert!(control_point_grid(&[Vec3::ZERO; 6], [3, 2], [2, 1], 4).is_err());
+    }
+
+    #[test]
+    fn interpolated_grid_includes_every_sample_even_with_a_collapsed_side() {
+        let points: Vec<_> = [0.0, 1.0, 3.0]
+            .into_iter()
+            .flat_map(|y| {
+                [0.0, 1.0, 4.0, 5.0]
+                    .into_iter()
+                    .map(move |x| Vec3::new(x * y, y, x * x * y / 4.0))
+            })
+            .collect();
+        let mesh = interpolated_point_grid(&points, [4, 3], [3, 2], 16).unwrap();
+        assert_eq!(mesh.positions.len(), 19 * 17);
+        for (i, point) in points.iter().enumerate() {
+            let mesh_index = (i / 4) * 8 * 19 + (i % 4) * 6;
+            assert!(mesh.positions[mesh_index].distance(*point) < 1e-11);
+        }
+        assert!(mesh.area() > 1.0);
+        assert!(interpolated_point_grid(&points, [4, 3], [2, 3], 16).is_err());
     }
 
     #[test]

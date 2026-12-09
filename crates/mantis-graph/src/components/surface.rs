@@ -3,7 +3,9 @@
 use super::{util, FnComponent};
 use crate::component::{Component, PortSpec};
 use crate::value::{Value, ValueKind};
-use mantis_kernel::edge_surface::{control_point_grid, corner_surface, edge_surface};
+use mantis_kernel::edge_surface::{
+    control_point_grid, corner_surface, edge_surface, interpolated_point_grid,
+};
 use mantis_kernel::sweep::{sweep_one, sweep_two};
 use mantis_kernel::{ops, Mesh, Plane, Vec3};
 use std::sync::Arc;
@@ -18,6 +20,36 @@ fn segments_default(v: f64) -> PortSpec {
 
 fn mesh_out() -> Vec<PortSpec> {
     vec![PortSpec::item("mesh", ValueKind::Mesh)]
+}
+
+fn point_grid_inputs(points: &'static str) -> Vec<PortSpec> {
+    vec![
+        PortSpec::list(points, ValueKind::Vector),
+        PortSpec::item("u_count", ValueKind::Number),
+        PortSpec::item("v_count", ValueKind::Number),
+        PortSpec::item("u_degree", ValueKind::Number),
+        PortSpec::item("v_degree", ValueKind::Number),
+        segments_default(16.0),
+    ]
+}
+
+fn evaluate_point_grid(inputs: &[Value], interpolate: bool) -> Result<Vec<Value>, String> {
+    let points = util::vectors(inputs, 0, "points")?;
+    let counts = [
+        util::count(inputs, 1, "U point count", 100)?,
+        util::count(inputs, 2, "V point count", 100)?,
+    ];
+    let degrees = [
+        util::count(inputs, 3, "U degree", 11)?,
+        util::count(inputs, 4, "V degree", 11)?,
+    ];
+    let segments = util::count(inputs, 5, "segments", 128)?;
+    let mesh = if interpolate {
+        interpolated_point_grid(&points, counts, degrees, segments)?
+    } else {
+        control_point_grid(&points, counts, degrees, segments)?
+    };
+    Ok(vec![Value::Mesh(Arc::new(mesh))])
 }
 
 pub(crate) fn all() -> Vec<Arc<dyn Component>> {
@@ -119,31 +151,17 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             type_name: "surface_control_grid",
             label: "Control Point Surface Grid",
             category: "Surface",
-            inputs: || {
-                vec![
-                    PortSpec::list("controls", ValueKind::Vector),
-                    PortSpec::item("u_count", ValueKind::Number),
-                    PortSpec::item("v_count", ValueKind::Number),
-                    PortSpec::item("u_degree", ValueKind::Number),
-                    PortSpec::item("v_degree", ValueKind::Number),
-                    segments_default(16.0),
-                ]
-            },
+            inputs: || point_grid_inputs("controls"),
             outputs: mesh_out,
-            eval: |inputs, _| {
-                let controls = util::vectors(inputs, 0, "controls")?;
-                let counts = [
-                    util::count(inputs, 1, "U point count", 100)?,
-                    util::count(inputs, 2, "V point count", 100)?,
-                ];
-                let degrees = [
-                    util::count(inputs, 3, "U degree", 11)?,
-                    util::count(inputs, 4, "V degree", 11)?,
-                ];
-                let segments = util::count(inputs, 5, "segments", 128)?;
-                let mesh = control_point_grid(&controls, counts, degrees, segments)?;
-                Ok(vec![Value::Mesh(Arc::new(mesh))])
-            },
+            eval: |inputs, _| evaluate_point_grid(inputs, false),
+        }),
+        Arc::new(FnComponent {
+            type_name: "surface_point_grid",
+            label: "Surface through Point Grid",
+            category: "Surface",
+            inputs: || point_grid_inputs("points"),
+            outputs: mesh_out,
+            eval: |inputs, _| evaluate_point_grid(inputs, true),
         }),
         Arc::new(FnComponent {
             type_name: "edge_surface",
