@@ -123,6 +123,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Add a curve control point at a normalized parameter between 0 and 1 while preserving its shape. Add Copy to show the original.",
     },
     CommandSpec {
+        name: "SetControlPoint",
+        component: "edit_curve_control_point",
+        example: "SetControlPoint 2 4 1 0",
+        help: "Move a selected curve's control point to XYZ using a one-based index. Add Copy to retain the visible original.",
+    },
+    CommandSpec {
         name: "CloseCrv",
         component: "close_curve",
         example: "CloseCrv",
@@ -2188,7 +2194,14 @@ fn execute_with_context(
     let mut curve_boolean_mode = 0;
     let keep_input_visible = matches!(
         spec.name,
-        "Rotate3D" | "Mirror" | "Scale" | "SetPt" | "ReducePolyline" | "InsertKnot" | "FitCrv"
+        "Rotate3D"
+            | "Mirror"
+            | "Scale"
+            | "SetPt"
+            | "SetControlPoint"
+            | "ReducePolyline"
+            | "InsertKnot"
+            | "FitCrv"
     ) && args
         .last()
         .is_some_and(|value| value.eq_ignore_ascii_case("copy"));
@@ -2532,6 +2545,7 @@ fn execute_with_context(
     }
     match spec.name {
         "Point" | "Box" | "Arc" | "Move" | "Copy" | "Series" | "Range" => arity(&[3])?,
+        "SetControlPoint" => arity(&[4])?,
         "Line" => arity(&[6])?,
         "Circle3Pt" | "Arc3Pt" => arity(&[9])?,
         "Distance" => arity(&[0, 6])?,
@@ -2999,6 +3013,7 @@ fn execute_with_context(
             | "Scale2D"
             | "ScaleNU"
             | "SetPt"
+            | "SetControlPoint"
             | "Align"
             | "Distribute"
             | "CloseCrv"
@@ -3412,6 +3427,10 @@ fn execute_with_context(
             "InsertKnot" => {
                 recipe.number(id, 1, nums[0], "knot parameter");
             }
+            "SetControlPoint" => {
+                recipe.number(id, 1, nums[0], "control point index");
+                recipe.vector(id, 2, &nums[1..4], "control point position");
+            }
             "FitCrv" => {
                 recipe.number(id, 1, nums[0], "fit tolerance");
                 if let Some(&degree) = nums.get(1) {
@@ -3752,6 +3771,7 @@ fn execute_with_context(
         "Scale2D",
         "ScaleNU",
         "SetPt",
+        "SetControlPoint",
         "Align",
         "Distribute",
         "CloseCrv",
@@ -4207,6 +4227,25 @@ mod tests {
         let copied = d.graph.clone();
         assert!(execute(&mut d, &input, "InsertKnot 1").is_err());
         assert_eq!(d.graph, copied);
+    }
+
+    #[test]
+    fn set_control_point_moves_the_chosen_vertex_and_undoes_atomically() {
+        let mut d = doc();
+        let input = run(&mut d, &BTreeSet::new(), "Line 0 0 0 3 0 0");
+        let source = *input.first().unwrap();
+        let before = d.graph.clone();
+        assert!(execute(&mut d, &input, "SetControlPoint 3 4 1 0").is_err());
+        assert_eq!(d.graph, before);
+        let edited = run(&mut d, &input, "SetControlPoint 2 4 1 0");
+        assert!(!d.graph.nodes[&source].preview());
+        let curve = first(&mut d, &edited).as_curve().unwrap();
+        assert_eq!(curve.point_at(0.0), Vec3::ZERO);
+        assert_eq!(curve.point_at(1.0), Vec3::new(4., 1., 0.));
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, before);
+        run(&mut d, &input, "SetControlPoint 2 4 1 0 Copy");
+        assert!(d.graph.nodes[&source].preview());
     }
 
     #[test]
@@ -6116,7 +6155,9 @@ mod tests {
                     &BTreeSet::new(),
                     "Polyline 0 0 0 1 0.02 0 2 0 0 2 2 0",
                 ),
-                "InsertKnot" => run(&mut d, &BTreeSet::new(), "Line 0 0 0 4 0 0"),
+                "InsertKnot" | "SetControlPoint" => {
+                    run(&mut d, &BTreeSet::new(), "Line 0 0 0 4 0 0")
+                }
                 "Distribute" => ["Point 0 0 0", "Point 1 1 0", "Point 5 2 0"]
                     .into_iter()
                     .flat_map(|command| run(&mut d, &BTreeSet::new(), command))
