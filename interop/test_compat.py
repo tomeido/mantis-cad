@@ -432,6 +432,25 @@ class CompatibilityTests(unittest.TestCase):
             with self.subTest(faces=faces), self.assertRaisesRegex(common.BridgeError, error):
                 ocp.brep(dict(request, parameters={"thickness": 0.25, "faces": faces}))
 
+    def test_plane_split_yields_independent_exact_solids(self):
+        request = {"operation": "split_plane", "objects": [self.box()]}
+        result = ocp.brep(dict(request, parameters={"origin": p(0, 0, 1.5), "normal": p(0, 0, 1)}))
+        pieces = result["objects"]
+        self.assertEqual([piece["name"] for piece in pieces], ["Negative side", "Positive side"])
+        self.assertAlmostEqual(result["metrics"]["volume"], 24.0)
+        for piece, volume, zmin, zmax in zip(pieces, (9.0, 15.0), (0, 1.5), (1.5, 4)):
+            shape = ocp.shape_from_record(piece, [])
+            self.assertAlmostEqual(ocp.metrics(shape)["volume"], volume)
+            vertices = piece["geometry"]["mesh"]["positions"]
+            self.assertAlmostEqual(min(vertex["z"] for vertex in vertices), zmin)
+            self.assertAlmostEqual(max(vertex["z"] for vertex in vertices), zmax)
+        destination = self.root / "split.step"
+        ocp.export_step({"path": str(destination), "objects": pieces})
+        restored = ocp.import_step({"path": str(destination)})
+        self.assertAlmostEqual(restored["metrics"]["volume"], 24.0, places=6)
+        with self.assertRaisesRegex(common.BridgeError, "both sides"):
+            ocp.brep(dict(request, parameters={"origin": p(0, 0, 4)}))
+
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
         bridge.export_3dm({"path": str(path), "objects": [self.box()]})
