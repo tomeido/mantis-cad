@@ -664,6 +664,10 @@ const VIEW_COMMANDS: &[CommandSpec] = &[
         help: "Save, update, restore, list, or delete named construction planes.",
     },
     CommandSpec {
+        name: "CopyCPlaneToAll", component: "", example: "CopyCPlaneToAll",
+        help: "Copy the active construction plane's origin and orientation to all views.",
+    },
+    CommandSpec {
         name: "NamedSelections", component: "", example: "NamedSelections save Detail curves",
         help: "Save, add to, replace, select, or delete a named set of visible objects.",
     },
@@ -934,6 +938,12 @@ impl CommandPalette {
                     .map(|()| CommandResult {
                         selection: selection.clone(),
                         message: "Construction plane updated.".into(),
+                    }),
+                Ok((spec, options)) if spec.name == "CopyCPlaneToAll" => viewport
+                    .copy_cplane_command(&options)
+                    .map(|message| CommandResult {
+                        selection: selection.clone(),
+                        message,
                     }),
                 Ok((spec, options)) if spec.name == "Gumball" => viewport
                     .set_transform_handles(&options)

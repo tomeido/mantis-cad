@@ -506,6 +506,8 @@ Y축 쪽의 점으로 사용해 현재 뷰의 작업 평면을 설정합니다. 
 | `CPlane Curve 0.25` | 선택한 곡선의 0~1 매개변수 위치에서 접선에 수직인 평면 설정. 기본값은 0.5 |
 | `CPlane Object` | 선택한 원·호의 중심과 시작 방향 또는 평면 표면의 면적 중심과 법선에 정렬 |
 | `CPlane Undo`, `CPlane Redo` | 현재 뷰의 작업 평면 변경을 취소하거나 다시 적용 |
+| `CopyCPlaneToAll` | 현재 작업 평면의 원점과 축을 모든 뷰에 복사 |
+| `CPlane All 2 3 4`, `CPlane Through All 2 3 4` | 모든 뷰의 원점을 지정한 좌표로 옮기거나 각 평면이 지정 좌표를 지나도록 이동 |
 
 [Rhino CPlane](https://docs.mcneel.com/rhino/8/help/en-us/commands/cplane.htm)
 

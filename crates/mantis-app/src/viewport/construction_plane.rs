@@ -87,6 +87,68 @@ impl NamedConstructionPlanes {
 }
 
 impl ViewportPanel {
+    pub fn copy_cplane_command(&mut self, args: &[&str]) -> Result<String, String> {
+        if !args.is_empty() {
+            return Err("Use CopyCPlaneToAll to copy the active construction plane.".into());
+        }
+        let active = self.construction_plane();
+        self.change_all_construction_planes(|_| active)?;
+        Ok("Copied the active construction plane to all views.".into())
+    }
+
+    pub(super) fn move_all_construction_planes(
+        &mut self,
+        coordinates_xyz: &[&str],
+        through: bool,
+    ) -> Result<(), String> {
+        if coordinates_xyz.len() != 3 {
+            return Err("Use CPlane All x y z or CPlane Through All x y z.".into());
+        }
+        let target = coordinates(coordinates_xyz)?;
+        self.change_all_construction_planes(|plane| {
+            let origin = if through {
+                let normal = plane.normal();
+                plane.origin + normal * (target - plane.origin).dot(normal)
+            } else {
+                target
+            };
+            Plane { origin, ..plane }
+        })
+    }
+
+    fn change_all_construction_planes(
+        &mut self,
+        change: impl Fn(Plane) -> Plane,
+    ) -> Result<(), String> {
+        let worlds = CameraView::ALL.map(|view| {
+            let previous = self.construction_planes.get(&view).copied();
+            let current = previous.unwrap_or_else(|| default_plane(view));
+            (view, previous, current, change(current))
+        });
+        let plan = self.camera.plan.map(|plan| change(plan.construction_plane));
+        for next in worlds.iter().map(|(_, _, _, next)| next).chain(plan.iter()) {
+            validate_construction_plane(next).map_err(|_| {
+                "The construction plane exceeds the supported coordinates or has invalid axes."
+            })?;
+        }
+
+        for (view, previous, current, next) in worlds {
+            if current != next {
+                self.construction_plane_history
+                    .entry(Some(view))
+                    .or_default()
+                    .record(previous);
+                self.construction_planes.insert(view, next);
+            }
+        }
+        if let Some(plane) = plan {
+            self.apply_construction_plane(Some(plane));
+        } else {
+            self.cancel_drawing();
+        }
+        Ok(())
+    }
+
     pub fn named_cplane_command(&mut self, args: &[&str]) -> Result<String, String> {
         if args.is_empty() || matches!(args, [action] if action.eq_ignore_ascii_case("list")) {
             let names: Vec<_> = self
@@ -565,6 +627,68 @@ mod tests {
         viewport.set_construction_plane(&["Undo"]).unwrap();
         assert_eq!(viewport.explicit_construction_plane(), None);
         assert!(viewport.set_construction_plane(&["Undo"]).is_err());
+    }
+
+    #[test]
+    fn construction_plane_changes_across_views_keep_independent_history() {
+        let mut viewport = ViewportPanel::new();
+        viewport
+            .view_command("SetView", &["World", "Front"])
+            .unwrap();
+        let front_camera = viewport.camera;
+        let front = viewport.construction_plane();
+        viewport
+            .set_construction_plane(&["All", "2", "3", "4"])
+            .unwrap();
+        assert_eq!(
+            viewport.construction_plane(),
+            Plane {
+                origin: Vec3::new(2.0, 3.0, 4.0),
+                ..front
+            }
+        );
+        viewport
+            .set_construction_plane(&["Through", "All", "7", "8", "9"])
+            .unwrap();
+        let front = viewport.construction_plane();
+        assert_eq!(front.origin, Vec3::new(2.0, 8.0, 4.0));
+        let top = viewport.construction_planes[&CameraView::Top];
+        assert_eq!(top.origin, Vec3::new(2.0, 3.0, 9.0));
+        assert_eq!(viewport.camera, front_camera);
+
+        viewport.copy_cplane_command(&[]).unwrap();
+        assert!(CameraView::ALL
+            .iter()
+            .all(|view| viewport.construction_planes[view] == front));
+        viewport.view_command("SetView", &["World", "Top"]).unwrap();
+        viewport.set_construction_plane(&["Undo"]).unwrap();
+        assert_eq!(viewport.construction_plane(), top);
+        assert_eq!(viewport.construction_planes[&CameraView::Front], front);
+
+        viewport.plan_command(&[]).unwrap();
+        let plan = viewport.camera.plan.unwrap();
+        viewport
+            .set_construction_plane(&["All", "0", "0", "0"])
+            .unwrap();
+        assert_eq!(
+            viewport.camera.plan.unwrap().projection_plane,
+            plan.projection_plane
+        );
+        assert_eq!(viewport.construction_plane().origin, Vec3::ZERO);
+        viewport.set_construction_plane(&["Undo"]).unwrap();
+        assert_eq!(viewport.construction_plane(), top);
+
+        viewport.view_command("SetView", &["World", "Top"]).unwrap();
+        viewport.apply_construction_plane(Some(Plane {
+            origin: Vec3::new(-1e9, 0.0, 1e9),
+            x_axis: (Vec3::X - Vec3::Z).normalized(),
+            y_axis: Vec3::Y,
+        }));
+        let before = viewport.construction_planes.clone();
+        assert!(viewport
+            .set_construction_plane(&["Through", "All", "1e9", "0", "1e9"])
+            .is_err());
+        assert_eq!(viewport.construction_planes, before);
     }
 
     #[test]

@@ -2309,6 +2309,14 @@ impl ViewportPanel {
 
     pub fn set_construction_plane(&mut self, options: &[&str]) -> Result<(), String> {
         match options {
+            [mode, coordinates @ ..] if mode.eq_ignore_ascii_case("all") => {
+                return self.move_all_construction_planes(coordinates, false);
+            }
+            [mode, scope, coordinates @ ..]
+                if mode.eq_ignore_ascii_case("through") && scope.eq_ignore_ascii_case("all") =>
+            {
+                return self.move_all_construction_planes(coordinates, true);
+            }
             [action] if action.eq_ignore_ascii_case("undo") => {
                 return self.step_construction_plane(true)
             }
