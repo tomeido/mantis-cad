@@ -3,6 +3,7 @@
 
 mod align;
 mod block_manager;
+mod create_unique_block;
 mod explode_block;
 mod replace_block;
 
@@ -102,6 +103,12 @@ const COMMANDS: &[CommandSpec] = &[
         component: "",
         example: "ReplaceBlock Alternate",
         help: "Switch selected instances to a named definition and retain their placements. Use All=Yes to include matching instances.",
+    },
+    CommandSpec {
+        name: "CreateUniqueBlock",
+        component: "",
+        example: "CreateUniqueBlock",
+        help: "Give selected instances of one block a separate definition. Optionally supply a name.",
     },
     CommandSpec {
         name: "ReducePolyline",
@@ -1900,6 +1907,21 @@ fn named_block(graph: &mantis_graph::Graph, name: &str) -> Result<Option<NodeId>
     Ok(existing)
 }
 
+fn block_instance_links(
+    graph: &mantis_graph::Graph,
+) -> impl Iterator<Item = (NodeId, NodeId)> + '_ {
+    graph.edges.iter().filter_map(move |edge| {
+        let source = graph.nodes.get(&edge.from.0)?;
+        let instance = graph.nodes.get(&edge.to.0)?;
+        (edge.from.1 == 0
+            && edge.to.1 == 0
+            && source.type_name == "block_definition"
+            && instance.type_name == "block_instance"
+            && !explode_block::was_exploded(instance))
+        .then_some((instance.id, source.id))
+    })
+}
+
 fn execute_named_block(
     doc: &mut Document,
     selection: &BTreeSet<NodeId>,
@@ -2024,6 +2046,9 @@ fn execute_with_context(
     }
     if spec.name == "ReplaceBlock" {
         return replace_block::execute(doc, selection, &args);
+    }
+    if spec.name == "CreateUniqueBlock" {
+        return create_unique_block::execute(doc, selection, &args);
     }
     if spec.name == "ExplodeBlock"
         || (spec.name == "Explode"
@@ -5836,7 +5861,7 @@ mod tests {
                 "SetPt" | "Align" => run(&mut d, &BTreeSet::new(), "Point 2 3 4"),
                 "CloseCrv" => run(&mut d, &BTreeSet::new(), "Polyline 0 0 0 4 0 0 4 3 0"),
                 "Block" => run(&mut d, &BTreeSet::new(), "Box 1 2 3"),
-                "Insert" | "ExplodeBlock" => {
+                "Insert" | "ExplodeBlock" | "CreateUniqueBlock" => {
                     let geometry = run(&mut d, &BTreeSet::new(), "Box 1 2 3");
                     run(&mut d, &geometry, "Block 0 0 0 Bracket")
                 }

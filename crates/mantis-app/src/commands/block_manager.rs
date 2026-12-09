@@ -31,17 +31,12 @@ fn definitions(graph: &Graph) -> Vec<Definition> {
             )
         })
         .collect();
-    for edge in &graph.edges {
-        if edge.from.1 == 0
-            && edge.to.1 == 0
-            && graph.nodes.get(&edge.to.0).is_some_and(|node| {
-                node.type_name == "block_instance" && !super::explode_block::was_exploded(node)
-            })
-        {
-            if let Some(block) = blocks.get_mut(&edge.from.0) {
-                block.instances.insert(edge.to.0);
-            }
-        }
+    for (instance, definition) in super::block_instance_links(graph) {
+        blocks
+            .get_mut(&definition)
+            .unwrap()
+            .instances
+            .insert(instance);
     }
     let mut blocks: Vec<_> = blocks.into_values().collect();
     blocks.sort_by_cached_key(|block| (block.name.to_lowercase(), block.id));
