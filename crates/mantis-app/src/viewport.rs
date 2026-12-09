@@ -4,6 +4,7 @@
 //! Camera/projection math is written with `mantis_kernel::Mat4` (f64) and
 //! converted to f32 column-major arrays right before upload.
 
+mod boundary_selection;
 mod construction_plane;
 mod curve_snap;
 mod drawing;
@@ -494,7 +495,7 @@ impl ViewportProjection {
         (point - self.eye).dot(self.forward)
     }
 
-    fn point(&self, point: Vec3) -> Option<egui::Pos2> {
+    fn view_coordinates(&self, point: Vec3) -> Option<[f64; 2]> {
         let delta = point - self.eye;
         let depth = self.depth(point);
         if !point.is_finite() || !(ZNEAR - 1e-9..=ZFAR + 1e-9).contains(&depth) {
@@ -505,12 +506,26 @@ impl ViewportProjection {
         } else {
             self.half_height
         };
+        Some([
+            delta.dot(self.right) / half_height,
+            delta.dot(self.up) / half_height,
+        ])
+    }
+
+    fn point(&self, point: Vec3) -> Option<egui::Pos2> {
+        let [x, y] = self.view_coordinates(point)?;
         Some(egui::pos2(
-            self.rect.center().x
-                + (delta.dot(self.right) / half_height) as f32 * self.rect.height() * 0.5,
-            self.rect.center().y
-                - (delta.dot(self.up) / half_height) as f32 * self.rect.height() * 0.5,
+            self.rect.center().x + x as f32 * self.rect.height() * 0.5,
+            self.rect.center().y - y as f32 * self.rect.height() * 0.5,
         ))
+    }
+}
+
+fn viewport_curve_points(curve: &Curve) -> Vec<Vec3> {
+    match curve {
+        Curve::Line { a, b } => vec![*a, *b],
+        Curve::PolyCurve(poly) => poly.tessellate(CURVE_SEGS),
+        _ => curve.tessellate(CURVE_SEGS),
     }
 }
 
@@ -571,11 +586,7 @@ pub fn pick_scene(
                 }
             }
             SceneGeom::Curve(curve) => {
-                let mut points = match curve.as_ref() {
-                    Curve::Line { a, b } => vec![*a, *b],
-                    Curve::PolyCurve(poly) => poly.tessellate(CURVE_SEGS),
-                    _ => curve.tessellate(CURVE_SEGS),
-                };
+                let mut points = viewport_curve_points(curve);
                 if curve.is_closed() {
                     if let Some(first) = points.first().copied() {
                         points.push(first);
@@ -1004,11 +1015,7 @@ pub fn build_batches(
             SceneGeom::Curve(c) => {
                 // A line is already exact with two endpoints. This also keeps
                 // curvature comb teeth from producing redundant subdivisions.
-                let pts = match c.as_ref() {
-                    Curve::Line { a, b } => vec![*a, *b],
-                    Curve::PolyCurve(poly) => poly.tessellate(CURVE_SEGS),
-                    _ => c.tessellate(CURVE_SEGS),
-                };
+                let pts = viewport_curve_points(c);
                 stats.vertices += pts.len();
                 stats.bbox = stats.bbox.union(BBox::from_points(&pts));
                 let closed = c.is_closed();

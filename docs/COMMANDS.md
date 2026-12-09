@@ -85,6 +85,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 중복 객체 선택 | `SelDup`, `SelDupAll` | 같은 위치에서 형상이 일치하는 객체 선택. `SelDup`은 그룹마다 처음 만든 객체를 남기고 `SelDupAll`은 함께 선택 |
 | 크기별 선택 | `SelSmall 2`, `SelShortCrv 2` | 모델 단위로 지정한 값보다 경계 상자 대각선이 짧은 객체 또는 실제 길이가 짧은 곡선을 선택 |
 | 곡선 형태별 선택 | `SelPlanarCrv`, `SelLine`, `SelPolyline` | 한 평면에 놓인 곡선, 선과 곧은 단일 구간 곡선, 폴리라인을 선택 |
+| 경계 곡선으로 선택 | `SelBoundary Window`, `SelBoundary Crossing` | 닫힌 곡선을 하나 선택한 뒤 `Window`는 경계 안에 완전히 들어오는 객체, `Crossing`은 경계에 닿거나 안에 들어오는 객체를 선택. `InvertWindow`는 완전히 바깥에 있는 객체, `InvertCrossing`은 일부라도 바깥에 있는 객체를 선택 |
 | 레이어별 선택 | `SelLayer Fixtures`, `SelLayer Pick`, `SelLayerNumber 0` | 레이어 이름, 뷰포트에서 클릭한 객체 또는 `Layer list` 순서로 레이어를 지정해 표시된 객체 선택. 기본 레이어는 번호 0 |
 | 메시 상태별 선택 | `SelOpenMesh`, `SelClosedMesh`, `SelNonManifold` | 보이는 메시 중 열린 경계가 있는 메시, 모서리가 닫힌 메시, 세 면 이상이 만나는 모서리가 있는 메시를 선택 |
 | 이름 있는 선택 | `NamedSelections save Fixture curves` | 표시된 선택 객체를 저장하고 다시 선택 |
