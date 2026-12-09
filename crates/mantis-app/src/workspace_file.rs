@@ -1,4 +1,5 @@
 //! Portable workspace files share one parser across paste, native and browser I/O.
+use crate::commands::MeshImportFormat;
 use crate::workspace::{ViewMetadataV1, WorkspaceSnapshotV1, WORKSPACE_FORMAT_VERSION};
 use std::sync::{mpsc, Arc};
 
@@ -80,21 +81,24 @@ pub struct WorkspaceFiles {
 
 pub enum LocalFileKind {
     Workspace,
-    Stl { workspace_id: String },
+    Mesh {
+        format: MeshImportFormat,
+        workspace_id: String,
+    },
 }
 
 impl LocalFileKind {
     fn limit(&self) -> usize {
         match self {
             Self::Workspace => MAX_WORKSPACE_BYTES,
-            Self::Stl { .. } => mantis_kernel::MAX_STL_BYTES,
+            Self::Mesh { format, .. } => format.size_limit(),
         }
     }
 
     fn size_error(&self) -> String {
         match self {
             Self::Workspace => "Workspace files must be smaller than 64 MiB.".into(),
-            Self::Stl { .. } => "STL file exceeds 64 MiB.".into(),
+            Self::Mesh { format, .. } => format!("{} file exceeds 64 MiB.", format.label()),
         }
     }
 }
@@ -149,9 +153,9 @@ impl WorkspaceFiles {
                 .add_filter("Mantis workspace", &["mantis"])
                 .add_filter("Mantis chain JSON", &["json"])
                 .add_filter("All files", &["*"]),
-            LocalFileKind::Stl { .. } => rfd::FileDialog::new()
-                .set_title("Import STL mesh")
-                .add_filter("STL mesh", &["stl"]),
+            LocalFileKind::Mesh { format, .. } => rfd::FileDialog::new()
+                .set_title(format!("Import {} mesh", format.label()))
+                .add_filter(format!("{} mesh", format.label()), &[format.extension()]),
         };
         if let Some(path) = dialog.pick_file() {
             let _ = self.sender.send(LocalFile::read(&path, kind));
@@ -175,7 +179,14 @@ impl WorkspaceFiles {
         input.set_type("file");
         input.set_accept(match kind {
             LocalFileKind::Workspace => ".mantis,.json,application/json",
-            LocalFileKind::Stl { .. } => ".stl,model/stl",
+            LocalFileKind::Mesh {
+                format: MeshImportFormat::Stl,
+                ..
+            } => ".stl,model/stl",
+            LocalFileKind::Mesh {
+                format: MeshImportFormat::Obj,
+                ..
+            } => ".obj,model/obj",
         });
         input
             .set_attribute("hidden", "")

@@ -13,6 +13,7 @@ pub mod curve_quality;
 pub mod edge_surface;
 pub mod math;
 pub mod mesh;
+mod mesh_obj;
 pub mod mesh_projection;
 pub mod mesh_pull;
 mod mesh_stl;
@@ -31,4 +32,5 @@ pub use curve_quality::{
 };
 pub use math::{BBox, Mat4, Plane, Vec3};
 pub use mesh::Mesh;
+pub use mesh_obj::MAX_OBJ_BYTES;
 pub use mesh_stl::MAX_STL_BYTES;

@@ -1588,17 +1588,53 @@ pub fn visible_mesh_stl(
     }
 }
 
-pub fn import_stl(
+#[derive(Clone, Copy)]
+pub enum MeshImportFormat {
+    Stl,
+    Obj,
+}
+
+impl MeshImportFormat {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Stl => "STL",
+            Self::Obj => "OBJ",
+        }
+    }
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Stl => "stl",
+            Self::Obj => "obj",
+        }
+    }
+
+    pub fn size_limit(self) -> usize {
+        match self {
+            Self::Stl => mantis_kernel::MAX_STL_BYTES,
+            Self::Obj => mantis_kernel::MAX_OBJ_BYTES,
+        }
+    }
+}
+
+pub fn import_mesh(
     doc: &mut Document,
+    format: MeshImportFormat,
     filename: &str,
     bytes: &[u8],
 ) -> Result<CommandResult, String> {
     use mantis_graph::geometry::{GeometryData, GeometryRecord};
 
     if !doc.editable() {
-        return Err("STL import requires an editable workspace.".into());
+        return Err(format!(
+            "{} import requires an editable workspace.",
+            format.label()
+        ));
     }
-    let mut mesh = mantis_kernel::Mesh::from_stl(bytes)?;
+    let mut mesh = match format {
+        MeshImportFormat::Stl => mantis_kernel::Mesh::from_stl(bytes),
+        MeshImportFormat::Obj => mantis_kernel::Mesh::from_obj(bytes),
+    }?;
     let triangles = mesh.triangle_count();
     mesh.normals.clear(); // Imported geometry recomputes normals on evaluation.
     let name: String = std::path::Path::new(filename)
@@ -1611,7 +1647,7 @@ pub fn import_stl(
         .take(80)
         .collect();
     let name = if name.is_empty() {
-        "STL mesh".into()
+        format!("{} mesh", format.label())
     } else {
         name
     };
@@ -4698,10 +4734,16 @@ mod tests {
         let original = d.graph.clone();
         let mesh = mantis_kernel::Mesh::box_mesh(&mantis_kernel::Plane::world_xy(), 2., 3., 4.);
         let bytes = mesh.to_binary_stl().unwrap();
-        assert!(import_stl(&mut d, "Box.stl", &bytes[..bytes.len() - 1]).is_err());
+        assert!(import_mesh(
+            &mut d,
+            MeshImportFormat::Stl,
+            "Box.stl",
+            &bytes[..bytes.len() - 1]
+        )
+        .is_err());
         assert_eq!(d.graph, original);
 
-        let result = import_stl(&mut d, "Box.stl", &bytes).unwrap();
+        let result = import_mesh(&mut d, MeshImportFormat::Stl, "Box.stl", &bytes).unwrap();
         let output = first(&mut d, &result.selection);
         let imported = output.as_mesh().unwrap();
         assert_eq!(imported.triangle_count(), 12);
@@ -4712,6 +4754,22 @@ mod tests {
         assert_eq!(d.graph, original);
         d.redo_pending().unwrap();
         assert_eq!(d.graph, edited);
+    }
+
+    #[test]
+    fn obj_import_uses_the_mesh_record_and_preserves_workspace_on_error() {
+        let mut d = doc();
+        let bytes = b"v 0 0 0\nv 2 0 0\nv 2 3 0\nv 0 3 0\nf 1 2 3 4\n";
+        let result = import_mesh(&mut d, MeshImportFormat::Obj, "Panel.OBJ", bytes).unwrap();
+        let output = first(&mut d, &result.selection);
+        let mesh = output.as_mesh().unwrap();
+        assert_eq!(mesh.triangle_count(), 2);
+        assert!((mesh.area() - 6.0).abs() < 1e-12);
+        let before = d.graph.clone();
+        assert!(import_mesh(&mut d, MeshImportFormat::Obj, "Invalid.obj", b"f 1 2 3").is_err());
+        assert_eq!(d.graph, before);
+        d.undo_pending().unwrap();
+        assert!(d.graph.nodes.is_empty());
     }
 
     #[test]
