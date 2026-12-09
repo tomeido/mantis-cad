@@ -1871,11 +1871,13 @@ impl ViewportPanel {
                 });
             }
             if self.drawing.tool == Tool::Select {
-                ui.add_enabled_ui(editable, |ui| {
-                    ui.toggle_value(&mut self.drawing_settings.show_move_handles, "Transform handles")
-                })
-                .inner
-                .on_hover_text("Drag an inner handle to move, the ring to rotate, or an outer square to scale along its axis.");
+                let selected = self.drawing_settings.show_move_handles;
+                if ui.add_enabled(editable, egui::SelectableLabel::new(selected, "Transform handles"))
+                    .on_hover_text("Drag an inner handle to move, the ring to rotate, or an outer square to scale along its axis.")
+                    .clicked()
+                {
+                    self.drawing_settings.show_move_handles = !selected;
+                }
             }
             if ui.selectable_label(self.zoom_window.is_some(), "Zoom window")
                 .on_hover_text("Drag a rectangle to frame part of the viewport")
@@ -2181,6 +2183,48 @@ impl ViewportPanel {
             .plan
             .map(|plan| plan.construction_plane)
             .or_else(|| self.construction_planes.get(&self.camera.view).copied())
+    }
+
+    pub fn construction_plane_command(
+        &mut self,
+        options: &[&str],
+        selection: &BTreeSet<NodeId>,
+    ) -> Result<(), String> {
+        let Some((mode, values)) = options.split_first() else {
+            return self.set_construction_plane(options);
+        };
+        if !mode.eq_ignore_ascii_case("curve") {
+            return self.set_construction_plane(options);
+        }
+        const USAGE: &str = "Use CPlane Curve with a normalized parameter from 0 to 1.";
+        let parameter = match values {
+            [] => 0.5,
+            [value] => value
+                .parse::<f64>()
+                .ok()
+                .filter(|parameter| (0.0..=1.0).contains(parameter))
+                .ok_or(USAGE)?,
+            _ => return Err(USAGE.into()),
+        };
+        const SOURCE: &str = "Select one visible curve for CPlane Curve.";
+        if selection.len() != 1 {
+            return Err(SOURCE.into());
+        }
+        let mut curves = self.scene.iter().filter_map(|item| match &item.geom {
+            SceneGeom::Curve(curve) if selection.contains(&item.node) => Some(curve.as_ref()),
+            _ => None,
+        });
+        let curve = curves.next().ok_or(SOURCE)?;
+        if curves.next().is_some() {
+            return Err(SOURCE.into());
+        }
+        let plane = construction_plane::perpendicular_to_curve(
+            curve,
+            parameter,
+            self.construction_plane(),
+        )?;
+        self.apply_construction_plane(Some(plane));
+        Ok(())
     }
 
     pub fn set_construction_plane(&mut self, options: &[&str]) -> Result<(), String> {
@@ -2660,6 +2704,38 @@ mod tests {
         viewport.view_command("SetView", &["perspective"]).unwrap();
         assert_eq!(viewport.camera, perspective);
         assert_eq!(viewport.construction_plane(), custom_plane);
+    }
+
+    #[test]
+    fn curve_construction_plane_uses_the_curve_point_and_tangent() {
+        let mut viewport = ViewportPanel::new();
+        let node = NodeId(17);
+        viewport.scene = vec![SceneItem {
+            node,
+            locked: false,
+            geom: SceneGeom::Curve(Arc::new(Curve::Line {
+                a: Vec3::new(1.0, 2.0, 3.0),
+                b: Vec3::new(7.0, 2.0, 3.0),
+            })),
+        }];
+        let selected = BTreeSet::from([node]);
+        viewport
+            .construction_plane_command(&["Curve", "0.25"], &selected)
+            .unwrap();
+        let plane = viewport.construction_plane();
+        assert_eq!(plane.origin, Vec3::new(2.5, 2.0, 3.0));
+        assert_eq!(plane.x_axis, Vec3::Y);
+        assert_eq!(plane.y_axis, Vec3::Z);
+        assert_eq!(plane.normal(), Vec3::X);
+        assert!(viewport
+            .construction_plane_command(&["Curve", "1.5"], &selected)
+            .is_err());
+        assert!(viewport
+            .construction_plane_command(&["Curve"], &BTreeSet::new())
+            .is_err());
+        assert_eq!(viewport.construction_plane(), plane);
+        viewport.set_construction_plane(&["Undo"]).unwrap();
+        assert_eq!(viewport.construction_plane(), Plane::world_xy());
     }
 
     #[test]
