@@ -1004,6 +1004,74 @@ def edit_surface_control_point(inputs, parameters, warnings, document):
     return refined_nurbs_result(face, edited, inputs[0], parameters, warnings)
 
 
+def surface_boundary_curve(surface, side):
+    u_min, u_max, v_min, v_max = surface.Bounds()
+    sides = {"u_min": (surface.UIso, u_min), "u_max": (surface.UIso, u_max),
+             "v_min": (surface.VIso, v_min), "v_max": (surface.VIso, v_max)}
+    if not isinstance(side, str) or side not in sides:
+        raise BridgeError("Choose a U minimum, U maximum, V minimum, or V maximum boundary")
+    isocurve, parameter = sides[side]
+    curve = isocurve(parameter)
+    if not isinstance(curve, Geom_BSplineCurve):
+        raise BridgeError("The selected boundary must be a NURBS curve")
+    return curve
+
+
+def insert_boundary_knots(curve, insert, tolerance):
+    values = [curve.Knot(i) for i in range(2, curve.NbKnots())
+              for _ in range(curve.Multiplicity(i))]
+    if values:
+        knots, multiplicities = spline_knots(values)
+        insert(knots, multiplicities, tolerance, False)
+
+
+def match_surface_boundary(inputs, parameters, warnings, document):
+    if len(inputs) != 2:
+        raise BridgeError("Match Surface Boundary needs a moving face and a reference face")
+    face, moving = standalone_nurbs_face(inputs[:1], warnings, document, "Match Surface Boundary")
+    _, reference = standalone_nurbs_face(inputs[1:], warnings, document, "Match Surface Boundary")
+    moving_side = parameters.get("moving_side", "u_max")
+    edge = surface_boundary_curve(moving, moving_side)
+    guide = surface_boundary_curve(reference, parameters.get("reference_side", "u_min"))
+    flip = parameters.get("reverse_reference", False)
+    if type(flip) is not bool:
+        raise BridgeError("Reverse reference must be true or false")
+    if flip:
+        guide.Reverse()
+    first, last = edge.FirstParameter(), edge.LastParameter()
+    guide_start, guide_end = guide.FirstParameter(), guide.LastParameter()
+    if first >= last or guide_start >= guide_end:
+        raise BridgeError("Both boundaries must have nonempty parameter ranges")
+    mapped_knots = TColStd_Array1OfReal(1, guide.NbKnots())
+    for i in range(1, guide.NbKnots() + 1):
+        fraction = (guide.Knot(i) - guide_start) / (guide_end - guide_start)
+        mapped_knots.SetValue(i, first + fraction * (last - first))
+    guide.SetKnots(mapped_knots)
+
+    along_u = moving_side.startswith("v")
+    degree = max(edge.Degree(), guide.Degree())
+    moving_count = edge.NbPoles() + (degree - edge.Degree()) * (edge.NbKnots() - 1)
+    guide_count = guide.NbPoles() + (degree - guide.Degree()) * (guide.NbKnots() - 1)
+    crossing_count = moving.NbVPoles() if along_u else moving.NbUPoles()
+    if (moving_count + guide_count - degree - 1) * crossing_count > MAX_VERTICES:
+        raise BridgeError("The matched surface would exceed the control-point limit")
+    moving.IncreaseDegree(degree if along_u else moving.UDegree(), moving.VDegree() if along_u else degree)
+    guide.IncreaseDegree(degree)
+    tolerance = (last - first) * 1e-12
+    insert_boundary_knots(guide, moving.InsertUKnots if along_u else moving.InsertVKnots, tolerance)
+    edge = surface_boundary_curve(moving, moving_side)
+    insert_boundary_knots(edge, guide.InsertKnots, tolerance)
+    if (edge.NbPoles() != guide.NbPoles() or edge.NbKnots() != guide.NbKnots()
+            or any(abs(edge.Knot(i) - guide.Knot(i)) > tolerance or edge.Multiplicity(i) != guide.Multiplicity(i)
+                   for i in range(1, edge.NbKnots() + 1))):
+        raise BridgeError("The surface boundaries could not be refined to compatible knots")
+    fixed = 1 if moving_side.endswith("min") else crossing_count
+    for i in range(1, guide.NbPoles() + 1):
+        u, v = (i, fixed) if along_u else (fixed, i)
+        moving.SetPole(u, v, guide.Pole(i), guide.Weight(i))
+    return refined_nurbs_result(face, moving, inputs[0], parameters, warnings)
+
+
 def split_surface_at_isocurves(inputs, parameters, warnings, document):
     face, surface = standalone_nurbs_face(inputs, warnings, document, "Split at Isocurves")
     direction = parameters.get("iso_direction", "both")
@@ -2913,6 +2981,8 @@ def brep(request):
         return extract_surface_control_points(inputs, warnings, request.get("document"))
     elif operation == "edit_surface_control_point":
         return edit_surface_control_point(inputs, parameters, warnings, request.get("document"))
+    elif operation == "match_surface_boundary":
+        return match_surface_boundary(inputs, parameters, warnings, request.get("document"))
     elif operation == "insert_surface_knots":
         return insert_surface_knots(inputs, parameters, warnings, request.get("document"))
     elif operation == "split_surface_at_isocurves":
