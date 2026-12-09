@@ -181,6 +181,28 @@ pub(super) fn perpendicular_to_curve(
     Ok(plane)
 }
 
+pub(super) fn aligned_to_circular_curve(curve: &Curve) -> Result<Plane, String> {
+    let (plane, angle, direction) = match curve {
+        Curve::Circle { plane, .. } => (plane, 0.0, 1.0),
+        Curve::Arc {
+            plane,
+            start_angle,
+            end_angle,
+            ..
+        } => (plane, *start_angle, (end_angle - start_angle).signum()),
+        _ => return Err("Select one visible circle or arc for CPlane Object.".into()),
+    };
+    let (sin, cos) = angle.sin_cos();
+    let x_axis = (plane.x_axis * cos + plane.y_axis * sin).normalized();
+    let aligned = Plane {
+        origin: plane.origin,
+        x_axis,
+        y_axis: plane.normal().cross(x_axis) * direction,
+    };
+    validate_construction_plane(&aligned)?;
+    Ok(aligned)
+}
+
 pub(super) fn default_plane(view: CameraView) -> Plane {
     let (x_axis, y_axis) = match view {
         CameraView::Front | CameraView::Back => (Vec3::X, -Vec3::Z),
