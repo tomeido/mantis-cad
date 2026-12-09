@@ -65,7 +65,7 @@ from OCP.TopTools import (TopTools_FormatVersion_VERSION_3, TopTools_HSequenceOf
 from OCP.gp import (gp_Ax1, gp_Ax2, gp_Ax3, gp_Circ, gp_Dir, gp_GTrsf, gp_Lin, gp_Mat,
                     gp_Pln, gp_Pnt, gp_Trsf, gp_Vec, gp_XYZ)
 
-from common import (BridgeError, MAX_TRIANGLES, MAX_VERTICES, atomic_export,
+from common import (BridgeError, MAX_OBJECTS, MAX_TRIANGLES, MAX_VERTICES, atomic_export,
                     decode_base64, mesh_data, number, point, read_file, records,
                     strict_json, vector, xyz)
 
@@ -963,6 +963,28 @@ def refined_nurbs_result(face, surface, source, parameters, warnings):
     record = shape_record(result, source.get("name") or "Refined NURBS surface", parameters.get("deflection", 0.05))
     record["layer"] = source.get("layer") or record["layer"]
     return {"objects": [record], "warnings": warnings, "metrics": metrics(result)}
+
+
+def extract_surface_control_points(inputs, warnings, document):
+    # Use the original coordinate units so the extracted points align with the source in the model.
+    _, surface = standalone_nurbs_face(inputs, warnings, None, "Extract Surface Control Points")
+    nu, nv = surface.NbUPoles(), surface.NbVPoles()
+    if nu * nv > MAX_OBJECTS:
+        raise BridgeError("The surface has more than 10,000 control points")
+    source = inputs[0]
+    name = source.get("name") or "Surface"
+    layer = source.get("layer") or "MantisCAD BRep"
+    points = []
+    for v in range(1, nv + 1):
+        for u in range(1, nu + 1):
+            suffix = f" U{u} V{v}"
+            points.append({"name": name[:1024 - len(suffix)] + suffix, "layer": layer,
+                           "geometry": {"kind": "point", "point": point_data(surface.Pole(u, v))}})
+    result = {"objects": points, "warnings": warnings, "metrics": {"surface_controls": {
+        "u_count": nu, "v_count": nv, "u_degree": surface.UDegree(), "v_degree": surface.VDegree()}}}
+    if isinstance(document, dict) and (source.get("source") or {}).get("format") == "rhino3dm":
+        result["document"] = {key: document[key] for key in ("units", "layers") if key in document}
+    return result
 
 
 def split_surface_at_isocurves(inputs, parameters, warnings, document):
@@ -2830,6 +2852,8 @@ def brep(request):
         return pull_to_brep(inputs, parameters, warnings, request.get("document"))
     elif operation == "extract_isocurves":
         return extract_isocurves(inputs, parameters, warnings, request.get("document"))
+    elif operation == "extract_surface_control_points":
+        return extract_surface_control_points(inputs, warnings, request.get("document"))
     elif operation == "insert_surface_knots":
         return insert_surface_knots(inputs, parameters, warnings, request.get("document"))
     elif operation == "split_surface_at_isocurves":

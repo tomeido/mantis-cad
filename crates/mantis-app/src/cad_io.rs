@@ -383,7 +383,7 @@ impl CadIo {
                             ("surface_control_point_grid", "Control Point Grid"), ("surface_through_point_grid", "Surface through Point Grid"),
                             ("surface_from_edge_curves", "Surface from Edge Curves"), ("refit_nurbs_surface", "Refit Surface"),
                             ("split_surface_at_isocurves", "Split at Isocurves"), ("refit_curves", "Refit Curves"),
-                            ("extend_nurbs_surface", "Extend Surface")];
+                            ("extend_nurbs_surface", "Extend Surface"), ("extract_surface_control_points", "Extract Surface Control Points")];
                         const SWEEP_TRANSITIONS: &[(&str, &str)] = &[
                             ("miter", "Miter"), ("round", "Round"), ("transformed", "Transformed")
                         ];
@@ -813,6 +813,7 @@ impl CadIo {
                             "intersect_objects" => "Select curves or B-reps to find their intersection curves and points.",
                             "pull_to_brep" => "Select source points or curves and one target B-rep.",
                             "extract_isocurves" => "Select one B-rep. The curves follow the selected face's UV directions.",
+                            "extract_surface_control_points" => "Select one standalone NURBS face to copy its control points in UV order.",
                             "insert_surface_knots" => "Select a standalone, nonperiodic NURBS face with four complete UV sides.",
                             "split_surface_at_isocurves" => "Select one standalone NURBS face. Choose the normalized U or V coordinates where the face will split.",
                             "extend_nurbs_surface" => "Select one standalone NURBS face. Choose the boundary to extend.",
@@ -974,7 +975,7 @@ impl CadIo {
                                             | "extend_nurbs_surface" => !self.refine_copy,
                                         "duplicate_edges" | "duplicate_borders" | "project_to_brep" | "split_surface_curves"
                                             | "make_brep_drawing" | "section_brep" | "contour_brep" | "planar_srf"
-                                            | "intersect_objects" | "pull_to_brep" | "extract_isocurves" | "untrim_holes"
+                                            | "intersect_objects" | "pull_to_brep" | "extract_isocurves" | "extract_surface_control_points" | "untrim_holes"
                                             | "pipe_curves" | "measure_brep" | "surface_from_corners" | "surface_from_edge_curves" => false,
                                         _ => !primitive,
                                     };
@@ -1094,10 +1095,25 @@ impl CadIo {
                     self.status = "Measurement complete.".into();
                     return None;
                 }
+                let control_grid = response
+                    .metrics
+                    .as_ref()
+                    .and_then(|m| m.get("surface_controls"))
+                    .and_then(|grid| {
+                        let count = |key| usize::try_from(grid.get(key)?.as_u64()?).ok();
+                        let (u, v) = (count("u_count")?, count("v_count")?);
+                        if u == 0 || v == 0 || u.checked_mul(v)? != response.objects.len() {
+                            return None;
+                        }
+                        Some((u, v, count("u_degree")?, count("v_degree")?))
+                    });
                 let summary = response
                     .metrics
                     .as_ref()
                     .map(|m| {
+                        if let Some((u, v, pu, pv)) = control_grid {
+                            return format!(" {u} U × {v} V control points. Degrees {pu} and {pv}.");
+                        }
                         if let Some(deviation) = m.get("curve_refit_deviation").and_then(Json::as_f64) {
                             return format!(" Estimated maximum deviation {deviation:.3e} mm.");
                         }
@@ -1128,7 +1144,14 @@ impl CadIo {
                     // One graph node can emit several objects, including uncapped ones.
                     hide.retain(|id| !retained.contains(id));
                 }
-                match insert_records(doc, response.objects, response.document, &hide) {
+                let grid_columns = control_grid.map(|(u, _, _, _)| u);
+                match insert_records(
+                    doc,
+                    response.objects,
+                    response.document,
+                    &hide,
+                    grid_columns,
+                ) {
                     Ok(ids) => {
                         self.status = format!("Added {} CAD object(s).{summary}", ids.len());
                         Some(ids)
@@ -1765,6 +1788,7 @@ fn insert_records(
     records: Vec<GeometryRecord>,
     document: Option<Json>,
     hide: &[NodeId],
+    grid_columns: Option<usize>,
 ) -> Result<BTreeSet<NodeId>, String> {
     if records.is_empty() {
         return Err("No supported geometry was returned.".into());
@@ -1824,10 +1848,14 @@ fn insert_records(
         }
         let id = new_node_id();
         selection.insert(id);
+        let (column, row) = match grid_columns {
+            Some(columns) => (i % columns, i / columns),
+            None => (i / 20, i % 20),
+        };
         ops.push(GraphOp::AddNode {
             id,
             type_name: "imported_geometry".into(),
-            pos: (left + (i / 20) as f32 * 260., (i % 20) as f32 * 130.),
+            pos: (left + column as f32 * 260., row as f32 * 130.),
         });
         ops.push(GraphOp::SetParam {
             id,
@@ -2054,7 +2082,7 @@ mod tests {
     fn rhino_export_uses_the_model_layer_without_rewriting_the_archived_object() {
         let mut d = doc();
         let source = record();
-        let ids = insert_records(&mut d, vec![source.clone()], None, &[]).unwrap();
+        let ids = insert_records(&mut d, vec![source.clone()], None, &[], None).unwrap();
         let mut viewport = crate::viewport::ViewportPanel::new();
         viewport
             .layer_command(&mut d, &ids, &["add", "Build::Fixtures"])
@@ -2112,8 +2140,14 @@ mod tests {
                 "Assembly::Fasteners": { "color": [87, 112, 160], "visible": false }
             }
         });
-        let imported =
-            insert_records(&mut d, vec![source.clone()], Some(metadata.clone()), &[]).unwrap();
+        let imported = insert_records(
+            &mut d,
+            vec![source.clone()],
+            Some(metadata.clone()),
+            &[],
+            None,
+        )
+        .unwrap();
         let object = &d.graph.nodes[imported.first().unwrap()];
         let layer = layers::membership(&d.graph, object).unwrap();
         assert_eq!(
@@ -2162,6 +2196,7 @@ mod tests {
             vec![source.clone()],
             Some(json!({"units":"Millimeters"})),
             &[],
+            None,
         )
         .unwrap();
         let (export, metadata) = collect_records(&mut d, Some(&ids)).unwrap();
@@ -2176,7 +2211,7 @@ mod tests {
         if let GeometryData::Mesh { mesh } = &mut bad.geometry {
             mesh.indices[0][0] = u32::MAX;
         }
-        assert!(insert_records(&mut d, vec![record(), bad], None, &[]).is_err());
+        assert!(insert_records(&mut d, vec![record(), bad], None, &[], None).is_err());
         assert_eq!(d.graph, before);
     }
     #[test]
@@ -2203,9 +2238,46 @@ mod tests {
         assert_eq!(d.graph.nodes.len(), 1);
     }
     #[test]
+    fn surface_control_points_import_in_uv_rows_and_undo_together() {
+        let mut d = doc();
+        let before = d.graph.clone();
+        let records = (0..6)
+            .map(|i| GeometryRecord {
+                name: format!("Control U{} V{}", i % 3 + 1, i / 3 + 1),
+                layer: "Control points".into(),
+                geometry: GeometryData::Point {
+                    point: mantis_kernel::Vec3::new((i % 3) as f64, (i / 3) as f64, 0.),
+                },
+                source: None,
+            })
+            .collect::<Vec<_>>();
+        let ids = insert_records(&mut d, records.clone(), None, &[], Some(3)).unwrap();
+        let sorted = collect_records(&mut d, Some(&ids)).unwrap().0;
+        assert_eq!(
+            sorted.iter().map(|record| &record.name).collect::<Vec<_>>(),
+            records
+                .iter()
+                .map(|record| &record.name)
+                .collect::<Vec<_>>()
+        );
+        let mut layout = ids
+            .iter()
+            .map(|id| d.graph.nodes[id].pos)
+            .collect::<Vec<_>>();
+        layout.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.total_cmp(&b.0)));
+        for pair in layout.chunks_exact(3) {
+            assert_eq!(pair[0].1, pair[2].1);
+            assert_eq!(pair[2].0 - pair[0].0, 520.);
+        }
+        assert_ne!(layout[0].1, layout[3].1);
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, before);
+    }
+
+    #[test]
     fn changed_geometry_does_not_reuse_stale_cad_source() {
         let mut d = doc();
-        let original = insert_records(&mut d, vec![record()], None, &[]).unwrap();
+        let original = insert_records(&mut d, vec![record()], None, &[], None).unwrap();
         let moved = crate::commands::execute(&mut d, &original, "Move 10 0 0")
             .unwrap()
             .selection;
@@ -2231,7 +2303,7 @@ mod tests {
     fn stale_brep_results_and_completed_export_cancellation_are_handled() {
         let mut d = doc();
         let revision = graph_revision(&d.graph).unwrap();
-        insert_records(&mut d, vec![record()], None, &[]).unwrap();
+        insert_records(&mut d, vec![record()], None, &[], None).unwrap();
         let before = d.graph.clone();
         let (sender, receiver) = mpsc::channel();
         sender
@@ -2270,7 +2342,7 @@ mod tests {
     #[test]
     fn cap_keeps_the_original_node_when_one_of_its_objects_is_unchanged() {
         let mut d = doc();
-        let ids = insert_records(&mut d, vec![record(), record()], None, &[]).unwrap();
+        let ids = insert_records(&mut d, vec![record(), record()], None, &[], None).unwrap();
         let mut owners = Vec::new();
         collect_geometry_records(&mut d, Some(&ids), None, Some(&mut owners)).unwrap();
         let (sender, receiver) = mpsc::channel();
@@ -2300,7 +2372,14 @@ mod tests {
     fn metadata_is_shared_and_geometry_budget_precedes_deep_copy() {
         let mut d = doc();
         let metadata = json!({"units":2,"source_3dm_base64":"A".repeat(100_000)});
-        let ids = insert_records(&mut d, vec![record(); 100], Some(metadata.clone()), &[]).unwrap();
+        let ids = insert_records(
+            &mut d,
+            vec![record(); 100],
+            Some(metadata.clone()),
+            &[],
+            None,
+        )
+        .unwrap();
         assert_eq!(
             d.graph
                 .nodes
@@ -2335,7 +2414,8 @@ mod tests {
     #[test]
     fn missing_document_tables_are_reported_instead_of_losing_units() {
         let mut d = doc();
-        let ids = insert_records(&mut d, vec![record()], Some(json!({"units":8})), &[]).unwrap();
+        let ids =
+            insert_records(&mut d, vec![record()], Some(json!({"units":8})), &[], None).unwrap();
         let metadata = d
             .graph
             .nodes
@@ -2353,7 +2433,8 @@ mod tests {
     #[test]
     fn graph_transforms_keep_document_units_without_reusing_exact_shape() {
         let mut d = doc();
-        let ids = insert_records(&mut d, vec![record()], Some(json!({"units":8})), &[]).unwrap();
+        let ids =
+            insert_records(&mut d, vec![record()], Some(json!({"units":8})), &[], None).unwrap();
         let moved = crate::commands::execute(&mut d, &ids, "Move 10 0 0")
             .unwrap()
             .selection;
