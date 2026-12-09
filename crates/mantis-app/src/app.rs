@@ -549,6 +549,14 @@ impl MantisApp {
         }
     }
 
+    fn persist_framework_state(&mut self) {
+        // The framework also calls save periodically and during shutdown.
+        // Reuse the ticket for an identical snapshot already submitted by autosave.
+        if self.last_saved_stamp.as_ref() != Some(&self.save_stamp()) {
+            self.persist_now();
+        }
+    }
+
     fn switch_workspace(&mut self, id: &str) -> Result<(), String> {
         if id == self.catalog.active_id {
             return Ok(());
@@ -2350,7 +2358,7 @@ impl eframe::App for MantisApp {
             self.corrupt_catalog.is_some(),
             &self.doc.identity.secret_hex(),
         );
-        self.persist_now();
+        self.persist_framework_state();
         storage.set_string(K_NAME, self.doc.identity.name.clone());
         storage.set_string(K_SECRET, legacy_secret);
         storage.set_string(K_URL, self.sync.url.clone());
@@ -2359,7 +2367,7 @@ impl eframe::App for MantisApp {
 
     fn on_exit(&mut self, gl: Option<&glow::Context>) {
         self.doc.end_gesture();
-        self.persist_now();
+        self.persist_framework_state();
         if let Some(gl) = gl {
             viewport::destroy_gl(&self.viewport.shared, gl);
         }
@@ -2495,6 +2503,33 @@ mod tests {
             })
             .unwrap();
         app
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn framework_save_reuses_the_catalog_write_for_the_same_snapshot() {
+        let mut app = memory_app();
+        let directory = std::env::temp_dir().join(format!(
+            "mantis-framework-save-{}",
+            crate::util::new_node_id()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        app.persistence = Persistence::for_test(directory.join("catalog.json"));
+        app.storage_ready = true;
+        app.storage_disabled = false;
+
+        app.persist_now();
+        assert!(app.catalog_durability.is_latest(1));
+        app.persist_framework_state();
+        assert!(app.catalog_durability.is_latest(1));
+
+        app.doc
+            .set_param(NodeId(1), "value", ParamValue::Number(7.0))
+            .unwrap();
+        app.persist_framework_state();
+        assert!(app.catalog_durability.is_latest(2));
+        assert!(app.catalog_durability.durable_catalog_confirmed);
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
