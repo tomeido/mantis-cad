@@ -1737,6 +1737,31 @@ class CompatibilityTests(unittest.TestCase):
         with self.assertRaisesRegex(common.BridgeError, "higher degree"):
             ocp.brep(dict(request, objects=refined))
 
+    def test_remove_curve_knot_reverses_exact_refinement_and_respects_tolerance(self):
+        arc = rhino.Arc(rhino.Circle(2), math.pi / 2).ToNurbsCurve()
+        original = ocp.nurbs_from_curve_data(bridge.curve_from_rhino(arc)["Nurbs"])
+        refined = original.Copy()
+        start, end = original.FirstParameter(), original.LastParameter()
+        refined.InsertKnot(start + .37 * (end - start), 1, 0.0, True)
+        record = {"name": "Quarter arc", "layer": "Profiles",
+                  "geometry": {"kind": "curve", "curve": ocp.nurbs_curve_data(refined)}}
+        request = {"operation": "remove_curve_knot", "objects": [record],
+                   "parameters": {"knot_parameter": .36, "tolerance": 1e-8}}
+        result, = ocp.brep(request)["objects"]
+        restored = ocp.nurbs_from_curve_data(result["geometry"]["curve"]["Nurbs"])
+        self.assertEqual((result["name"], result["layer"]), ("Quarter arc", "Profiles"))
+        self.assertEqual(restored.NbPoles(), refined.NbPoles() - 1)
+        self.assertEqual((restored.FirstParameter(), restored.LastParameter()), (start, end))
+        for step in range(21):
+            parameter = start + (end - start) * step / 20
+            self.assertLess(original.Value(parameter).Distance(restored.Value(parameter)), 1e-12)
+        with self.assertRaisesRegex(common.BridgeError, "no interior knots"):
+            ocp.brep(dict(request, objects=[result]))
+        bent = {"Nurbs": {"degree": 2, "control_points": [p(), p(1, 4), p(3, -4), p(5)],
+                          "weights": [1, 1, 1, 1], "knots": [0, 0, 0, .5, 1, 1, 1]}}
+        with self.assertRaisesRegex(common.BridgeError, "cannot be removed within the requested tolerance"):
+            ocp.brep(dict(request, objects=[{"geometry": {"kind": "curve", "curve": bent}}]))
+
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
         bridge.export_3dm({"path": str(path), "objects": [self.skewed_prism()]})

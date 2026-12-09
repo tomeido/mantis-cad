@@ -195,15 +195,17 @@ def rhino_edge(edge):
     data = rhino_bridge.curve_from_rhino(edge)
     if "Nurbs" not in data:
         raise BridgeError("This planar B-rep edge cannot be converted exactly")
-    curve = data["Nurbs"]
+    return BRepBuilderAPI_MakeEdge(nurbs_from_curve_data(data["Nurbs"])).Edge()
+
+
+def nurbs_from_curve_data(curve):
     n = len(curve["control_points"])
     poles, weights = TColgp_Array1OfPnt(1, n), TColStd_Array1OfReal(1, n)
     for i, (p, w) in enumerate(zip(curve["control_points"], curve["weights"]), 1):
         poles.SetValue(i, gp_Pnt(*xyz(p)))
         weights.SetValue(i, w)
     knots, multiplicities = spline_knots(curve["knots"])
-    geometry = Geom_BSplineCurve(poles, weights, knots, multiplicities, curve["degree"], False)
-    return BRepBuilderAPI_MakeEdge(geometry).Edge()
+    return Geom_BSplineCurve(poles, weights, knots, multiplicities, curve["degree"], False)
 
 
 def natural_rhino_face(face):
@@ -670,27 +672,33 @@ def unique_edges(shape):
     return [TopoDS.Edge_s(mapped.FindKey(i)) for i in range(1, mapped.Extent() + 1)]
 
 
+def point_data(point):
+    return {"x": point.X(), "y": point.Y(), "z": point.Z()}
+
+
+def nurbs_curve_data(spline, normalize=False):
+    indices = range(1, spline.NbPoles() + 1)
+    if not 2 <= len(indices) <= 100000:
+        raise BridgeError("The curve exceeds the NURBS control-point limit")
+    knots = list(spline.KnotSequence())
+    if normalize:
+        start, end = spline.FirstParameter(), spline.LastParameter()
+        knots = [(knot - start) / (end - start) for knot in knots]
+    return {"Nurbs": {"degree": spline.Degree(),
+                       "control_points": [point_data(spline.Pole(i)) for i in indices],
+                       "weights": [spline.Weight(i) for i in indices], "knots": knots}}
+
+
 def duplicate_edge_curve(edge):
     first, last = BRep_Tool.Range_s(edge)
     if BRep_Tool.Curve_s(edge, first, last) is None:
         raise BridgeError("The selected edge has no exact supported 3D curve")
     adaptor = BRepAdaptor_Curve(edge)
 
-    def point_data(point):
-        return {"x": point.X(), "y": point.Y(), "z": point.Z()}
-
     if adaptor.GetType() == GeomAbs_Line:
         a, b = (last, first) if edge.Orientation() == TopAbs_REVERSED else (first, last)
         return {"Line": {"a": point_data(adaptor.Value(a)), "b": point_data(adaptor.Value(b))}}
-    spline = edge_bspline(edge)
-    indices = range(1, spline.NbPoles() + 1)
-    if not 2 <= len(indices) <= 100000:
-        raise BridgeError("The edge exceeds the NURBS control-point limit")
-    start, end = spline.FirstParameter(), spline.LastParameter()
-    return {"Nurbs": {"degree": spline.Degree(),
-                       "control_points": [point_data(spline.Pole(i)) for i in indices],
-                       "weights": [spline.Weight(i) for i in indices],
-                       "knots": [(knot - start) / (end - start) for knot in spline.KnotSequence()]}}
+    return nurbs_curve_data(edge_bspline(edge), normalize=True)
 
 
 def edge_bspline(edge):
@@ -1033,6 +1041,37 @@ def elevate_curve_degree(inputs, parameters, warnings):
         changed = True
     if not changed:
         raise BridgeError("Choose a higher degree for at least one curve")
+    return {"objects": output, "warnings": warnings}
+
+
+def remove_curve_knot(inputs, parameters, warnings):
+    from rhino_bridge import curve_to_rhino
+
+    if not inputs:
+        raise BridgeError("Remove Curve Knot requires at least one NURBS curve")
+    normalized = number(parameters.get("knot_parameter", .5), "normalized knot parameter")
+    tolerance = number(parameters.get("tolerance", 1e-5), "knot removal tolerance", positive=True)
+    if not 0 < normalized < 1:
+        raise BridgeError("The knot parameter must be strictly between 0 and 1")
+    output = []
+    for index, record in enumerate(inputs, 1):
+        geometry = record.get("geometry", {})
+        curve = geometry.get("curve", {})
+        name = record.get("name") or f"Curve {index}"
+        if geometry.get("kind") != "curve" or "Nurbs" not in curve:
+            raise BridgeError(f"{name}: Remove Curve Knot requires a NURBS curve")
+        curve_to_rhino(curve)
+        spline = nurbs_from_curve_data(curve["Nurbs"])
+        start, end = spline.FirstParameter(), spline.LastParameter()
+        parameter = start + normalized * (end - start)
+        candidates = [i for i in range(1, spline.NbKnots() + 1) if start < spline.Knot(i) < end]
+        if not candidates:
+            raise BridgeError(f"{name}: the curve has no interior knots")
+        knot = min(candidates, key=lambda i: abs(spline.Knot(i) - parameter))
+        if not spline.RemoveKnot(knot, spline.Multiplicity(knot) - 1, tolerance):
+            raise BridgeError(f"{name}: the nearest knot cannot be removed within the requested tolerance")
+        output.append({"name": name, "layer": record.get("layer") or "MantisCAD BRep",
+                       "geometry": {"kind": "curve", "curve": nurbs_curve_data(spline)}})
     return {"objects": output, "warnings": warnings}
 
 
@@ -2437,6 +2476,8 @@ def brep(request):
         return elevate_surface_degree(inputs, parameters, warnings, request.get("document"))
     elif operation == "elevate_curve_degree":
         return elevate_curve_degree(inputs, parameters, warnings)
+    elif operation == "remove_curve_knot":
+        return remove_curve_knot(inputs, parameters, warnings)
     elif operation == "untrim_holes":
         return untrim_face_holes(inputs, parameters, warnings, request.get("document"))
     elif operation == "extract_surfaces":
