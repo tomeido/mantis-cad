@@ -2077,7 +2077,7 @@ class CompatibilityTests(unittest.TestCase):
         source["layer"] = "Design"
         parameters = {"u_index": 2, "v_index": 1, "offset": p(.5, 1.25, .75),
                       "offset_directions": "surface"}
-        request = {"operation": "edit_surface_control_point", "objects": [source], "parameters": parameters}
+        request = {"operation": "edit_surface_control_point_uvn", "objects": [source], "parameters": parameters}
         result = ocp.brep(request)
         record, = result["objects"]
         self.assertEqual(record["layer"], "Design")
@@ -2223,7 +2223,7 @@ class CompatibilityTests(unittest.TestCase):
         reference = ocp.shape_record(ocp.refined_nurbs_face(ref_face, guide), "Reference surface")
 
         strength = .6
-        result = ocp.brep({"operation": "match_surface_boundary", "objects": [source, reference],
+        result = ocp.brep({"operation": "match_surface_boundary_curvature", "objects": [source, reference],
                            "parameters": {"moving_side": "u_max", "reference_side": "v_min",
                                           "reverse_reference": True, "continuity": "curvature",
                                           "tangent_scale": strength}})
