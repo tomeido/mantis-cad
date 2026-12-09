@@ -360,14 +360,18 @@ def tessellate(shape, deflection=0.05):
     return {"positions": positions, "normals": normalized, "indices": triangles}
 
 
-def metrics(shape):
+def volume_properties(shape, centroid=False):
     volume = GProp_GProps()
     # Integrate knot spans explicitly for closed solids with rational surfaces.
-    error = BRepGProp.VolumePropertiesGK_s(shape, volume, 1e-10, True, True, False, False, False)
+    error = BRepGProp.VolumePropertiesGK_s(shape, volume, 1e-10, True, True, centroid, False, False)
     if error < 0:
         volume = GProp_GProps()
         BRepGProp.VolumeProperties_s(shape, volume, 1e-8, True, False)
-    return {"volume": volume.Mass(), "area": surface_area(shape), "valid": True,
+    return volume
+
+
+def metrics(shape):
+    return {"volume": volume_properties(shape).Mass(), "area": surface_area(shape), "valid": True,
             "faces": len(list(explore(shape, TopAbs_FACE))), "edges": len(unique_edges(shape))}
 
 
@@ -1229,7 +1233,7 @@ def join_open_surfaces(inputs, parameters, warnings, document):
     return {"objects": objects, "warnings": warnings, "metrics": metrics(result)}
 
 
-def surface_area(shape):
+def surface_properties(shape):
     props = GProp_GProps()
     faces = []
     for face in explore(shape, TopAbs_FACE):
@@ -1241,7 +1245,11 @@ def surface_area(shape):
         faces.append(face)
     if faces:
         BRepGProp.SurfaceProperties_s(compound(faces), props, 1e-9, False)
-    return props.Mass()
+    return props
+
+
+def surface_area(shape):
+    return surface_properties(shape).Mass()
 
 
 def planar_loop(wire):
@@ -1255,6 +1263,64 @@ def planar_loop(wire):
     box = Bnd_Box()
     BRepBndLib.Add_s(face, box, False)
     return surface_area(face), plane.Plane().Pln(), box, face
+
+
+def measurement_row(name, area, volume):
+    def center(properties):
+        centroid = properties.CentreOfMass()
+        return {"x": centroid.X(), "y": centroid.Y(), "z": centroid.Z()}
+
+    result = {"name": name, "area": area.Mass(), "area_centroid": center(area)}
+    if volume.Mass() > 0:
+        result.update(volume=volume.Mass(), volume_centroid=center(volume))
+    return result
+
+
+def measure_breps(inputs, parameters, warnings, document):
+    import rhino_bridge
+
+    if not 1 <= len(inputs) <= 64:
+        raise BridgeError("Measure requires 1–64 B-reps or closed planar curves")
+    centroid = parameters.get("centroid", "none")
+    if centroid not in ("none", "area", "volume"):
+        raise BridgeError("Centroid option must be none, area, or volume")
+    total_area, total_volume = GProp_GProps(), GProp_GProps()
+    measurements = []
+    for index, record in enumerate(inputs, 1):
+        geometry = record["geometry"]
+        if geometry.get("kind") == "curve":
+            scale = rhino_bridge.unit_scale_to_mm(document, warnings)
+            wire = curve_wire(geometry["curve"], scale)
+            loop = planar_loop(wire) if BRep_Tool.IsClosed_s(wire) else None
+            if loop is None:
+                raise BridgeError(f"Curve {index} must form a closed planar boundary")
+            shape = loop[3]
+        else:
+            shape = shape_from_record(record, warnings, document)
+        area = surface_properties(shape)
+        if area.Mass() <= 0:
+            raise BridgeError(f"Object {index} has no measurable area")
+        solids = list(explore(shape, TopAbs_SOLID))
+        for part in shape_parts(shape):
+            if part.ShapeType() == TopAbs_SHELL and BRep_Tool.IsClosed_s(part):
+                solids.append(solid_from_shell(part))
+        volume = volume_properties(compound(solids), centroid=True) if solids else GProp_GProps()
+        name = record.get("name") or f"Object {index}"
+        measurements.append(measurement_row(name, area, volume))
+        total_area.Add(area)
+        if volume.Mass() > 0:
+            total_volume.Add(volume)
+    total = measurement_row("Selection total", total_area, total_volume)
+    objects = []
+    if centroid != "none":
+        position = total.get(f"{centroid}_centroid")
+        if position is None:
+            warnings.append("The selection has no closed volume from which to place a centroid point")
+        else:
+            objects.append({"name": f"{centroid.capitalize()} centroid", "layer": "MantisCAD BRep",
+                            "geometry": {"kind": "point", "point": position}})
+    return {"objects": objects, "warnings": warnings,
+            "measurements": {"total": total, "objects": measurements}}
 
 
 def same_plane(first, second, tolerance):
@@ -1919,6 +1985,8 @@ def brep(request):
         shape = toroidal_primitive(parameters)
     elif operation == "transform_brep":
         return transform_breps(inputs, parameters, warnings, request.get("document"))
+    elif operation == "measure_brep":
+        return measure_breps(inputs, parameters, warnings, request.get("document"))
     elif operation in ("union", "difference", "intersection"):
         if len(inputs) < 2 or len(inputs) > 64:
             raise BridgeError("Boolean operations require 2–64 objects")
