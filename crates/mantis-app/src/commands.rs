@@ -686,6 +686,7 @@ const VIEW_COMMANDS: &[CommandSpec] = &[
     CommandSpec { name: "SelAll", component: "", example: "SelAll", help: "Select all visible geometry." },
     CommandSpec { name: "SelNone", component: "", example: "SelNone", help: "Clear the selection." },
     CommandSpec { name: "SelPrev", component: "", example: "SelPrev", help: "Restore the previous selection. Use DeselectOthersBeforeSelect=No to add it to the current selection." },
+    CommandSpec { name: "SelLast", component: "", example: "SelLast", help: "Select the last geometry changed in this workspace session. Use DeselectOthersBeforeSelect=No to add it to the current selection." },
     CommandSpec { name: "SelBoundary", component: "", example: "SelBoundary Crossing", help: "Select by a closed curve in the active view. Use Window, Crossing, InvertWindow, or InvertCrossing." },
     CommandSpec { name: "SelChain", component: "", example: "SelChain ChainContinuity=Tangency", help: "Select curves joined end to end from one open curve. Options: Direction, ChainContinuity, GapTolerance, AngleTolerance, All." },
     CommandSpec { name: "SelDup", component: "", example: "SelDup", help: "Select coincident copies while retaining the first-created object in each match." },
@@ -1067,7 +1068,11 @@ impl CommandPalette {
                         .map(|(selection, message)| CommandResult { selection, message })
                 }
                 Ok((spec, options)) if spec.name == "SelPrev" => {
-                    restore_previous_selection(viewport, selection, previous_selection, &options)
+                    restore_selection(viewport, selection, previous_selection, spec.name, &options)
+                }
+                Ok((spec, options)) if spec.name == "SelLast" => {
+                    let last_edit = doc.last_model_edit();
+                    restore_selection(viewport, selection, &last_edit, spec.name, &options)
                 }
                 Ok((spec, options))
                     if matches!(
@@ -1370,21 +1375,30 @@ pub fn download_text(payload: &str, filename: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn restore_previous_selection(
+fn restore_selection(
     viewport: &crate::viewport::ViewportPanel,
     current: &BTreeSet<NodeId>,
-    previous: &BTreeSet<NodeId>,
+    candidates: &BTreeSet<NodeId>,
+    command: &str,
     options: &[&str],
 ) -> Result<CommandResult, String> {
     let keep_current = match options {
         [] => false,
         [value] if value.eq_ignore_ascii_case("DeselectOthersBeforeSelect=Yes") => false,
         [value] if value.eq_ignore_ascii_case("DeselectOthersBeforeSelect=No") => true,
-        _ => return Err("Use SelPrev or SelPrev DeselectOthersBeforeSelect=Yes or =No.".into()),
+        _ => {
+            return Err(format!(
+                "Use {command} or {command} DeselectOthersBeforeSelect=Yes or =No."
+            ))
+        }
     };
-    let mut selection = viewport.visible_selection(previous);
+    let mut selection = viewport.visible_selection(candidates);
     if selection.is_empty() {
-        return Err("No visible, unlocked objects from the previous selection.".into());
+        return Err(if command == "SelPrev" {
+            "No visible, unlocked objects from the previous selection.".into()
+        } else {
+            "No visible, unlocked objects from the most recent model edit.".into()
+        });
     }
     if keep_current {
         selection.extend(current);
@@ -3632,20 +3646,22 @@ mod tests {
                 .chain([NodeId(0)]),
         );
         assert_eq!(
-            restore_previous_selection(&viewport, &current, &previous, &[])
+            restore_selection(&viewport, &current, &previous, "SelPrev", &[])
                 .unwrap()
                 .selection,
             visible
         );
         let (_, options) = parse("-SelPrev DeselectOthersBeforeSelect=No").unwrap();
         assert_eq!(
-            restore_previous_selection(&viewport, &current, &previous, &options)
+            restore_selection(&viewport, &current, &previous, "SelPrev", &options)
                 .unwrap()
                 .selection,
             visible.union(&current).copied().collect()
         );
-        assert!(restore_previous_selection(&viewport, &current, &hidden, &[]).is_err());
-        assert!(restore_previous_selection(&viewport, &current, &previous, &["invalid"]).is_err());
+        assert!(restore_selection(&viewport, &current, &hidden, "SelPrev", &[]).is_err());
+        assert!(
+            restore_selection(&viewport, &current, &previous, "SelPrev", &["invalid"]).is_err()
+        );
     }
 
     #[test]
