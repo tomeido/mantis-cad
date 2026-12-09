@@ -117,8 +117,9 @@ pub struct CadIo {
     split_keep_input: bool,
     join_tolerance: f64,
     join_keep_input: bool,
-    fillet_trim_surfaces: bool,
-    fillet_keep_surfaces: bool,
+    edge_trim_surfaces: bool,
+    edge_keep_surfaces: bool,
+    surface_chamfer_distances: [f64; 2],
     loft_tolerance: f64,
     loft_ruled: bool,
     loft_solid: bool,
@@ -230,8 +231,9 @@ impl Default for CadIo {
             split_keep_input: true,
             join_tolerance: 0.00001,
             join_keep_input: true,
-            fillet_trim_surfaces: true,
-            fillet_keep_surfaces: false,
+            edge_trim_surfaces: true,
+            edge_keep_surfaces: false,
+            surface_chamfer_distances: [1.; 2],
             loft_tolerance: 0.00001,
             loft_ruled: false,
             loft_solid: false,
@@ -384,7 +386,7 @@ impl CadIo {
                             ("cylinder", "B-rep Cylinder"), ("union", "Boolean Union"),
                             ("difference", "Boolean Difference"), ("intersection", "Boolean Intersection"),
                             ("trim", "Trim with plane"), ("fillet", "Fillet edges"), ("chamfer", "Chamfer edges"),
-                            ("fillet_surfaces", "Fillet Adjacent Surfaces"),
+                            ("fillet_surfaces", "Fillet Adjacent Surfaces"), ("chamfer_surfaces", "Chamfer Adjacent Surfaces"),
                             ("offset", "Offset surface"), ("shell", "Shell solid"),
                             ("split_plane", "Split solid with plane"), ("split_solid", "Boolean Split"),
                             ("join_surfaces", "Join B-rep surfaces"), ("loft", "B-rep Loft"),
@@ -548,15 +550,24 @@ impl CadIo {
                             ui.weak("The first selected solid in top-to-bottom, left-to-right graph order is the target. The remaining solids cut it.");
                             ui.checkbox(&mut self.split_keep_input, "Keep input visible");
                         }
-                        if matches!(operation, "join_surfaces" | "fillet_surfaces") {
+                        if matches!(operation, "join_surfaces" | "fillet_surfaces" | "chamfer_surfaces") {
                             ui.horizontal(|ui| {
                                 ui.label("Boundary tolerance");
                                 ui.add(egui::DragValue::new(&mut self.join_tolerance).speed(0.00001).range(0.000001..=1e6));
                             });
-                            if operation == "fillet_surfaces" {
-                                ui.checkbox(&mut self.fillet_trim_surfaces, "Trim and join input surfaces");
-                                ui.add_enabled(self.fillet_trim_surfaces,
-                                    egui::Checkbox::new(&mut self.fillet_keep_surfaces, "Keep input visible"));
+                            if operation != "join_surfaces" {
+                                if operation == "chamfer_surfaces" {
+                                    ui.horizontal(|ui| {
+                                        for (label, distance) in ["First distance (mm)", "Second distance (mm)"].into_iter()
+                                            .zip(&mut self.surface_chamfer_distances) {
+                                            ui.label(label);
+                                            ui.add(egui::DragValue::new(distance).range(0.000001..=1e6).speed(0.05));
+                                        }
+                                    });
+                                }
+                                ui.checkbox(&mut self.edge_trim_surfaces, "Trim and join input surfaces");
+                                ui.add_enabled(self.edge_trim_surfaces,
+                                    egui::Checkbox::new(&mut self.edge_keep_surfaces, "Keep input visible"));
                             } else {
                                 ui.checkbox(&mut self.join_keep_input, "Keep input visible");
                             }
@@ -891,6 +902,7 @@ impl CadIo {
                         }
                         ui.weak(match operation {
                             "fillet_surfaces" => "Select two standalone B-rep faces that share one boundary edge.",
+                            "chamfer_surfaces" => "Select two standalone B-rep faces that share one boundary edge. Set each distance in graph order.",
                             "duplicate_edges" => "Copies the edges of one object as editable curves.",
                             "duplicate_borders" => "Copies the free boundaries of the selected B-reps as editable curves.",
                             "project_to_brep" => "Select source points or curves and the target B-reps.",
@@ -957,7 +969,7 @@ impl CadIo {
                                     };
                                     let tolerance = match operation {
                                         "offset" => self.offset_tolerance,
-                                        "join_surfaces" | "fillet_surfaces" => self.join_tolerance,
+                                        "join_surfaces" | "fillet_surfaces" | "chamfer_surfaces" => self.join_tolerance,
                                         "loft" => self.loft_tolerance,
                                         "refit_nurbs_surface" | "refit_curves" => self.refit_tolerance,
                                         "sweep_one" | "sweep_two" => self.sweep_tolerance,
@@ -1023,8 +1035,12 @@ impl CadIo {
                                         "keep_trim_curves":self.untrim_keep_curves,
                                         "copy":self.extract_copy,
                                         "keep":if self.keep_positive {"positive"} else {"negative"}, (index_key):indices});
-                                    if operation == "fillet_surfaces" {
-                                        parameters["trim"] = json!(self.fillet_trim_surfaces);
+                                    if matches!(operation, "fillet_surfaces" | "chamfer_surfaces") {
+                                        parameters["trim"] = json!(self.edge_trim_surfaces);
+                                        if operation == "chamfer_surfaces" {
+                                            parameters["first_distance"] = json!(self.surface_chamfer_distances[0]);
+                                            parameters["second_distance"] = json!(self.surface_chamfer_distances[1]);
+                                        }
                                     } else if operation == "elevate_surface_degree" {
                                         parameters["degree_u"] = json!(self.surface_degree[0]);
                                         parameters["degree_v"] = json!(self.surface_degree[1]);
@@ -1072,7 +1088,7 @@ impl CadIo {
                                         "offset" => !self.offset_keep_input,
                                         "split_solid" => !self.split_keep_input,
                                         "join_surfaces" => !self.join_keep_input,
-                                        "fillet_surfaces" => self.fillet_trim_surfaces && !self.fillet_keep_surfaces,
+                                        "fillet_surfaces" | "chamfer_surfaces" => self.edge_trim_surfaces && !self.edge_keep_surfaces,
                                         "loft" => !self.loft_keep_input,
                                         "extrude_curve" => !self.extrude_keep_input,
                                         "revolve_curve" => !self.revolve_keep_input,
