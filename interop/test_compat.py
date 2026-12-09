@@ -415,6 +415,23 @@ class CompatibilityTests(unittest.TestCase):
             self.assertAlmostEqual(result["metrics"]["volume"], expected)
             self.assertEqual(result["metrics"]["faces"], 12)
 
+    def test_shell_opens_selected_faces_and_keeps_an_exact_solid(self):
+        box = self.box()
+        request = {"operation": "shell", "objects": [box]}
+        result = ocp.brep(dict(request, parameters={"thickness": 0.25, "faces": [5, 5]}))
+        self.assertTrue(result["metrics"]["valid"])
+        self.assertAlmostEqual(result["metrics"]["volume"], 9.9375)
+        self.assertEqual(result["metrics"]["faces"], 11)
+        destination = self.root / "shell.step"
+        ocp.export_step({"path": str(destination), "objects": result["objects"]})
+        restored = ocp.import_step({"path": str(destination)})
+        self.assertAlmostEqual(restored["metrics"]["volume"], 9.9375, places=6)
+        self.assertEqual(restored["metrics"]["faces"], 11)
+        for faces, error in (([], "at least one face"), ([6], "outside the B-rep"),
+                             (list(range(6)), "Leave at least one face")):
+            with self.subTest(faces=faces), self.assertRaisesRegex(common.BridgeError, error):
+                ocp.brep(dict(request, parameters={"thickness": 0.25, "faces": faces}))
+
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
         bridge.export_3dm({"path": str(path), "objects": [self.box()]})

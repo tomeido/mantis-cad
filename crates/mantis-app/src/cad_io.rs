@@ -81,6 +81,8 @@ pub struct CadIo {
     offset_round: bool,
     offset_solid: bool,
     offset_keep_input: bool,
+    shell_thickness: f64,
+    shell_faces: String,
     height: f64,
     keep_positive: bool,
     edges: String,
@@ -108,6 +110,8 @@ impl Default for CadIo {
             offset_round: false,
             offset_solid: false,
             offset_keep_input: true,
+            shell_thickness: 1.,
+            shell_faces: String::new(),
             height: 10.,
             keep_positive: false,
             edges: String::new(),
@@ -191,7 +195,7 @@ impl CadIo {
                             ("cylinder", "B-rep Cylinder"), ("union", "Boolean Union"),
                             ("difference", "Boolean Difference"), ("intersection", "Boolean Intersection"),
                             ("trim", "Trim with plane"), ("fillet", "Fillet edges"), ("chamfer", "Chamfer edges"),
-                            ("offset", "Offset surface")];
+                            ("offset", "Offset surface"), ("shell", "Shell solid")];
                         egui::ComboBox::from_id_salt("brep_operation").selected_text(OPS[self.operation].1)
                             .show_ui(ui, |ui| { for (index, (_, label)) in OPS.iter().enumerate() {
                                 ui.selectable_value(&mut self.operation, index, *label);
@@ -226,6 +230,14 @@ impl CadIo {
                             ui.horizontal(|ui| { ui.label("Height"); ui.add(egui::DragValue::new(&mut self.height).speed(0.1).range(0.00001..=1e6)); });
                             vector_ui(ui, "Axis direction", &mut self.normal);
                         }
+                        if operation == "shell" {
+                            ui.horizontal(|ui| {
+                                ui.label("Wall thickness");
+                                ui.add(egui::DragValue::new(&mut self.shell_thickness).speed(0.1).range(0.00001..=1e6));
+                            });
+                            ui.label("Faces to remove (zero-based indices)");
+                            ui.text_edit_singleline(&mut self.shell_faces);
+                        }
                         if operation == "trim" {
                             vector_ui(ui, "Plane normal", &mut self.normal);
                             ui.checkbox(&mut self.keep_positive, "Keep the positive side of the plane");
@@ -244,20 +256,22 @@ impl CadIo {
                         if ui.add_enabled(doc.editable(), egui::Button::new("Run B-rep operation")).clicked() {
                             let records = if self.operation <= 2 { Ok((Vec::new(), None)) }
                                 else { collect_records(doc, Some(selection)) };
-                            let edges = if matches!(operation, "fillet" | "chamfer") {
-                                parse_edges(&self.edges)
-                            } else {
-                                Ok(Vec::new())
+                            let indices = match operation {
+                                "fillet" | "chamfer" => parse_indices(&self.edges, "edge"),
+                                "shell" => parse_indices(&self.shell_faces, "face"),
+                                _ => Ok(Vec::new()),
                             };
-                            match records.and_then(|r| edges.map(|e| (r, e))).and_then(|(r,e)| graph_revision(&doc.graph).map(|rev| (r,e,rev))) {
-                                Ok(((objects, document), edges, revision)) => {
+                            match records.and_then(|r| indices.map(|e| (r, e))).and_then(|(r,e)| graph_revision(&doc.graph).map(|rev| (r,e,rev))) {
+                                Ok(((objects, document), indices, revision)) => {
                                     let distance = if operation == "offset" { self.offset_distance } else { self.chamfer_distance };
+                                    let index_key = if operation == "shell" { "faces" } else { "edges" };
+                                    let tolerance = if operation == "offset" { self.offset_tolerance } else { 0.00001 };
                                     let parameters = json!({"origin": xyz(self.origin), "center":xyz(self.origin),
                                         "size":xyz(self.size), "direction":xyz(self.normal), "normal":xyz(self.normal),
                                         "radius":self.radius, "distance":distance, "height":self.height,
-                                        "tolerance":self.offset_tolerance, "corner":if self.offset_round {"round"} else {"sharp"},
-                                        "solid":self.offset_solid,
-                                        "keep":if self.keep_positive {"positive"} else {"negative"}, "edges":edges});
+                                        "tolerance":tolerance, "corner":if self.offset_round {"round"} else {"sharp"},
+                                        "solid":self.offset_solid, "thickness":self.shell_thickness,
+                                        "keep":if self.keep_positive {"positive"} else {"negative"}, (index_key):indices});
                                     let request = json!({"operation":operation,"objects":objects,"document":document,"parameters":parameters});
                                     let hide_input = self.operation >= 3 && (operation != "offset" || !self.offset_keep_input);
                                     let hide = if hide_input { selection.iter().copied().collect() } else { Vec::new() };
@@ -422,17 +436,17 @@ fn vector_ui(ui: &mut egui::Ui, label: &str, vector: &mut [f64; 3]) {
 fn xyz(v: [f64; 3]) -> Json {
     json!({"x":v[0],"y":v[1],"z":v[2]})
 }
-fn parse_edges(text: &str) -> Result<Vec<usize>, String> {
+fn parse_indices(text: &str, object: &str) -> Result<Vec<usize>, String> {
     let values = text
         .split(|c: char| c == ',' || c.is_whitespace())
         .filter(|s| !s.is_empty())
         .map(|s| {
             s.parse::<usize>()
-                .map_err(|_| format!("Invalid edge index: {s}"))
+                .map_err(|_| format!("Invalid {object} index: {s}"))
         })
         .collect::<Result<Vec<_>, _>>()?;
     if values.len() > 10_000 {
-        return Err("Select at most 10,000 edges.".into());
+        return Err(format!("Select at most 10,000 {object}s."));
     }
     Ok(values)
 }
@@ -1449,8 +1463,8 @@ mod tests {
     #[test]
     fn data_limits_and_new_file_writes_protect_input() {
         assert!(read_bounded(&b"12345"[..], 4).is_err());
-        assert_eq!(parse_edges("1, 2 3").unwrap(), vec![1, 2, 3]);
-        assert!(parse_edges("1 -2").is_err());
+        assert_eq!(parse_indices("1, 2 3", "edge").unwrap(), vec![1, 2, 3]);
+        assert!(parse_indices("1 -2", "edge").is_err());
         let path = std::env::temp_dir().join(format!("mantis-cad-test-{}", new_node_id().to_hex()));
         write_new(&path, b"original").unwrap();
         assert!(write_new(&path, b"changed").is_err());
