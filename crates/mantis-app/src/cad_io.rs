@@ -7,6 +7,7 @@ mod model_layers;
 use crate::viewport::layers;
 use crate::{grasshopper, state::Document, util::new_node_id};
 use mantis_graph::{geometry::GeometryRecord, Graph, GraphOp, NodeId, ParamValue, Value};
+use mantis_kernel::{Plane, Vec3};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as Json};
 use std::{
@@ -111,6 +112,9 @@ pub struct CadIo {
     cap_keep_input: bool,
     project_custom_direction: bool,
     project_direction: [f64; 3],
+    drawing_view: usize,
+    drawing_hidden: bool,
+    drawing_tangent: bool,
     shell_thickness: f64,
     shell_faces: String,
     height: f64,
@@ -168,6 +172,9 @@ impl Default for CadIo {
             cap_keep_input: false,
             project_custom_direction: false,
             project_direction: [0., 0., 1.],
+            drawing_view: 0,
+            drawing_hidden: false,
+            drawing_tangent: false,
             shell_thickness: 1.,
             shell_faces: String::new(),
             height: 10.,
@@ -187,7 +194,7 @@ impl CadIo {
         doc: &mut Document,
         selection: &BTreeSet<NodeId>,
         workspace: &str,
-        construction_plane: mantis_kernel::Plane,
+        construction_plane: Plane,
     ) -> Option<BTreeSet<NodeId>> {
         let mut new_selection = self.poll(doc, workspace);
         if let Some(path) = ctx.input(|i| i.raw.dropped_files.iter().find_map(|f| f.path.clone())) {
@@ -260,10 +267,12 @@ impl CadIo {
                             ("extrude_curve", "B-rep Extrude curve"), ("revolve_curve", "B-rep Revolve"),
                             ("sweep_one", "B-rep Sweep 1 Rail"), ("cap_planar_holes", "Cap Planar Holes"),
                             ("duplicate_edges", "Duplicate B-rep edges"), ("duplicate_borders", "Duplicate B-rep borders"),
-                            ("project_to_brep", "Project onto B-reps"), ("split_surface_curves", "Split surface with curves")];
+                            ("project_to_brep", "Project onto B-reps"), ("split_surface_curves", "Split surface with curves"),
+                            ("make_brep_drawing", "B-rep Make2D")];
                         const SWEEP_TRANSITIONS: &[(&str, &str)] = &[
                             ("miter", "Miter"), ("round", "Round"), ("transformed", "Transformed")
                         ];
+                        const DRAWING_VIEWS: &[&str] = &["Construction plane", "Top", "Front", "Right"];
                         egui::ComboBox::from_id_salt("brep_operation").selected_text(OPS[self.operation].1)
                             .show_ui(ui, |ui| { for (index, (_, label)) in OPS.iter().enumerate() {
                                 ui.selectable_value(&mut self.operation, index, *label);
@@ -406,11 +415,23 @@ impl CadIo {
                                 ui.weak("Uses the current construction plane's Z direction.");
                             }
                         }
+                        if operation == "make_brep_drawing" {
+                            egui::ComboBox::from_id_salt("brep_drawing_view")
+                                .selected_text(DRAWING_VIEWS[self.drawing_view])
+                                .show_ui(ui, |ui| {
+                                    for (index, label) in DRAWING_VIEWS.iter().enumerate() {
+                                        ui.selectable_value(&mut self.drawing_view, index, *label);
+                                    }
+                                });
+                            ui.checkbox(&mut self.drawing_hidden, "Include hidden lines");
+                            ui.checkbox(&mut self.drawing_tangent, "Include tangent edges");
+                        }
                         ui.weak(match operation {
                             "duplicate_edges" => "Copies the edges of one object as editable curves.",
                             "duplicate_borders" => "Copies the free boundaries of the selected B-reps as editable curves.",
                             "project_to_brep" => "Select source points or curves and the target B-reps.",
                             "split_surface_curves" => "Select one open B-rep and the cutting curves.",
+                            "make_brep_drawing" => "Creates editable drawing curves on the world XY plane.",
                             _ => "Creates an independent result with an exact B-rep and a mesh preview. Mesh inputs become faceted B-reps.",
                         });
                         if ui.add_enabled(doc.editable(), egui::Button::new("Run B-rep operation")).clicked() {
@@ -459,6 +480,12 @@ impl CadIo {
                                         }
                                         _ => self.normal,
                                     };
+                                    let drawing_plane = match self.drawing_view {
+                                        1 => Plane::world_xy(),
+                                        2 => Plane { origin: Vec3::ZERO, x_axis: Vec3::X, y_axis: Vec3::Z },
+                                        3 => Plane { origin: Vec3::ZERO, x_axis: Vec3::Y, y_axis: Vec3::Z },
+                                        _ => construction_plane,
+                                    };
                                     let parameters = json!({"origin": xyz(self.origin), "center":xyz(self.origin),
                                         "size":xyz(self.size), "direction":xyz(direction), "normal":xyz(self.normal),
                                         "radius":self.radius, "distance":distance, "height":self.height,
@@ -468,6 +495,9 @@ impl CadIo {
                                         "transition":SWEEP_TRANSITIONS[self.sweep_transition].0,
                                         "fixed_axis":self.sweep_fixed_axis.then(|| xyz(self.sweep_axis)),
                                         "perpendicular":self.sweep_perpendicular,
+                                        "view_plane":{"origin":drawing_plane.origin, "normal":drawing_plane.normal(),
+                                            "x_axis":drawing_plane.x_axis}, "hidden_lines":self.drawing_hidden,
+                                        "tangent_edges":self.drawing_tangent,
                                         "thickness":self.shell_thickness,
                                         "keep":if self.keep_positive {"positive"} else {"negative"}, (index_key):indices});
                                     let request = json!({"operation":operation,"objects":objects,"document":document,"parameters":parameters});
@@ -480,7 +510,7 @@ impl CadIo {
                                         "revolve_curve" => !self.revolve_keep_input,
                                         "sweep_one" => !self.sweep_keep_input,
                                         "cap_planar_holes" => !self.cap_keep_input,
-                                        "duplicate_edges" | "duplicate_borders" | "project_to_brep" | "split_surface_curves" => false,
+                                        "duplicate_edges" | "duplicate_borders" | "project_to_brep" | "split_surface_curves" | "make_brep_drawing" => false,
                                         _ => self.operation >= 3,
                                     };
                                     let hide = if !hide_input { Vec::new() } else if operation == "cap_planar_holes" {

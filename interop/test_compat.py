@@ -964,6 +964,49 @@ class CompatibilityTests(unittest.TestCase):
         self.assertAlmostEqual(restored["metrics"]["area"], 36)
         self.assertEqual(restored["metrics"]["faces"], 4)
 
+    def test_brep_make_2d_removes_occlusion_and_exports_separate_layers(self):
+        cover = self.box(origin=p(0, 0, 2), size=p(5, 4, 1))
+        part = self.box(origin=p(1, 1, 0), size=p(2, 1, 1))
+        request = {"operation": "make_brep_drawing", "objects": [cover, part],
+                   "parameters": {"view_plane": {"origin": p(10, 20, 0)}}}
+        visible = ocp.brep(request)
+        self.assertEqual(len(visible["objects"]), 4)
+        self.assertCountEqual(list(visible["document"]["model_layer_styles"]), ["Make2D::Visible"])
+        request["parameters"]["hidden_lines"] = True
+        drawing = ocp.brep(request)
+        exterior = [record for record in drawing["objects"] if record["layer"] == "Make2D::Visible"]
+        interior = [record for record in drawing["objects"] if record["layer"] == "Make2D::Hidden"]
+        self.assertEqual(len(exterior), 4)
+        self.assertEqual(len(interior), 4)
+        ends = [point for record in exterior for point in record["geometry"]["curve"]["Line"].values()]
+        self.assertCountEqual({(point["x"], point["y"], point["z"]) for point in ends},
+                              [(-10, -20, 0), (-5, -20, 0), (-10, -16, 0), (-5, -16, 0)])
+        destination = self.root / "make-2d.3dm"
+        bridge.export_3dm(dict(drawing, path=str(destination), layer_styles=drawing["document"]["model_layer_styles"]))
+        restored = bridge.import_3dm({"path": str(destination)})
+        self.assertCountEqual([record["layer"] for record in restored["objects"]],
+                              ["Make2D::Visible"] * 4 + ["Make2D::Hidden"] * 4)
+
+    def test_brep_make_2d_preserves_circular_and_side_silhouettes(self):
+        cylinder, = ocp.brep({"operation": "cylinder", "parameters": {"radius": 2, "height": 4}})["objects"]
+        request = {"operation": "make_brep_drawing", "objects": [cylinder],
+                   "parameters": {"hidden_lines": True}}
+        top = ocp.brep(request)
+        circle, = top["objects"]
+        curve = bridge.curve_to_rhino(circle["geometry"]["curve"])
+        self.assertTrue(curve.IsClosed)
+        for fraction in (0, .12, .27, .49, .61, .83, 1):
+            pos = curve.PointAt(curve.Domain.T0 + fraction * (curve.Domain.T1 - curve.Domain.T0))
+            self.assertAlmostEqual(math.hypot(pos.X, pos.Y), 2)
+            self.assertEqual(pos.Z, 0)
+        request["parameters"]["view_plane"] = {"normal": p(0, -1, 0), "x_axis": p(1, 0, 0)}
+        side = ocp.brep(request)
+        self.assertEqual(len(side["objects"]), 4)
+        edges = [bridge.curve_to_rhino(item["geometry"]["curve"]) for item in side["objects"]]
+        limits = [(c.GetBoundingBox().Min.X, c.GetBoundingBox().Max.X,
+                   c.GetBoundingBox().Min.Y, c.GetBoundingBox().Max.Y) for c in edges]
+        self.assertCountEqual(limits, [(-2, 2, 0, 0), (-2, 2, 4, 4), (-2, -2, 0, 4), (2, 2, 0, 4)])
+
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
         bridge.export_3dm({"path": str(path), "objects": [self.box()]})

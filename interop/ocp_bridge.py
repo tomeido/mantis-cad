@@ -33,9 +33,11 @@ from OCP.BRepBndLib import BRepBndLib
 from OCP.Bnd import Bnd_Box
 from OCP.GProp import GProp_GProps
 from OCP.Geom import Geom_BSplineCurve, Geom_BSplineSurface, Geom_TrimmedCurve
-from OCP.GeomAbs import (GeomAbs_Arc, GeomAbs_BSplineCurve, GeomAbs_Intersection, GeomAbs_Line,
+from OCP.GeomAbs import (GeomAbs_Arc, GeomAbs_BSplineCurve, GeomAbs_Circle, GeomAbs_Intersection, GeomAbs_Line,
                          GeomAbs_OffsetCurve, GeomAbs_SurfaceOfExtrusion)
 from OCP.GeomConvert import GeomConvert
+from OCP.HLRAlgo import HLRAlgo_Projector
+from OCP.HLRBRep import HLRBRep_Algo, HLRBRep_HLRToShape
 from OCP.IFSelect import IFSelect_RetDone
 from OCP.IntCurvesFace import IntCurvesFace_ShapeIntersector
 from OCP.ShapeAnalysis import ShapeAnalysis_FreeBounds
@@ -670,6 +672,88 @@ def split_surface_curves(inputs, parameters, warnings, document):
     return {"objects": objects, "warnings": warnings, "metrics": metrics(compound(parts))}
 
 
+def drawing_curve_key(edge, curve):
+    def point_key(p):
+        return tuple(round(value, 7) for value in xyz(p))
+
+    if "Line" in curve:
+        return ("line", *sorted(point_key(p) for p in curve["Line"].values()))
+    adaptor = BRepAdaptor_Curve(edge)
+    if adaptor.GetType() == GeomAbs_Circle and adaptor.IsClosed():
+        circle = adaptor.Circle()
+        center = circle.Location()
+        return ("circle", *(round(value, 7) for value in
+                            (center.X(), center.Y(), center.Z(), circle.Radius())))
+    spline = curve["Nurbs"]
+    poles = tuple(point_key(p) for p in spline["control_points"])
+    weights = tuple(round(weight, 12) for weight in spline["weights"])
+    knots = tuple(round(knot, 12) for knot in spline["knots"])
+    reversed_knots = tuple(round(1 - knot, 12) for knot in reversed(knots))
+    signature = min((poles, weights, knots), (poles[::-1], weights[::-1], reversed_knots))
+    return ("nurbs", spline["degree"], signature)
+
+
+def make_brep_drawing(inputs, parameters, warnings, document):
+    import rhino_bridge
+
+    if not 1 <= len(inputs) <= 64:
+        raise BridgeError("Make2D requires 1–64 B-rep objects")
+    plane = parameters.get("view_plane", {})
+    if not isinstance(plane, dict):
+        raise BridgeError("The Make2D projection plane must be an object")
+    scale = rhino_bridge.unit_scale_to_mm(document, warnings)
+    origin = gp_Pnt(*(value * scale for value in xyz(point(plane.get("origin", ZERO)))))
+    direction = gp_Dir(*xyz(vector(plane.get("normal", Z))))
+    horizontal = gp_Dir(*xyz(vector(plane.get("x_axis", {"x": 1, "y": 0, "z": 0}))))
+    if direction.IsParallel(horizontal, 1e-7):
+        raise BridgeError("The Make2D horizontal axis cannot be parallel to the view direction")
+    hidden = parameters.get("hidden_lines", False)
+    tangent = parameters.get("tangent_edges", False)
+    if type(hidden) is not bool or type(tangent) is not bool:
+        raise BridgeError("Make2D line visibility options must be boolean")
+    shapes = [shape_from_record(record, warnings, document) for record in inputs]
+    if any(next(explore(shape, TopAbs_FACE), None) is None for shape in shapes):
+        raise BridgeError("Make2D requires B-rep objects with surfaces")
+    algorithm = HLRBRep_Algo()
+    algorithm.Projector(HLRAlgo_Projector(gp_Ax2(origin, direction, horizontal)))
+    algorithm.Add(compound(shapes), 0)
+    algorithm.Update()
+    algorithm.Hide()
+
+    drawing = HLRBRep_HLRToShape(algorithm)
+    visible = [drawing.VCompound(), drawing.OutLineVCompound()]
+    obscured = [drawing.HCompound(), drawing.OutLineHCompound()] if hidden else []
+    if tangent:
+        visible.append(drawing.Rg1LineVCompound())
+        if hidden:
+            obscured.append(drawing.Rg1LineHCompound())
+    objects, layers, seen = [], {}, set()
+    for name, shapes, color in (("Visible", visible, None), ("Hidden", obscured, [135, 145, 160])):
+        layer = f"Make2D::{name}"
+        for shape in shapes:
+            if shape.IsNull():
+                continue
+            if not BRepLib.BuildCurves3d_s(shape):
+                raise BridgeError("OpenCascade could not recover the projected drawing curves")
+            for edge in unique_edges(shape):
+                if BRep_Tool.Degenerated_s(edge):
+                    continue
+                curve = duplicate_edge_curve(edge)
+                key = drawing_curve_key(edge, curve)
+                if key in seen:
+                    continue
+                seen.add(key)
+                layers[layer] = {"color": color, "visible": True}
+                objects.append({"name": f"{name} drawing curve", "layer": layer,
+                                "geometry": {"kind": "curve", "curve": curve}})
+                if len(objects) > 10000:
+                    raise BridgeError("Make2D exceeds the drawing curve limit")
+    if not objects:
+        raise BridgeError("The selected B-reps produced no drawing from this direction")
+    return {"objects": objects, "warnings": warnings,
+            "document": {"units": 2, "format": "Make2D", "model_layer_styles": layers}}
+
+
 def shape_record(shape, name, deflection=0.05):
     valid(shape)
     source = encode_shape(shape)  # Excludes triangulations; exact B-rep stays compact.
@@ -1250,6 +1334,8 @@ def brep(request):
         return project_to_brep(inputs, parameters, warnings, request.get("document"))
     elif operation == "split_surface_curves":
         return split_surface_curves(inputs, parameters, warnings, request.get("document"))
+    elif operation == "make_brep_drawing":
+        return make_brep_drawing(inputs, parameters, warnings, request.get("document"))
     elif operation in ("trim", "split_plane"):
         if len(inputs) != 1:
             raise BridgeError("Plane trim requires one object" if operation == "trim" else "Plane split requires one closed solid")
