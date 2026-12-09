@@ -328,6 +328,21 @@ impl Camera {
         self.distance = (self.distance * (-scroll * 0.0015).exp()).clamp(0.05, 400.0);
     }
 
+    fn zoom_to_window(&mut self, viewport: egui::Rect, window: egui::Rect) {
+        let window = viewport.intersect(window);
+        if window.width() < 6.0 || window.height() < 6.0 {
+            return;
+        }
+        let delta = window.center() - viewport.center();
+        let fraction = (window.width() / viewport.width()).max(window.height() / viewport.height());
+        self.pan(
+            -f64::from(delta.x),
+            -f64::from(delta.y),
+            f64::from(viewport.height()),
+        );
+        self.distance = (self.distance * f64::from(fraction)).clamp(0.05, 400.0);
+    }
+
     /// Frame the given bounding box (no-op target reset if empty).
     pub fn zoom_to_fit(&mut self, bbox: &BBox, aspect: f64) {
         if bbox.is_empty() {
@@ -1308,6 +1323,12 @@ pub fn destroy_gl(shared: &Arc<Mutex<ViewportShared>>, gl: &glow::Context) {
 // egui integration
 // ---------------------------------------------------------------------------
 
+#[derive(Clone, Copy)]
+enum ZoomWindow {
+    Ready,
+    Dragging(egui::Pos2),
+}
+
 /// Per-app viewport state (camera + shared GL handle + cached stats).
 pub struct ViewportPanel {
     pub camera: Camera,
@@ -1327,6 +1348,7 @@ pub struct ViewportPanel {
     pub stats: SceneStats,
     pub surface_display: SurfaceDisplay,
     pub maximized: bool,
+    zoom_window: Option<ZoomWindow>,
     stripe_density: f32,
     last_aspect: f64,
     scene: Vec<SceneItem>,
@@ -1352,6 +1374,7 @@ impl ViewportPanel {
             stats: SceneStats::default(),
             surface_display: SurfaceDisplay::default(),
             maximized: false,
+            zoom_window: None,
             stripe_density: 14.0,
             last_aspect: 1.0,
             scene: Vec::new(),
@@ -1575,6 +1598,10 @@ impl ViewportPanel {
             .map_or_else(|| "extents".to_owned(), |mode| mode.to_ascii_lowercase());
         let arguments = options.get(1..).unwrap_or_default();
         let message = match (mode.as_str(), arguments) {
+            ("window", []) => {
+                self.zoom_window = Some(ZoomWindow::Ready);
+                "Drag a rectangle to zoom."
+            }
             ("extents", []) => {
                 self.camera.zoom_to_fit(&self.stats.bbox, self.last_aspect);
                 "Framed the visible model."
@@ -1608,9 +1635,37 @@ impl ViewportPanel {
                 }
                 "Centered the viewport on the target."
             }
-            _ => return Err("Use Zoom Extents, Selected, In, Out, Factor n, or Target x y z with an optional factor.".into()),
+            _ => return Err("Use Zoom Window, Extents, Selected, In, Out, Factor n, or Target x y z with an optional factor.".into()),
         };
         Ok(message.into())
+    }
+
+    fn drag_zoom_window(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        viewport: egui::Rect,
+    ) -> Option<egui::Rect> {
+        self.zoom_window?;
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            if let Some(origin) = ui.input(|input| input.pointer.press_origin()) {
+                self.zoom_window = Some(ZoomWindow::Dragging(viewport.clamp(origin)));
+            }
+        }
+        let ZoomWindow::Dragging(origin) = self.zoom_window? else {
+            return None;
+        };
+        let window = ui
+            .input(|input| input.pointer.latest_pos())
+            .map(|pointer| egui::Rect::from_two_pos(origin, viewport.clamp(pointer)));
+        if response.drag_stopped_by(egui::PointerButton::Primary) {
+            if let Some(window) = window {
+                self.camera.zoom_to_window(viewport, window);
+            }
+            self.zoom_window = None;
+            return None;
+        }
+        window
     }
 
     /// Draw the viewport into the given ui (fills the available rect).
@@ -1742,6 +1797,12 @@ impl ViewportPanel {
                 .inner
                 .on_hover_text("Drag an inner handle to move, the ring to rotate, or an outer square to scale along its axis.");
             }
+            if ui.selectable_label(self.zoom_window.is_some(), "Zoom window")
+                .on_hover_text("Drag a rectangle to frame part of the viewport")
+                .clicked()
+            {
+                self.zoom_window = if self.zoom_window.is_some() { None } else { Some(ZoomWindow::Ready) };
+            }
         });
         if surface_display != self.surface_display {
             self.set_surface_display(graph, selection, surface_display);
@@ -1760,7 +1821,7 @@ impl ViewportPanel {
         if aspect.is_finite() && aspect > 0.0 {
             self.last_aspect = aspect;
         }
-        let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
+        let mut response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
 
         // --- interaction -------------------------------------------------
         let modifiers = ui.input(|i| i.modifiers);
@@ -1768,15 +1829,27 @@ impl ViewportPanel {
         let ortho = self.ortho != shift;
         let mut drawing_settings = self.drawing_settings;
         drawing_settings.object_snaps_disabled ^= modifiers.alt;
-        if self.drawing.tool != Tool::Select
-            && ui.ctx().memory(|memory| memory.focused().is_none())
+        let zooming = self.zoom_window.is_some();
+        let can_cancel = zooming
+            || (self.drawing.tool != Tool::Select
+                && ui.ctx().memory(|memory| memory.focused().is_none()));
+        if can_cancel
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
-            self.drawing.cancel();
+            if zooming {
+                self.zoom_window = None;
+            } else {
+                self.drawing.cancel();
+            }
         }
+        if self.zoom_window.is_some() {
+            response = response.on_hover_cursor(egui::CursorIcon::Crosshair);
+        }
+        let zoom_overlay = self.drag_zoom_window(ui, &response, rect);
         let project = ViewportProjection::new(&self.camera, rect);
         let drawing = self.drawing.tool != Tool::Select;
         let transform_frame = (editable
+            && !zooming
             && !drawing
             && self.drawing_settings.show_move_handles
             && !self.selection_bbox.is_empty())
@@ -1789,9 +1862,10 @@ impl ViewportPanel {
             &self.scene,
             selection,
         );
-        let enter = (self.drawing.tool.accepts_point_sequence()
-            || (self.drawing.tool.transforms_objects()
-                && !matches!(self.drawing.tool, Tool::Mirror | Tool::SetPoint)))
+        let enter = !zooming
+            && (self.drawing.tool.accepts_point_sequence()
+                || (self.drawing.tool.transforms_objects()
+                    && !matches!(self.drawing.tool, Tool::Mirror | Tool::SetPoint)))
             && ui.ctx().memory(|memory| memory.focused().is_none())
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         let mut event = if let Some((layer, visible)) = layer_visibility {
@@ -1810,7 +1884,11 @@ impl ViewportPanel {
         } else {
             None
         };
-        if !transforming && event.is_none() && response.clicked_by(egui::PointerButton::Primary) {
+        if !zooming
+            && !transforming
+            && event.is_none()
+            && response.clicked_by(egui::PointerButton::Primary)
+        {
             if let Some(pointer) = response.interact_pointer_pos() {
                 if drawing {
                     event = match self.drawing.candidate(
@@ -1847,7 +1925,7 @@ impl ViewportPanel {
                 }
             }
         }
-        if !transforming {
+        if !zooming && !transforming {
             if response.dragged_by(egui::PointerButton::Middle)
                 || (response.dragged_by(egui::PointerButton::Primary)
                     && (shift || !self.camera.view.is_perspective()))
@@ -1860,7 +1938,7 @@ impl ViewportPanel {
                 self.camera.orbit(d.x as f64, d.y as f64);
             }
         }
-        if !transforming && response.hovered() {
+        if !zooming && !transforming && response.hovered() {
             let scroll = ui.input(|i| i.raw_scroll_delta.y);
             if scroll.abs() > 0.0 {
                 self.camera.dolly(-scroll as f64);
@@ -1948,7 +2026,9 @@ impl ViewportPanel {
         painter.text(
             rect.left_bottom() + egui::vec2(8.0, -6.0),
             egui::Align2::LEFT_BOTTOM,
-            if self.drawing.tool != Tool::Select {
+            if self.zoom_window.is_some() {
+                "Drag a rectangle to zoom · Esc cancel"
+            } else if self.drawing.tool != Tool::Select {
                 if response.hovered() && self.drawing.intersection_search_pending(drawing_settings) {
                     "Finding curve intersections · Esc cancel"
                 } else {
@@ -1962,7 +2042,19 @@ impl ViewportPanel {
             egui::FontId::proportional(11.0),
             egui::Color32::from_rgb(110, 118, 130),
         );
-        if self.drawing.tool != Tool::Select {
+        if let Some(window) = zoom_overlay {
+            painter.rect_filled(
+                window,
+                0.0,
+                egui::Color32::from_rgba_unmultiplied(91, 179, 238, 35),
+            );
+            painter.rect_stroke(
+                window,
+                0.0,
+                egui::Stroke::new(1.25, egui::Color32::from_rgb(91, 179, 238)),
+                egui::StrokeKind::Inside,
+            );
+        } else if !zooming && self.drawing.tool != Tool::Select {
             let project = ViewportProjection::new(&self.camera, rect);
             if let Some(candidate) = response.hover_pos().and_then(|pointer| {
                 self.drawing
@@ -1988,6 +2080,7 @@ impl ViewportPanel {
     }
 
     pub fn cancel_drawing(&mut self) {
+        self.zoom_window = None;
         self.drawing.cancel();
         self.transform_handles.cancel();
     }
@@ -2343,6 +2436,47 @@ mod tests {
         let m = cam.view_proj(1.7);
         let c = m.transform_point(cam.target);
         assert!(c.x.abs() < 1e-9 && c.y.abs() < 1e-9, "{c:?}");
+    }
+
+    #[test]
+    fn window_zoom_centers_the_region_at_the_camera_target_depth() {
+        let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 640.0));
+        let window = egui::Rect::from_min_max(egui::pos2(520.0, 180.0), egui::pos2(800.0, 320.0));
+        for view in [CameraView::Top, CameraView::Perspective] {
+            let before = Camera {
+                view,
+                ..Camera::default()
+            };
+            let original = ViewportProjection::new(&before, viewport);
+            let on_target_plane = |pixel| {
+                let (origin, direction) = original.ray(pixel);
+                let plane_normal = before.forward();
+                let distance =
+                    (before.target - origin).dot(plane_normal) / direction.dot(plane_normal);
+                origin + direction * distance
+            };
+            let mut after = before;
+            after.zoom_to_window(viewport, window);
+            assert_eq!(after.view, before.view);
+            assert_eq!(after.forward(), before.forward());
+            assert!((after.distance / before.distance - 0.28).abs() < 1e-7);
+            let zoomed = ViewportProjection::new(&after, viewport);
+            assert!(
+                zoomed
+                    .point(on_target_plane(window.center()))
+                    .unwrap()
+                    .distance(viewport.center())
+                    < 1e-3
+            );
+            let left = on_target_plane(egui::pos2(window.left(), window.center().y));
+            assert!((zoomed.point(left).unwrap().x - viewport.left()).abs() < 1e-3);
+            let target = after.target;
+            let distance = after.distance;
+            let tiny = egui::Rect::from_center_size(window.center(), egui::Vec2::splat(2.0));
+            after.zoom_to_window(viewport, tiny);
+            assert_eq!(after.target, target);
+            assert_eq!(after.distance, distance);
+        }
     }
 
     #[test]

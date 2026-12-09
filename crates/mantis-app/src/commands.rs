@@ -645,7 +645,7 @@ const VIEW_COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "Zoom", component: "", example: "Zoom Selected",
-        help: "Frame selected or visible geometry. Use Zoom Factor n or Zoom Target x y z to adjust the view.",
+        help: "Frame selected or visible geometry. Use Zoom Window to frame a dragged rectangle, or Zoom Factor n or Zoom Target x y z to adjust the view.",
     },
     CommandSpec {
         name: "NamedView", component: "", example: "NamedView save Detail",
