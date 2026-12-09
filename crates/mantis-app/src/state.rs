@@ -10,7 +10,7 @@ use mantis_graph::{
 };
 use mantis_protocol::ChainId;
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
 struct ChainSizes {
@@ -61,6 +61,8 @@ pub struct Document {
     undo_history: Vec<usize>,
     /// Only the operation batches removed by Undo, available to Redo.
     redo_history: Vec<Vec<GraphOp>>,
+    /// The most recent geometry edit in this session retained across a commit.
+    last_sealed_model_edit: BTreeSet<NodeId>,
     pub evaluator: Evaluator,
     pub registry: Registry,
     pub identity: Identity,
@@ -108,6 +110,7 @@ impl Document {
             recovery_ops: Vec::new(),
             undo_history: Vec::new(),
             redo_history: Vec::new(),
+            last_sealed_model_edit: BTreeSet::new(),
             evaluator: Evaluator::new(),
             registry: Registry::standard(),
             identity,
@@ -147,6 +150,7 @@ impl Document {
             recovery_ops,
             undo_history: Vec::new(),
             redo_history: Vec::new(),
+            last_sealed_model_edit: BTreeSet::new(),
             evaluator: Evaluator::new(),
             registry: Registry::standard(),
             identity,
@@ -626,6 +630,55 @@ impl Document {
         self.gesture.is_some()
     }
 
+    /// Evaluated geometry from the latest user edit, including its dependent
+    /// objects. The caller applies current viewport visibility and locks.
+    pub fn last_model_edit(&mut self) -> BTreeSet<NodeId> {
+        if !self.editable() {
+            return BTreeSet::new();
+        }
+        self.end_gesture();
+        if !self.undo_history.is_empty() {
+            self.evaluate();
+            let mut end = self.pending.len();
+            for &start in self.undo_history.iter().rev() {
+                let changed = self.changed_geometry(&self.pending[start..end]);
+                if !changed.is_empty() {
+                    return changed;
+                }
+                end = start;
+            }
+        }
+        self.last_sealed_model_edit.clone()
+    }
+
+    fn changed_geometry(&self, ops: &[GraphOp]) -> BTreeSet<NodeId> {
+        let mut targets: Vec<_> = ops
+            .iter()
+            .filter_map(|op| match op {
+                GraphOp::AddNode { id, .. } => Some(*id),
+                GraphOp::SetParam { id, key, .. } if !key.starts_with("__") => Some(*id),
+                GraphOp::Connect { to, .. } | GraphOp::Disconnect { to, .. } => Some(to.0),
+                _ => None,
+            })
+            .collect();
+        let mut seen = BTreeSet::new();
+        let mut changed = BTreeSet::new();
+        while let Some(node) = targets.pop() {
+            if !seen.insert(node) {
+                continue;
+            }
+            if self.last_eval.outputs.get(&node).is_some_and(|values| {
+                values
+                    .iter()
+                    .any(|value| crate::viewport::layers::contains_geometry(value, 0))
+            }) {
+                changed.insert(node);
+            }
+            targets.extend(self.graph.outgoing(node).map(|edge| edge.to.0));
+        }
+        changed
+    }
+
     // ------------------------------------------------------------------
     // commit / merge
     // ------------------------------------------------------------------
@@ -639,6 +692,7 @@ impl Document {
         if self.pending.is_empty() {
             return Err("nothing to commit".into());
         }
+        let last_model_edit = self.last_model_edit();
         let ops = self.pending.clone();
         let count = ops.len();
         let msg = if message.trim().is_empty() {
@@ -652,6 +706,7 @@ impl Document {
         self.pending.clear();
         self.undo_history.clear();
         self.redo_history.clear();
+        self.last_sealed_model_edit = last_model_edit;
         self.persisted_change();
         Ok(count)
     }
@@ -685,6 +740,7 @@ impl Document {
         // otherwise resurrect edits against a different remote history.
         self.undo_history.clear();
         self.redo_history.clear();
+        self.last_sealed_model_edit.clear();
         // Leave any time-travel view in place (indices are still valid: the
         // chain only grew), but refresh everything.
         self.evaluator.invalidate_all();
@@ -714,6 +770,7 @@ impl Document {
         self.pending.clear();
         self.undo_history.clear();
         self.redo_history.clear();
+        self.last_sealed_model_edit.clear();
         self.view_index = None;
         self.view_graph = None;
         self.evaluator.invalidate_all();
@@ -1067,6 +1124,66 @@ mod tests {
         assert!(d.graph.nodes.contains_key(&nid(1)));
         assert_eq!(d.chain.len(), 2);
         d.chain.validate().unwrap();
+    }
+
+    #[test]
+    fn last_model_edit_follows_batches_and_geometry_dependencies_across_history() {
+        let mut d = doc("selection history");
+        let points = BTreeSet::from([nid(1), nid(2)]);
+        d.apply_ops(
+            points
+                .iter()
+                .map(|id| GraphOp::AddNode {
+                    id: *id,
+                    type_name: "point_xyz".into(),
+                    pos: (0.0, 0.0),
+                })
+                .collect(),
+        )
+        .unwrap();
+        assert_eq!(d.last_model_edit(), points);
+
+        d.apply_ops(vec![
+            GraphOp::AddNode {
+                id: nid(3),
+                type_name: "line".into(),
+                pos: (0.0, 0.0),
+            },
+            GraphOp::Connect {
+                from: (nid(1), 0),
+                to: (nid(3), 0),
+            },
+            GraphOp::Connect {
+                from: (nid(2), 0),
+                to: (nid(3), 1),
+            },
+        ])
+        .unwrap();
+        let line = BTreeSet::from([nid(3)]);
+        assert_eq!(d.last_model_edit(), line);
+        d.set_param(nid(1), "x", ParamValue::Number(2.0)).unwrap();
+        let dependent_change = BTreeSet::from([nid(1), nid(3)]);
+        assert_eq!(d.last_model_edit(), dependent_change);
+
+        d.undo_pending().unwrap();
+        assert_eq!(d.last_model_edit(), line);
+        d.redo_pending().unwrap();
+        d.apply_op(GraphOp::MoveNode {
+            id: nid(2),
+            pos: (5.0, 5.0),
+        })
+        .unwrap();
+        d.set_param(nid(2), "__preview", ParamValue::Bool(false))
+            .unwrap();
+        add(&mut d, 4, "model_layer");
+        assert_eq!(d.last_model_edit(), dependent_change);
+        d.commit("save drawing", 1).unwrap();
+        assert_eq!(d.last_model_edit(), dependent_change);
+
+        d.set_view(Some(0)).unwrap();
+        assert!(d.last_model_edit().is_empty());
+        d.set_view(None).unwrap();
+        assert_eq!(d.last_model_edit(), dependent_change);
     }
 
     #[test]
