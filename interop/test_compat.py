@@ -2223,7 +2223,7 @@ class CompatibilityTests(unittest.TestCase):
         reference = ocp.shape_record(ocp.refined_nurbs_face(ref_face, guide), "Reference surface")
 
         strength = .6
-        result = ocp.brep({"operation": "match_surface_boundary", "objects": [source, reference],
+        result = ocp.brep({"operation": "match_surface_boundary_curvature", "objects": [source, reference],
                            "parameters": {"moving_side": "u_max", "reference_side": "v_min",
                                           "reverse_reference": True, "continuity": "curvature",
                                           "tangent_scale": strength}})

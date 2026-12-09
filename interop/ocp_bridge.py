@@ -3327,7 +3327,7 @@ def brep(request):
         return extract_surface_control_points(inputs, warnings, request.get("document"))
     elif operation in ("edit_surface_control_point", "edit_surface_control_point_uvn"):
         return edit_surface_control_point(inputs, parameters, warnings, request.get("document"))
-    elif operation == "match_surface_boundary":
+    elif operation in ("match_surface_boundary", "match_surface_boundary_curvature"):
         return match_surface_boundary(inputs, parameters, warnings, request.get("document"))
     elif operation == "blend_surface_boundaries":
         return blend_surface_boundaries(inputs, parameters, warnings, request.get("document"))
