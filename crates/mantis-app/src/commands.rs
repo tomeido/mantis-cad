@@ -3,6 +3,7 @@
 
 mod align;
 mod block_manager;
+mod explode_block;
 
 use crate::state::Document;
 use crate::util::new_node_id;
@@ -88,6 +89,12 @@ const COMMANDS: &[CommandSpec] = &[
         component: "block_instance",
         example: "Insert 20 0 0 Bracket Rotation=90 Scale=2",
         help: "Place a linked block at XYZ. Rotation around world Z and uniform Scale are optional.",
+    },
+    CommandSpec {
+        name: "ExplodeBlock",
+        component: "",
+        example: "ExplodeBlock",
+        help: "Separate selected block instances into editable objects. Optional AllBlocks and GroupOutput=Yes.",
     },
     CommandSpec {
         name: "ReducePolyline",
@@ -1258,6 +1265,9 @@ impl CommandPalette {
                 Ok((spec, options)) if spec.name == "NamedSelections" => viewport
                     .named_selection_command(selection, &options)
                     .map(|(selection, message)| CommandResult { selection, message }),
+                Ok((spec, options)) if spec.name == "ExplodeBlock" => {
+                    explode_block::execute(doc, selection, &options, Some(viewport))
+                }
                 Ok((spec, options)) if spec.name == "BlockManager" => {
                     if !options.is_empty() {
                         Err("BlockManager takes no arguments.".into())
@@ -1999,6 +2009,19 @@ fn execute_with_context(
     let (spec, mut args) = parse(input)?;
     if matches!(spec.name, "Block" | "Insert") {
         return execute_named_block(doc, selection, spec.name, &args, layer);
+    }
+    if spec.name == "ExplodeBlock"
+        || (spec.name == "Explode"
+            && args.is_empty()
+            && !selection.is_empty()
+            && selection.iter().all(|id| {
+                doc.graph
+                    .nodes
+                    .get(id)
+                    .is_some_and(|node| node.type_name == "block_instance")
+            }))
+    {
+        return explode_block::execute(doc, selection, &args, None);
     }
     let unweld_normals = if spec.name == "Unweld" && args.len() == 2 {
         let option = args.pop().unwrap().to_ascii_lowercase();
@@ -5798,7 +5821,7 @@ mod tests {
                 "SetPt" | "Align" => run(&mut d, &BTreeSet::new(), "Point 2 3 4"),
                 "CloseCrv" => run(&mut d, &BTreeSet::new(), "Polyline 0 0 0 4 0 0 4 3 0"),
                 "Block" => run(&mut d, &BTreeSet::new(), "Box 1 2 3"),
-                "Insert" => {
+                "Insert" | "ExplodeBlock" => {
                     let geometry = run(&mut d, &BTreeSet::new(), "Box 1 2 3");
                     run(&mut d, &geometry, "Block 0 0 0 Bracket")
                 }

@@ -72,6 +72,24 @@ pub fn common_parameters() -> Vec<ParamSpec> {
             None,
             "Optional display label; otherwise use the component label",
         ),
+        ParamSpec::new(
+            "__group",
+            ParamKind::Text,
+            None,
+            "Parent model group node ID",
+        ),
+        ParamSpec::new(
+            "__layer",
+            ParamKind::Text,
+            None,
+            "Assigned model layer node ID",
+        ),
+        ParamSpec::new(
+            "__object_locked",
+            ParamKind::Bool,
+            Some(ParamValue::Bool(false)),
+            "Prevent viewport selection and edits to this object",
+        ),
     ]
 }
 
@@ -127,6 +145,39 @@ mod tests {
         assert_eq!(
             registry.validate_parameters("number_slider", &wrong_type),
             Err("parameter label expects Text".into())
+        );
+    }
+
+    #[test]
+    fn validation_accepts_model_metadata_used_by_grouped_block_explosion() {
+        let registry = Registry::standard();
+        registry
+            .validate_parameters(
+                "panel",
+                &BTreeMap::from([("__group_definition".into(), ParamValue::Bool(true))]),
+            )
+            .unwrap();
+        registry
+            .validate_parameters(
+                "block_instance",
+                &BTreeMap::from([("__block_exploded".into(), ParamValue::Bool(true))]),
+            )
+            .unwrap();
+        registry
+            .validate_parameters(
+                "imported_geometry",
+                &BTreeMap::from([
+                    ("__group".into(), ParamValue::Text("id".into())),
+                    ("__layer".into(), ParamValue::Text("id".into())),
+                ]),
+            )
+            .unwrap();
+        assert_eq!(
+            registry.validate_parameters(
+                "panel",
+                &BTreeMap::from([("__group_definition".into(), ParamValue::Text("yes".into())),])
+            ),
+            Err("parameter __group_definition expects Bool".into())
         );
     }
 }

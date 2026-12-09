@@ -3,7 +3,7 @@ use crate::{state::Document, util::new_node_id};
 use mantis_graph::{Graph, GraphOp, Node, NodeId, ParamValue};
 use std::collections::BTreeSet;
 
-const DEFINITION: &str = "__group_definition";
+pub(crate) const DEFINITION: &str = "__group_definition";
 pub(crate) const MEMBERSHIP: &str = "__group";
 
 fn is_group(node: &Node) -> bool {
@@ -16,6 +16,15 @@ fn group_name(node: &Node) -> &str {
         .get("label")
         .and_then(ParamValue::as_text)
         .unwrap_or("")
+}
+
+pub(crate) fn names(graph: &Graph) -> BTreeSet<&str> {
+    graph
+        .nodes
+        .values()
+        .filter(|node| is_group(node))
+        .map(group_name)
+        .collect()
 }
 
 pub(crate) fn parent(graph: &Graph, node: NodeId) -> Option<NodeId> {
@@ -94,12 +103,7 @@ impl ViewportPanel {
     ) -> Result<(BTreeSet<NodeId>, String), String> {
         let requested = options.join(" ");
         let graph = doc.display_graph();
-        let names: BTreeSet<_> = graph
-            .nodes
-            .values()
-            .filter(|node| is_group(node))
-            .map(group_name)
-            .collect();
+        let names = names(graph);
         if command == "SelGroup" {
             if requested.is_empty() {
                 let message = if names.is_empty() {
