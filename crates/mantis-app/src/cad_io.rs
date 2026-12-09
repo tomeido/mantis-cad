@@ -271,7 +271,8 @@ impl CadIo {
                             ("duplicate_edges", "Duplicate B-rep edges"), ("duplicate_borders", "Duplicate B-rep borders"),
                             ("project_to_brep", "Project onto B-reps"), ("split_surface_curves", "Split surface with curves"),
                             ("make_brep_drawing", "B-rep Make2D"),
-                            ("section_brep", "B-rep Section"), ("contour_brep", "B-rep Contour")];
+                            ("section_brep", "B-rep Section"), ("contour_brep", "B-rep Contour"),
+                            ("sweep_two", "B-rep Sweep 2 Rails")];
                         const SWEEP_TRANSITIONS: &[(&str, &str)] = &[
                             ("miter", "Miter"), ("round", "Round"), ("transformed", "Transformed")
                         ];
@@ -403,6 +404,14 @@ impl CadIo {
                             ui.checkbox(&mut self.sweep_solid, "Cap closed profiles");
                             ui.checkbox(&mut self.sweep_keep_input, "Keep input visible");
                         }
+                        if operation == "sweep_two" {
+                            ui.weak("In graph order, the first two curves are rails. The remaining open curves are sections that touch both rails.");
+                            ui.horizontal(|ui| {
+                                ui.label("Fit tolerance");
+                                ui.add(egui::DragValue::new(&mut self.sweep_tolerance).speed(0.00001).range(0.000001..=1e6));
+                            });
+                            ui.checkbox(&mut self.sweep_keep_input, "Keep input visible");
+                        }
                         if operation == "cap_planar_holes" {
                             ui.horizontal(|ui| {
                                 ui.label("Boundary tolerance");
@@ -475,7 +484,7 @@ impl CadIo {
                                         "offset" => self.offset_tolerance,
                                         "join_surfaces" => self.join_tolerance,
                                         "loft" => self.loft_tolerance,
-                                        "sweep_one" => self.sweep_tolerance,
+                                        "sweep_one" | "sweep_two" => self.sweep_tolerance,
                                         "cap_planar_holes" => self.cap_tolerance,
                                         _ => 0.00001,
                                     };
@@ -526,7 +535,7 @@ impl CadIo {
                                         "loft" => !self.loft_keep_input,
                                         "extrude_curve" => !self.extrude_keep_input,
                                         "revolve_curve" => !self.revolve_keep_input,
-                                        "sweep_one" => !self.sweep_keep_input,
+                                        "sweep_one" | "sweep_two" => !self.sweep_keep_input,
                                         "cap_planar_holes" => !self.cap_keep_input,
                                         "duplicate_edges" | "duplicate_borders" | "project_to_brep" | "split_surface_curves"
                                             | "make_brep_drawing" | "section_brep" | "contour_brep" => false,

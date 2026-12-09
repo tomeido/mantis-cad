@@ -175,6 +175,10 @@ Series 개수, Divide Curve 분할 수, NURBS 차수, List Item 인덱스에 실
   연결합니다. 모서리 연결 방식, 단면 방향을 제어하는 고정 축, 닫힌 단면의 끝막기를
   지정할 수 있습니다.
   [Rhino Sweep1 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/sweep1.htm)
+- **B-rep Sweep 2 Rails**는 그래프에서 앞에 있는 두 열린 곡선을 레일로 삼고,
+  나머지 단면을 레일을 따라 연결합니다. 각 단면의 양 끝은 두 레일에 닿아야
+  합니다. 레일 끝에 단면이 없으면 가장 가까운 단면을 그 위치의 방향과 폭에 맞춥니다.
+  [Rhino Sweep2 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/sweep2.htm)
 - **Cap Planar Holes**는 선택한 B-rep의 닫힌 평면 경계에 면을 붙입니다.
   관의 안쪽 구멍은 유지하며, 경계가 모두 닫힌 셸은 솔리드가 됩니다.
   **Boundary tolerance**로 경계를 연결하는 공차를 조절합니다.

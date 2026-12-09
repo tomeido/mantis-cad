@@ -33,9 +33,11 @@ from OCP.BRepBndLib import BRepBndLib
 from OCP.Bnd import Bnd_Box
 from OCP.GProp import GProp_GProps
 from OCP.Geom import Geom_BSplineCurve, Geom_BSplineSurface, Geom_TrimmedCurve
+from OCP.GeomAPI import GeomAPI_ProjectPointOnCurve
 from OCP.GeomAbs import (GeomAbs_Arc, GeomAbs_BSplineCurve, GeomAbs_Circle, GeomAbs_Intersection, GeomAbs_Line,
                          GeomAbs_OffsetCurve, GeomAbs_SurfaceOfExtrusion)
-from OCP.GeomConvert import GeomConvert
+from OCP.GeomConvert import GeomConvert, GeomConvert_CompCurveToBSplineCurve
+from OCP.GeomFill import GeomFill_BSplineCurves, GeomFill_StretchStyle
 from OCP.HLRAlgo import HLRAlgo_Projector
 from OCP.HLRBRep import HLRBRep_Algo, HLRBRep_HLRToShape
 from OCP.IFSelect import IFSelect_RetDone
@@ -51,7 +53,7 @@ from OCP.TopLoc import TopLoc_Location
 from OCP.TopoDS import TopoDS, TopoDS_Compound, TopoDS_Iterator, TopoDS_Shape, TopoDS_Shell
 from OCP.TopTools import (TopTools_FormatVersion_VERSION_3, TopTools_HSequenceOfShape,
                           TopTools_IndexedMapOfShape, TopTools_ListOfShape)
-from OCP.gp import gp_Ax1, gp_Ax2, gp_Dir, gp_Lin, gp_Pln, gp_Pnt, gp_Trsf, gp_Vec
+from OCP.gp import gp_Ax1, gp_Ax2, gp_Ax3, gp_Dir, gp_Lin, gp_Pln, gp_Pnt, gp_Trsf, gp_Vec
 
 from common import (BridgeError, MAX_TRIANGLES, MAX_VERTICES, atomic_export,
                     decode_base64, mesh_data, number, point, read_file, records,
@@ -372,30 +374,17 @@ def unique_edges(shape):
 
 def duplicate_edge_curve(edge):
     first, last = BRep_Tool.Range_s(edge)
-    native = BRep_Tool.Curve_s(edge, first, last)
-    if native is None:
+    if BRep_Tool.Curve_s(edge, first, last) is None:
         raise BridgeError("The selected edge has no exact supported 3D curve")
     adaptor = BRepAdaptor_Curve(edge)
-    reverse = edge.Orientation() == TopAbs_REVERSED
-    curve_type = adaptor.GetType()
 
     def point_data(point):
         return {"x": point.X(), "y": point.Y(), "z": point.Z()}
 
-    if curve_type == GeomAbs_Line:
-        a, b = (last, first) if reverse else (first, last)
+    if adaptor.GetType() == GeomAbs_Line:
+        a, b = (last, first) if edge.Orientation() == TopAbs_REVERSED else (first, last)
         return {"Line": {"a": point_data(adaptor.Value(a)), "b": point_data(adaptor.Value(b))}}
-    if curve_type == GeomAbs_OffsetCurve:
-        raise BridgeError("The selected edge has no exact supported 3D curve")
-    trimmed = Geom_TrimmedCurve(native, first, last, True, False)
-    try:
-        spline = GeomConvert.CurveToBSplineCurve_s(trimmed)
-    except RuntimeError as error:
-        raise BridgeError("The selected edge cannot be represented exactly as a NURBS curve") from error
-    if spline.IsPeriodic():
-        spline.SetNotPeriodic()
-    if reverse:
-        spline.Reverse()
+    spline = edge_bspline(edge)
     indices = range(1, spline.NbPoles() + 1)
     if not 2 <= len(indices) <= 100000:
         raise BridgeError("The edge exceeds the NURBS control-point limit")
@@ -404,6 +393,23 @@ def duplicate_edge_curve(edge):
                        "control_points": [point_data(spline.Pole(i)) for i in indices],
                        "weights": [spline.Weight(i) for i in indices],
                        "knots": [(knot - start) / (end - start) for knot in spline.KnotSequence()]}}
+
+
+def edge_bspline(edge):
+    first, last = BRep_Tool.Range_s(edge)
+    native = BRep_Tool.Curve_s(edge, first, last)
+    if native is None or BRepAdaptor_Curve(edge).GetType() == GeomAbs_OffsetCurve:
+        raise BridgeError("The selected edge has no exact supported 3D curve")
+    trimmed = Geom_TrimmedCurve(native, first, last, True, False)
+    try:
+        spline = GeomConvert.CurveToBSplineCurve_s(trimmed)
+    except RuntimeError as error:
+        raise BridgeError("The selected edge cannot be represented exactly as a NURBS curve") from error
+    if spline.IsPeriodic():
+        spline.SetNotPeriodic()
+    if edge.Orientation() == TopAbs_REVERSED:
+        spline.Reverse()
+    return spline
 
 
 def duplicate_edges(inputs, parameters, warnings, document):
@@ -1357,6 +1363,140 @@ def sweep_one_rail(inputs, parameters, warnings, document):
     return valid(builder.Shape())
 
 
+def open_sweep_spline(data, scale, tolerance):
+    wire = curve_wire(data, scale)
+    if BRep_Tool.IsClosed_s(wire):
+        raise BridgeError("The two rails and section profiles must be open curves")
+    explorer = BRepTools_WireExplorer(wire)
+    spline = edge_bspline(explorer.Current())
+    explorer.Next()
+    if not explorer.More():
+        return spline
+    joined = GeomConvert_CompCurveToBSplineCurve(spline)
+    while explorer.More():
+        if not joined.Add(edge_bspline(explorer.Current()), tolerance, True):
+            raise BridgeError("An open sweep curve contains disconnected segments")
+        explorer.Next()
+    return joined.BSplineCurve()
+
+
+def contact_on_rail(point, rail):
+    first, last = rail.FirstParameter(), rail.LastParameter()
+    options = [(point.Distance(rail.Value(parameter)), parameter) for parameter in (first, last)]
+    projection = GeomAPI_ProjectPointOnCurve(point, rail, first, last)
+    if projection.NbPoints():
+        options.append((projection.LowerDistance(), projection.LowerDistanceParameter()))
+    return min(options)
+
+
+def sweep_section_frame(rails, parameters):
+    first, second = rails
+    u, v = parameters
+    origin = first.Value(u)
+    chord = gp_Vec(origin, second.Value(v))
+    if chord.Magnitude() < 1e-9:
+        raise BridgeError("The rails coincide at a sweep section")
+    normal = chord.Crossed(first.DN(u, 1))
+    if normal.Magnitude() < 1e-9:
+        normal = chord.Crossed(second.DN(v, 1))
+    if normal.Magnitude() < 1e-9:
+        raise BridgeError("The rail tangents and the section are parallel")
+    return gp_Ax3(origin, gp_Dir(normal), gp_Dir(chord)), chord.Magnitude()
+
+
+def transformed_sweep_section(rails, source, stations):
+    original, original_width = sweep_section_frame(rails, source[:2])
+    target, width = sweep_section_frame(rails, stations)
+    placement = gp_Trsf()
+    placement.SetDisplacement(original, target)
+    scale = gp_Trsf()
+    scale.SetScale(target.Location(), width / original_width)
+    scale.Multiply(placement)
+    profile = source[2].Copy()
+    profile.Transform(scale)
+    return (*stations, profile)
+
+
+def sweep_two_rails(inputs, parameters, warnings, document):
+    import rhino_bridge
+
+    if not 3 <= len(inputs) <= 64:
+        raise BridgeError("Sweep2 requires two rail curves and 1–62 ordered section curves")
+    tolerance = number(parameters.get("tolerance", 1e-5), "sweep tolerance", positive=True)
+    scale = rhino_bridge.unit_scale_to_mm(document, warnings)
+    curves = []
+    for item in inputs:
+        geometry = item["geometry"]
+        if geometry.get("kind") != "curve":
+            raise BridgeError("Sweep2 needs curves for both rails and all sections")
+        curves.append(open_sweep_spline(geometry["curve"], scale, tolerance))
+    rails, profiles = curves[:2], curves[2:]
+    sections = []
+    for index, profile in enumerate(profiles, 1):
+        a, b = [contact_on_rail(profile.StartPoint(), rail) for rail in rails]
+        c, d = [contact_on_rail(profile.EndPoint(), rail) for rail in rails]
+        if max(b[0], c[0]) <= tolerance and (max(a[0], d[0]) > tolerance or b[0] + c[0] < a[0] + d[0]):
+            profile.Reverse()
+            a, d = c, b
+        if max(a[0], d[0]) > tolerance:
+            raise BridgeError(f"Section {index} must touch both rails")
+        profile.SetPole(1, rails[0].Value(a[1]))
+        profile.SetPole(profile.NbPoles(), rails[1].Value(d[1]))
+        sections.append([a[1], d[1], profile])
+
+    reverse_rails = [sections[0][axis] > sections[-1][axis] for axis in range(2)]
+    if len(sections) == 1:
+        first, second = rails
+        aligned = first.StartPoint().Distance(second.StartPoint()) + first.EndPoint().Distance(second.EndPoint())
+        opposed = first.StartPoint().Distance(second.EndPoint()) + first.EndPoint().Distance(second.StartPoint())
+        reverse_rails[1] = opposed < aligned
+    for axis, (rail, reverse) in enumerate(zip(rails, reverse_rails)):
+        if reverse:
+            for section in sections:
+                section[axis] = rail.ReversedParameter(section[axis])
+            rail.Reverse()
+    if any(a[0] >= b[0] or a[1] >= b[1] for a, b in pairwise(sections)):
+        raise BridgeError("Sweep2 sections must follow the same order along both rails")
+
+    for index, endpoint in ((0, "start"), (-1, "end")):
+        station = tuple(rail.FirstParameter() if index == 0 else rail.LastParameter() for rail in rails)
+        near = [rail.Value(section).Distance(rail.Value(end)) <= tolerance
+                for rail, section, end in zip(rails, sections[index][:2], station)]
+        if all(near):
+            profile = sections[index][2]
+            profile.SetPole(1, rails[0].Value(station[0]))
+            profile.SetPole(profile.NbPoles(), rails[1].Value(station[1]))
+            sections[index] = [*station, profile]
+        elif any(near):
+            raise BridgeError(f"The {endpoint} section must meet both rail ends together")
+        else:
+            extended = transformed_sweep_section(rails, sections[index], station)
+            if index == 0:
+                sections.insert(0, extended)
+            else:
+                sections.append(extended)
+
+    faces = []
+    for first, last in pairwise(sections):
+        segments = [rail.Copy() for rail in rails]
+        for axis, segment in enumerate(segments):
+            segment.Segment(first[axis], last[axis])
+        try:
+            patch = GeomFill_BSplineCurves(segments[0], last[2], segments[1], first[2],
+                                            GeomFill_StretchStyle).Surface()
+        except RuntimeError as error:
+            raise BridgeError("OpenCascade could not fit the rails and profiles into a sweep patch") from error
+        face = BRepBuilderAPI_MakeFace(patch, tolerance)
+        if not face.IsDone():
+            raise BridgeError("OpenCascade could not build a face for the two-rail sweep")
+        faces.append(valid(face.Face()))
+    sewing = sew_shapes(faces, tolerance)
+    result = valid(sewing.SewedShape())
+    if sewing.NbMultipleEdges() or sewing.NbDeletedFaces() or len(list(shape_parts(result))) != 1:
+        raise BridgeError("The two-rail sweep patches could not be joined")
+    return result
+
+
 def brep(request):
     operation = request.get("operation")
     parameters = request.get("parameters") or {}
@@ -1398,6 +1538,8 @@ def brep(request):
         return revolve_curves(inputs, parameters, warnings, request.get("document"))
     elif operation == "sweep_one":
         shape = sweep_one_rail(inputs, parameters, warnings, request.get("document"))
+    elif operation == "sweep_two":
+        shape = sweep_two_rails(inputs, parameters, warnings, request.get("document"))
     elif operation == "cap_planar_holes":
         return cap_planar_holes(inputs, parameters, warnings, request.get("document"))
     elif operation == "duplicate_edges":
