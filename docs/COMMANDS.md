@@ -81,6 +81,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 그리드·각도 설정 | `Grid 0.5`, `OrthoAngle 30` | 그리드와 스냅 간격, 직교 모드의 각도 간격 설정 |
 | 객체 숨기기·격리 | `Hide`, `Show`, `Isolate`, `Unisolate` | 작업 중 뷰포트에 표시할 형상 제어 |
 | 객체 선택 | `SelAll`, `SelCrv`, `SelPt` | 전체 또는 형상 종류별로 표시된 객체 선택 |
+| 이전 선택 복원 | `SelPrev`, `SelPrev DeselectOthersBeforeSelect=No` | 직전 선택에서 여전히 표시되고 잠금이 풀린 객체를 다시 선택. `No`를 지정하면 현재 선택에 추가 |
 | 메시 상태별 선택 | `SelOpenMesh`, `SelClosedMesh`, `SelNonManifold` | 보이는 메시 중 열린 경계가 있는 메시, 모서리가 닫힌 메시, 세 면 이상이 만나는 모서리가 있는 메시를 선택 |
 | 이름 있는 선택 | `NamedSelections save Fixture curves` | 표시된 선택 객체를 저장하고 다시 선택 |
 | 이름 있는 뷰 | `NamedView save Detail` | 카메라의 시점·확대 상태와 작업 평면을 저장 |
