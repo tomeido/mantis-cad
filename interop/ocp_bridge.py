@@ -27,6 +27,7 @@ from OCP.BRepOffsetAPI import (BRepOffsetAPI_MakeOffsetShape, BRepOffsetAPI_Make
 from OCP.BRepPrimAPI import (BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder,
                             BRepPrimAPI_MakeHalfSpace, BRepPrimAPI_MakePrism,
                             BRepPrimAPI_MakeRevol, BRepPrimAPI_MakeSphere)
+from OCP.BRepProj import BRepProj_Projection
 from OCP.BRepTools import BRepTools, BRepTools_WireExplorer
 from OCP.BRepBndLib import BRepBndLib
 from OCP.Bnd import Bnd_Box
@@ -36,6 +37,7 @@ from OCP.GeomAbs import (GeomAbs_Arc, GeomAbs_BSplineCurve, GeomAbs_Intersection
                          GeomAbs_OffsetCurve, GeomAbs_SurfaceOfExtrusion)
 from OCP.GeomConvert import GeomConvert
 from OCP.IFSelect import IFSelect_RetDone
+from OCP.IntCurvesFace import IntCurvesFace_ShapeIntersector
 from OCP.ShapeAnalysis import ShapeAnalysis_FreeBounds
 from OCP.STEPControl import STEPControl_AsIs, STEPControl_Reader, STEPControl_Writer
 from OCP.TColgp import TColgp_Array1OfPnt, TColgp_Array2OfPnt
@@ -46,7 +48,7 @@ from OCP.TopExp import TopExp, TopExp_Explorer
 from OCP.TopLoc import TopLoc_Location
 from OCP.TopoDS import TopoDS, TopoDS_Compound, TopoDS_Iterator, TopoDS_Shape, TopoDS_Shell
 from OCP.TopTools import TopTools_FormatVersion_VERSION_3, TopTools_IndexedMapOfShape, TopTools_ListOfShape
-from OCP.gp import gp_Ax1, gp_Ax2, gp_Dir, gp_Pln, gp_Pnt, gp_Trsf, gp_Vec
+from OCP.gp import gp_Ax1, gp_Ax2, gp_Dir, gp_Lin, gp_Pln, gp_Pnt, gp_Trsf, gp_Vec
 
 from common import (BridgeError, MAX_TRIANGLES, MAX_VERTICES, atomic_export,
                     decode_base64, mesh_data, number, point, read_file, records,
@@ -492,6 +494,71 @@ def duplicate_borders(inputs, warnings, document):
             warnings.append(f"Object {index} has no free boundary")
     if not objects:
         raise BridgeError("The selected B-reps have no free boundary to duplicate")
+    return {"objects": objects, "warnings": warnings}
+
+
+def project_to_brep(inputs, parameters, warnings, document):
+    import rhino_bridge
+
+    if not 2 <= len(inputs) <= 64:
+        raise BridgeError("Project onto B-reps requires 2–64 selected objects")
+    sources, targets = [], []
+    for record in inputs:
+        if record["geometry"].get("kind") in ("point", "curve"):
+            sources.append(record)
+        else:
+            targets.append(shape_from_record(record, warnings, document))
+    if not sources or not targets:
+        raise BridgeError("Select source points or curves and at least one target B-rep")
+    target = targets[0] if len(targets) == 1 else compound(targets)
+    if next(explore(target, TopAbs_FACE), None) is None:
+        raise BridgeError("The projection target must have at least one B-rep face")
+    scale = rhino_bridge.unit_scale_to_mm(document, warnings)
+    direction = gp_Dir(*xyz(vector(parameters.get("direction", Z))))
+    intersector = IntCurvesFace_ShapeIntersector()
+    tolerance = 1e-7
+    intersector.Load(target, tolerance)
+    bounds = Bnd_Box()
+    BRepBndLib.Add_s(target, bounds, False)
+    xmin, ymin, zmin, xmax, ymax, zmax = bounds.Get()
+    diagonal = math.dist((xmin, ymin, zmin), (xmax, ymax, zmax))
+    center = gp_Pnt((xmin + xmax) / 2, (ymin + ymax) / 2, (zmin + zmax) / 2)
+    objects = []
+    for index, record in enumerate(sources, 1):
+        geometry = record["geometry"]
+        name = record.get("name") or f"source {index}"
+        results = []
+        if geometry["kind"] == "point":
+            origin = gp_Pnt(*(coordinate * scale for coordinate in xyz(geometry["point"])))
+            offset = gp_Vec(origin, center).Dot(gp_Vec(direction))
+            reach = diagonal + tolerance
+            intersector.Perform(gp_Lin(origin, direction), offset - reach, offset + reach)
+            if not intersector.IsDone():
+                raise BridgeError("OpenCascade could not intersect a projected point with the target")
+            last = None
+            for hit in range(1, intersector.NbPnt() + 1):
+                position = intersector.Pnt(hit)
+                if last is not None and position.Distance(last) <= tolerance:
+                    continue
+                results.append({"kind": "point", "point": {"x": position.X(), "y": position.Y(), "z": position.Z()}})
+                last = position
+        else:
+            wire = curve_wire(geometry["curve"], scale)
+            projection = BRepProj_Projection(wire, target, direction)
+            if projection.IsDone():
+                while projection.More():
+                    projected = projection.Current()
+                    curves = border_curve_parts(projected, BRep_Tool.IsClosed_s(projected), warnings)
+                    results.extend({"kind": "curve", "curve": curve} for curve in curves)
+                    projection.Next()
+        if not results:
+            warnings.append(f"Source {index} did not intersect a target B-rep")
+        for result in results:
+            objects.append({"name": f"Projected {name}"[:1024], "layer": "MantisCAD BRep", "geometry": result})
+            if len(objects) > 10000:
+                raise BridgeError("Projection exceeds the result geometry limit")
+    if not objects:
+        raise BridgeError("No source geometry intersected the target B-reps in the projection direction")
     return {"objects": objects, "warnings": warnings}
 
 
@@ -1071,6 +1138,8 @@ def brep(request):
         return duplicate_edges(inputs, parameters, warnings, request.get("document"))
     elif operation == "duplicate_borders":
         return duplicate_borders(inputs, warnings, request.get("document"))
+    elif operation == "project_to_brep":
+        return project_to_brep(inputs, parameters, warnings, request.get("document"))
     elif operation in ("trim", "split_plane"):
         if len(inputs) != 1:
             raise BridgeError("Plane trim requires one object" if operation == "trim" else "Plane split requires one closed solid")
