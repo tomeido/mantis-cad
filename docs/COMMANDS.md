@@ -36,6 +36,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 곡선 구간 추출·분할 | `SubCrv 0.2 0.8`, `SplitCurve 0.5` | 선택 곡선의 0~1 매개변수로 구간을 남기거나 두 토막으로 분할 |
 | 곡선 연결·분해 | `Join 0.001`, `Explode` | 선택 곡선의 끝점 연결 또는 폴리라인·복합 곡선의 세그먼트 분리 |
 | 폴리라인 꼭짓점 줄이기 | `ReducePolyline 0.1`, `ReducePolyline 0.1 Copy` | 허용 거리 안의 꼭짓점을 제거하고 끝점 또는 닫힘 상태 보존 |
+| 블록 정의·삽입 | `Block 0 0 0 Bracket`, `Insert 20 0 0 Bracket Rotation=90 Scale=2` | 여러 객체를 이름 있는 블록으로 묶고 원본 정의에 연결된 인스턴스를 배치 |
 | 메시 결합·분리 | `Join`, `JoinCopy`, `SplitDisjointMesh` | 메시를 합치고 연결되지 않은 각 조각을 다시 분리 |
 | 메시 부울 분할 | `MeshBooleanSplit` | 절단 메시 내부와 외부에 걸친 대상 부피를 두 조각으로 분리 |
 | 메시 검사 | `Check` | 열린 모서리와 잘못되거나 중복된 면을 읽기 전용으로 검사 |
@@ -365,6 +366,12 @@ XZ, YZ, XY에 해당하는 평면을 사용합니다.
 단순화합니다. 열린 곡선은 끝점을, 닫힌 곡선은 시작점과 닫힘 상태를
 보존합니다. `Copy`를 붙이면 원래 미리보기도 함께 표시합니다.
 [Rhino ReducePolyline 공식 도움말](https://docs.mcneel.com/rhino/8mac/help/en-us/commands/reducepolyline.htm)
+
+`Block 0 0 0 Bracket`은 선택한 객체를 XYZ 기준점에 연결하고 첫 인스턴스를
+만듭니다. `Insert 20 0 0 Bracket Rotation=90 Scale=2`는 그 정의를 참조하는
+인스턴스를 배치하고 월드 Z축 회전과 균일 배율을 적용합니다.
+정의에 연결된 원본을 편집하면 기존 인스턴스에도 반영됩니다.
+[Rhino Block 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/block.htm)
 
 `JoinCopy`는 원래 곡선이나 메시의 미리보기도 남깁니다. `SplitDisjointMesh`는 공차 안에서
 같은 모서리를 공유하는 면을 묶어 각각 선택 가능한 메시로 분리합니다. 기본 공차는
