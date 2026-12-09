@@ -127,6 +127,49 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         Arc::new(FnComponent {
+            type_name: "extract_nonmanifold_mesh_faces",
+            label: "Extract Non-Manifold Mesh Faces",
+            category: "Surface",
+            inputs: || {
+                vec![
+                    PortSpec::item("mesh", ValueKind::Mesh),
+                    PortSpec::item_default(
+                        "minimum_face_count",
+                        ValueKind::Number,
+                        Value::Number(3.0),
+                    ),
+                    PortSpec::item_default("hanging_only", ValueKind::Bool, Value::Bool(false)),
+                    tolerance(),
+                ]
+            },
+            outputs: || {
+                vec![PortSpec::list(
+                    "remaining, non-manifold faces",
+                    ValueKind::Mesh,
+                )]
+            },
+            eval: |inputs, _| {
+                let mesh = util::mesh(inputs, 0, "mesh")?;
+                let minimum = util::finite(inputs, 1, "minimum face count")?;
+                if !(3.0..=f64::from(u32::MAX)).contains(&minimum) || minimum.fract() != 0.0 {
+                    return Err("MinimumFaceCount must be a whole number of at least 3.".into());
+                }
+                let hanging_only = util::boolean(inputs, 2, "hanging faces only")?;
+                let tolerance = util::finite(inputs, 3, "tolerance")?;
+                Ok(vec![Value::List(
+                    solid::extract_nonmanifold_mesh_faces(
+                        &mesh,
+                        minimum as usize,
+                        hanging_only,
+                        tolerance,
+                    )?
+                    .into_iter()
+                    .map(|mesh| Value::Mesh(Arc::new(mesh)))
+                    .collect(),
+                )])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "split_disjoint_mesh",
             label: "Split Disjoint Mesh",
             category: "Surface",

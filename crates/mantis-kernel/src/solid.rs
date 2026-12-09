@@ -21,7 +21,8 @@ pub use edges::{mesh_border, mesh_edge_segments, mesh_wireframe, MeshEdgeKind};
 pub use mesh_check::{check_mesh, check_mesh_topology, MeshCheck};
 pub use mesh_normals::{flip_mesh, rebuild_mesh_normals, unify_mesh_normals};
 pub use mesh_parts::{
-    cull_degenerate_mesh_faces, extract_duplicate_mesh_faces, join_meshes, split_disjoint_mesh,
+    cull_degenerate_mesh_faces, extract_duplicate_mesh_faces, extract_nonmanifold_mesh_faces,
+    join_meshes, split_disjoint_mesh,
 };
 pub use offset::offset_mesh;
 pub use sections::MeshSections;

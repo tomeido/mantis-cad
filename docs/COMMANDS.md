@@ -40,6 +40,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 메시 검사 | `Check` | 열린 모서리와 잘못되거나 중복된 면을 읽기 전용으로 검사 |
 | 퇴화한 메시 면 제거 | `CullDegenerateMeshFaces` | 선택한 메시에서 넓이가 0인 면과 결과에 쓰이지 않는 꼭짓점을 제거 |
 | 중복 메시 면 추출 | `ExtractDuplicateMeshFaces`, `ExtractDuplicateMeshFaces 0.00001` | 메시 하나에서 겹친 삼각형의 첫 면을 남기고 나머지를 별도 메시로 추출 |
+| 비다양체 주변 면 추출 | `ExtractNonManifoldMeshEdges`, `ExtractNonManifoldMeshEdges MinimumFaceCount=4` | 지정한 수 이상의 면이 공유하는 모서리에 붙은 면을 별도 메시로 분리 |
 | 모서리 강조 | `ShowEdges Naked`, `ShowEdgesOff` | 선택 메시의 열린 모서리를 뷰포트에 강조하거나 해제 |
 | 모서리 확대 | `ZoomNaked All`, `ZoomNonManifold Next` | 전체 또는 한 모서리에 맞춰 확대하고 앞뒤 모서리로 이동 |
 | 메시 법선 | `RebuildMeshNormals`, `UnifyMeshNormals` | 꼭짓점 법선을 다시 계산하거나 연결된 면의 방향을 정리 |
@@ -196,6 +197,11 @@ XZ, YZ, XY에 해당하는 평면을 사용합니다.
 기본 공차는 모델 단위로 0.0000001입니다. 남은 면과 중복 면은 독립적으로
 선택할 수 있으며 두 결과 모두 원본 메시와 연결됩니다.
 [Rhino ExtractDuplicateMeshFaces 공식 도움말](https://docs.mcneel.com/rhino/8mac/help/en-us/commands/extractmeshfaces_commands.htm#ExtractDuplicateMeshFaces)
+
+`ExtractNonManifoldMeshEdges`의 기본값은 한 모서리를 공유하는 서로 다른 면
+3개입니다. `ExtractHangingFacesOnly=Yes`는 열린 모서리도 가진 면만 추출합니다.
+남은 면과 추출한 면은 원본의 방향과 꼭짓점을 보존한 별도 메시입니다.
+[Rhino ExtractNonManifoldMeshEdges 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/extractmeshedges.htm#ExtractNonManifoldMeshEdges)
 
 `SelLast`는 가져온 객체나 여러 객체를 만든 한 번의 작업을 함께 선택합니다.
 변경된 입력에 연결된 형상도 포함하며, 숨겨졌거나 잠긴 객체는 선택에서 제외합니다.
