@@ -107,6 +107,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Remove zero-area faces and unused result vertices from selected meshes.",
     },
     CommandSpec {
+        name: "ExtractDuplicateMeshFaces",
+        component: "extract_duplicate_mesh_faces",
+        example: "ExtractDuplicateMeshFaces",
+        help: "Separate coincident duplicate faces from one mesh. Optionally supply a vertex tolerance.",
+    },
+    CommandSpec {
         name: "RebuildMeshNormals",
         component: "rebuild_mesh_normals",
         example: "RebuildMeshNormals",
@@ -2099,8 +2105,16 @@ fn execute_with_context(
         "Scale" => arity(&[1, 4])?,
         "Rectangle" | "Cylinder" | "Cone" | "Torus" => arity(&[2])?,
         "ExtrudeCrv" => arity(&[1, 3])?,
-        "Revolve" | "BlendCurve" | "Join" | "JoinCopy" | "CloseCrv" | "SplitDisjointMesh"
-        | "SplitCurve" | "Split" | "Intersect" => arity(&[0, 1])?,
+        "Revolve"
+        | "BlendCurve"
+        | "Join"
+        | "JoinCopy"
+        | "CloseCrv"
+        | "SplitDisjointMesh"
+        | "SplitCurve"
+        | "Split"
+        | "Intersect"
+        | "ExtractDuplicateMeshFaces" => arity(&[0, 1])?,
         "Trim" => arity(&[1, 2])?,
         "Sweep1" | "Sweep2" | "EdgeSrf" => arity(&[0, 1, 2])?,
         "Project" => arity(&[0, 3, 4])?,
@@ -2429,7 +2443,8 @@ fn execute_with_context(
     };
     let joining = matches!(spec.name, "Join" | "JoinCopy");
     let mesh_split = spec.name == "SplitDisjointMesh";
-    let mesh_parts = mesh_split || boolean_split;
+    let duplicate_faces = spec.name == "ExtractDuplicateMeshFaces";
+    let mesh_parts = mesh_split || boolean_split || duplicate_faces;
     if joining || mesh_parts {
         doc.evaluate();
     }
@@ -2450,10 +2465,10 @@ fn execute_with_context(
     if mesh_join && !nums.is_empty() {
         return Err("Use Join or JoinCopy without a tolerance to combine meshes.".into());
     }
-    if mesh_split
+    if (mesh_split || duplicate_faces)
         && (selected.len() != 1 || !matches!(first_output(selected[0]), Some(Value::Mesh(_))))
     {
-        return Err("Select one mesh for SplitDisjointMesh.".into());
+        return Err(format!("Select one mesh for {}.", spec.name));
     }
     if boolean_split
         && selected
@@ -2528,6 +2543,7 @@ fn execute_with_context(
             | "Mirror"
             | "Flip"
             | "CullDegenerateMeshFaces"
+            | "ExtractDuplicateMeshFaces"
     );
     for source in sources {
         let component = if mesh_join {
@@ -2893,6 +2909,11 @@ fn execute_with_context(
                     );
                 }
             }
+            "ExtractDuplicateMeshFaces" => {
+                if let Some(&tolerance) = nums.first() {
+                    recipe.number(id, 1, tolerance, "vertex tolerance");
+                }
+            }
             "CloseCrv" => {
                 if let Some(&tolerance) = nums.first() {
                     recipe.number(id, 1, tolerance, "closing tolerance");
@@ -3197,6 +3218,7 @@ fn execute_with_context(
         "Join",
         "SplitDisjointMesh",
         "CullDegenerateMeshFaces",
+        "ExtractDuplicateMeshFaces",
         "UnifyMeshNormals",
         "RebuildMeshNormals",
         "Explode",
@@ -3279,25 +3301,39 @@ fn execute_with_context(
         if mesh_split && count < 2 {
             return Err("The selected mesh has no disjoint pieces.".into());
         }
+        if duplicate_faces && count < 2 {
+            return Err("The selected mesh has no duplicate faces at the given tolerance.".into());
+        }
         if count > 256 {
             return Err("The command can select at most 256 results. Use the graph component for larger lists.".into());
         }
         if count > 1 || planar_regions {
             recipe.param(result, "__preview", ParamValue::Bool(false));
             results.clear();
+            let result_group = if duplicate_faces {
+                crate::viewport::groups::parent(&trial, result)
+            } else {
+                None
+            };
             for index in 0..count {
                 let item = recipe.add("list_item");
                 recipe.wire(result, item, 0);
                 if let Some(layer) = result_layers.get(&result) {
                     recipe.param(item, LAYER_MEMBERSHIP, ParamValue::Text(layer.to_hex()));
                 }
-                if boolean_split {
-                    let label = if index == 0 {
-                        "Outside cutter"
-                    } else {
-                        "Inside cutter"
+                if boolean_split || duplicate_faces {
+                    let label = match (duplicate_faces, index) {
+                        (true, 0) => "Remaining faces",
+                        (true, _) => "Duplicate faces",
+                        (false, 0) => "Outside cutter",
+                        (false, _) => "Inside cutter",
                     };
                     recipe.param(item, "label", ParamValue::Text(label.into()));
+                }
+                if let Some(group) = result_group {
+                    recipe
+                        .ops
+                        .push(crate::viewport::groups::set_membership(item, Some(group)));
                 }
                 if index > 0 {
                     recipe.number(
@@ -4302,6 +4338,45 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_mesh_faces_become_independent_linked_results() {
+        let mut d = doc();
+        let first_box = run(&mut d, &BTreeSet::new(), "Box 1 2 3");
+        let before = d.pending.clone();
+        assert!(execute(&mut d, &first_box, "ExtractDuplicateMeshFaces").is_err());
+        assert_eq!(d.pending, before);
+        let second_box = run(&mut d, &BTreeSet::new(), "Box 1 2 3");
+        let boxes = first_box.union(&second_box).copied().collect();
+        let joined = run(&mut d, &boxes, "Join");
+        let joined_id = *joined.first().unwrap();
+        let joined_ops = d.pending.clone();
+        let results = run(&mut d, &joined, "ExtractDuplicateMeshFaces");
+        assert_eq!(results.len(), 2);
+        assert!(!d.graph.nodes[&joined_id].preview());
+        d.evaluate();
+        let mut labels = BTreeSet::new();
+        for id in results {
+            let node = &d.graph.nodes[&id];
+            let label = node.params["label"].as_text().unwrap();
+            labels.insert(label);
+            let mesh = d.last_eval.outputs[&id][0].as_mesh().unwrap();
+            assert_eq!(mesh.triangle_count(), 12);
+            assert_eq!(
+                mantis_kernel::solid::check_mesh(&mesh, 1e-7)
+                    .unwrap()
+                    .duplicate_triangles,
+                0
+            );
+        }
+        assert_eq!(
+            labels,
+            BTreeSet::from(["Duplicate faces", "Remaining faces"])
+        );
+        d.undo_pending().unwrap();
+        assert_eq!(d.pending, joined_ops);
+        assert!(d.graph.nodes[&joined_id].preview());
+    }
+
+    #[test]
     fn mesh_join_copy_and_split_preserve_sources_and_select_independent_results() {
         let mut d = doc();
         let a = run(&mut d, &BTreeSet::new(), "Box 1 1 1");
@@ -5134,6 +5209,11 @@ mod tests {
                     let a = run(&mut d, &BTreeSet::new(), "Box 2 2 2");
                     let b = run(&mut d, &a, "Copy 1 0 0");
                     a.union(&b).copied().collect()
+                }
+                "ExtractDuplicateMeshFaces" => {
+                    let a = run(&mut d, &BTreeSet::new(), "Box 2 2 2");
+                    let b = run(&mut d, &BTreeSet::new(), "Box 2 2 2");
+                    run(&mut d, &a.union(&b).copied().collect(), "Join")
                 }
                 "MeshTrimPlane"
                 | "MeshSplitPlane"
