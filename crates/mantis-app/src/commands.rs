@@ -479,6 +479,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "selected curve(s): start and end points",
     },
     CommandSpec {
+        name: "ExtractPt",
+        component: "extract_points",
+        example: "ExtractPt",
+        help: "Extract curve control points or mesh vertices as points. Coincident positions from each object are emitted once.",
+    },
+    CommandSpec {
         name: "CurvatureComb",
         component: "curve_comb",
         example: "CurvatureComb 32 1",
@@ -3228,6 +3234,23 @@ mod tests {
         doc.evaluate();
         doc.last_eval.outputs[ids.first().unwrap()][0].clone()
     }
+
+    #[test]
+    fn extract_points_keeps_the_source_and_undoes_as_one_edit() {
+        let mut d = doc();
+        let mesh = run(&mut d, &BTreeSet::new(), "Box 2 3 4");
+        let original = d.graph.clone();
+        let results = run(&mut d, &mesh, "ExtractPt");
+        let Value::List(points) = first(&mut d, &results) else {
+            panic!("expected extracted mesh points");
+        };
+        assert_eq!(points.len(), 8);
+        assert!(d.graph.nodes[mesh.first().unwrap()].preview());
+        assert!(d.graph.nodes[results.first().unwrap()].preview());
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, original);
+    }
+
     #[test]
     fn ellipse_and_polygon_keep_their_radii_and_center() {
         let mut d = doc();

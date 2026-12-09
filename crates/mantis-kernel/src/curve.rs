@@ -793,6 +793,51 @@ impl Curve {
             .collect()
     }
 
+    /// Control vertices of the exact curve representation, in curve order.
+    pub fn control_vertices(&self) -> Result<Vec<Vec3>, String> {
+        let points = match self {
+            Curve::Line { a, b } => vec![*a, *b],
+            Curve::Polyline { points, .. } => points.clone(),
+            Curve::Nurbs(curve) => curve.control_points.clone(),
+            Curve::Circle { plane, radius } => {
+                let mut points =
+                    arc_to_nurbs(plane, *radius, 0.0, std::f64::consts::TAU).control_points;
+                points.pop();
+                points
+            }
+            Curve::Arc {
+                plane,
+                radius,
+                start_angle,
+                end_angle,
+            } => {
+                let sweep = (end_angle - start_angle).abs();
+                if !sweep.is_finite() || sweep > std::f64::consts::TAU + 1e-8 {
+                    return Err(
+                        "ExtractPt supports circular arcs of at most one revolution.".into(),
+                    );
+                }
+                let mut points =
+                    arc_to_nurbs(plane, *radius, *start_angle, *end_angle).control_points;
+                if self.is_closed() {
+                    points.pop();
+                }
+                points
+            }
+            Curve::PolyCurve(curve) => {
+                let mut points = Vec::new();
+                for segment in curve.segments() {
+                    points.extend(segment.control_vertices()?);
+                }
+                points
+            }
+        };
+        if points.iter().any(|point| !point.is_finite()) {
+            return Err("ExtractPt requires finite curve control vertices.".into());
+        }
+        Ok(points)
+    }
+
     /// Estimated bytes for numeric curve data.
     pub fn approx_byte_size(&self) -> usize {
         match self {
