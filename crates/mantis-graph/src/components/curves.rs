@@ -50,6 +50,23 @@ fn point_profile(
 pub(crate) fn all() -> Vec<Arc<dyn Component>> {
     vec![
         Arc::new(FnComponent {
+            type_name: "insert_curve_knot",
+            label: "Insert Curve Knot",
+            category: "Curve",
+            inputs: || {
+                vec![
+                    PortSpec::item("curve", ValueKind::Curve),
+                    PortSpec::item("parameter", ValueKind::Number),
+                ]
+            },
+            outputs: || vec![PortSpec::item("curve", ValueKind::Curve)],
+            eval: |inputs, _| {
+                let curve = util::curve(inputs, 0, "curve")?;
+                let parameter = util::finite(inputs, 1, "parameter")?;
+                Ok(vec![Value::Curve(Arc::new(curve.insert_knot(parameter)?))])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "reduce_polyline",
             label: "Reduce Polyline",
             category: "Curve",

@@ -23,6 +23,8 @@ pub use cutter::cut_curve;
 #[path = "curve_interpolation.rs"]
 mod interpolation;
 pub use interpolation::KnotSpacing;
+#[path = "curve_insert_knot.rs"]
+mod insert_knot;
 #[path = "curve_rebuild.rs"]
 mod rebuild;
 #[path = "curve_reduce_polyline.rs"]

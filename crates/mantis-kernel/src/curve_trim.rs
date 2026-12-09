@@ -143,17 +143,27 @@ pub(super) fn clamp_knot(
     degree: usize,
     u: f64,
 ) -> Result<(), String> {
+    insert_knot_to_multiplicity(knots, poles, degree, u, degree + 1)
+}
+
+pub(super) fn insert_knot_to_multiplicity(
+    knots: &mut Vec<f64>,
+    poles: &mut Vec<(Vec3, f64)>,
+    degree: usize,
+    u: f64,
+    multiplicity: usize,
+) -> Result<(), String> {
     let first = knots.partition_point(|&k| k < u);
     let mut end = knots.partition_point(|&k| k <= u);
     if end - first > degree + 1 {
-        return Err("Subcurve knot multiplicity exceeds the NURBS degree plus one.".into());
+        return Err("Knot multiplicity exceeds the NURBS degree plus one.".into());
     }
-    while end - first <= degree {
+    while end - first < multiplicity {
         let span = end - 1;
         let left = span - degree;
         let right = first - 1;
         if left > right || right >= poles.len() {
-            return Err("Subcurve knot span is outside the control points.".into());
+            return Err("Knot span is outside the control points.".into());
         }
         // Walk backwards so each blend reads the previous pole vector.
         poles.insert(right + 1, poles[right]);
@@ -165,7 +175,7 @@ pub(super) fn clamp_knot(
             let fraction = blend * wb / weight;
             let point = a * (1.0 - fraction) + b * fraction;
             if !point.is_finite() || !weight.is_finite() || weight <= 0.0 {
-                return Err("Subcurve pole interpolation exceeded the numeric range.".into());
+                return Err("Knot insertion exceeded the numeric range.".into());
             }
             poles[i] = (point, weight);
         }
