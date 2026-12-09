@@ -6,7 +6,7 @@
 
 use crate::viewport::{
     Camera, CameraView, ConstructionPlanes, DrawingSettings, NamedConstructionPlanes,
-    NamedSelections, NamedViewportViews, ObjectVisibility, SurfaceDisplay,
+    NamedSelections, NamedViewportViews, ObjectVisibility, PlanCamera, SurfaceDisplay,
 };
 use mantis_chain::Chain;
 use mantis_graph::{GraphOp, NodeId};
@@ -67,6 +67,8 @@ pub struct RemoteAnchorV1 {
 pub struct CameraMetadataV1 {
     #[serde(default, skip_serializing_if = "CameraView::is_perspective")]
     pub view: CameraView,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<PlanCamera>,
     pub target: [f64; 3],
     pub distance: f64,
     pub yaw: f64,
@@ -83,6 +85,7 @@ impl From<Camera> for CameraMetadataV1 {
     fn from(camera: Camera) -> Self {
         Self {
             view: camera.view,
+            plan: camera.plan,
             target: [camera.target.x, camera.target.y, camera.target.z],
             distance: camera.distance,
             yaw: camera.yaw,
@@ -95,6 +98,7 @@ impl From<&CameraMetadataV1> for Camera {
     fn from(metadata: &CameraMetadataV1) -> Self {
         Self {
             view: metadata.view,
+            plan: metadata.plan,
             target: Vec3::new(metadata.target[0], metadata.target[1], metadata.target[2]),
             distance: metadata.distance,
             yaw: metadata.yaw,
@@ -113,6 +117,13 @@ impl CameraMetadataV1 {
             || self.pitch.abs() > 1.55
         {
             return Err("workspace camera metadata is invalid".into());
+        }
+        if let Some(plan) = self.plan {
+            if self.view != CameraView::Top {
+                return Err("A workspace plan view must use parallel projection.".into());
+            }
+            validate_construction_plane(&plan.projection_plane)?;
+            validate_construction_plane(&plan.construction_plane)?;
         }
         Ok(())
     }
@@ -927,6 +938,7 @@ mod tests {
         };
         catalog.workspaces[0].view.camera = CameraMetadataV1 {
             view: CameraView::Top,
+            plan: None,
             target: [1.25, -3.5, 8.0],
             distance: 42.0,
             yaw: -0.75,
