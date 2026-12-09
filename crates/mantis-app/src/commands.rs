@@ -800,6 +800,14 @@ const VIEW_COMMANDS: &[CommandSpec] = &[
         help: "Clear the highlighted mesh edges.",
     },
     CommandSpec {
+        name: "CurvatureGraph", component: "", example: "CurvatureGraph 32 4",
+        help: "Show curvature on selected visible curves. Optional sample count and scale.",
+    },
+    CommandSpec {
+        name: "CurvatureGraphOff", component: "", example: "CurvatureGraphOff",
+        help: "Hide the viewport curvature graph.",
+    },
+    CommandSpec {
         name: "Check", component: "", example: "Check",
         help: "Inspect selected meshes for invalid faces, open or non-manifold edges, and inconsistent winding.",
     },
@@ -1305,6 +1313,16 @@ impl CommandPalette {
                         selection: selection.clone(),
                         message,
                     }),
+                Ok((spec, options))
+                    if matches!(spec.name, "CurvatureGraph" | "CurvatureGraphOff") =>
+                {
+                    viewport
+                        .curvature_graph_command(spec.name, &options, selection)
+                        .map(|message| CommandResult {
+                            selection: selection.clone(),
+                            message,
+                        })
+                }
                 Ok((spec, options)) if matches!(spec.name, "ZoomNaked" | "ZoomNonManifold") => {
                     use mantis_kernel::solid::MeshEdgeKind;
                     let kind = if spec.name == "ZoomNaked" {
