@@ -55,19 +55,20 @@ pub fn read_ascii(bytes: &[u8]) -> Result<DxfDrawing, String> {
         if start.is(0, "EOF") {
             break;
         }
-        if !start.is(0, "SECTION") || !rest.first().is_some_and(|group| group.code == 2) {
+        if !start.is(0, "SECTION") || rest.first().is_none_or(|group| group.code != 2) {
             return Err("Expected a named DXF section.".into());
         }
         let end = rest
             .iter()
             .position(|group| group.is(0, "ENDSEC"))
             .ok_or("DXF section is missing ENDSEC.")?;
-        if rest[0].is(2, "HEADER") {
-            header = &rest[1..end];
-        } else if rest[0].is(2, "ENTITIES") {
-            if entities.replace(&rest[1..end]).is_some() {
+        match rest[0].value.to_ascii_uppercase().as_str() {
+            "HEADER" => header = &rest[1..end],
+            "ENTITIES" if entities.is_some() => {
                 return Err("DXF file contains duplicate ENTITIES sections.".into());
             }
+            "ENTITIES" => entities = Some(&rest[1..end]),
+            _ => {}
         }
         remaining = &rest[end + 1..];
     }
@@ -375,7 +376,7 @@ fn millimeters(code: u8) -> Result<f64, String> {
         1e12,
         1.495978707e14,
         9.4607304725808e18,
-        3.0856775814913673e19,
+        3.085_677_581_491_367e19,
         SURVEY_FOOT,
         SURVEY_FOOT / 12.0,
         SURVEY_FOOT * 3.0,
