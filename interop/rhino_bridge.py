@@ -213,6 +213,8 @@ def preview(geometry, warnings, name):
         if mesh is not None:
             return {"kind": "mesh", "mesh": mesh_from_rhino(mesh)}
         geometry = geometry.ToBrep()
+    elif isinstance(geometry, rhino.Surface):
+        geometry = rhino.Brep.CreateFromSurface(geometry)
     if isinstance(geometry, rhino.Brep):
         combined = rhino.Mesh()
         cached = True
@@ -224,10 +226,10 @@ def preview(geometry, warnings, name):
             combined.Append(mesh)
         if cached and len(combined.Faces):
             return {"kind": "mesh", "mesh": mesh_from_rhino(combined)}
-        # Planar B-reps can be converted and triangulated exactly by optional OCCT.
+        # The optional CAD backend can tessellate supported exact B-reps.
         try:
             import ocp_bridge
-            shape = ocp_bridge.planar_rhino_brep(geometry)
+            shape = ocp_bridge.rhino_brep(geometry)
             return {"kind": "mesh", "mesh": ocp_bridge.tessellate(shape)}
         except (ImportError, BridgeError, RuntimeError, ValueError):
             pass
@@ -310,6 +312,7 @@ def import_3dm(request):
     if document is None:
         raise BridgeError("The file is not a readable .3dm document")
     objects, warnings = [], []
+    layers = {layer.Index: layer for layer in document.Layers}
     block_budget = {"objects": MAX_OBJECTS * 4, "bytes": 16 * 1024 * 1024}
     for obj in document.Objects:
         if obj.Attributes.IsInstanceDefinitionObject:
@@ -317,7 +320,7 @@ def import_3dm(request):
         if len(objects) >= 10000:
             raise BridgeError("The document exceeds 10000 visible objects")
         attributes = obj.Attributes
-        layer = document.Layers.FindIndex(attributes.LayerIndex) if hasattr(document.Layers, "FindIndex") else document.Layers[attributes.LayerIndex]
+        layer = layers.get(attributes.LayerIndex)
         if isinstance(obj.Geometry, rhino.InstanceReference):
             geometry = block_preview(document, obj.Geometry, warnings, attributes.Name, block_budget)
         else:
