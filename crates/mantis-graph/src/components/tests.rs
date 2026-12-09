@@ -158,6 +158,7 @@ const FROZEN_TYPE_NAMES: &[&str] = &[
     "fill_mesh_hole",
     "fill_mesh_holes",
     "reduce_mesh",
+    "smooth_mesh",
     "mesh_border",
     "mesh_wireframe",
     "offset_mesh",

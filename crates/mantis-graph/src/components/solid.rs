@@ -6,7 +6,7 @@ use crate::component::{Component, PortSpec};
 use crate::value::{Value, ValueKind};
 use mantis_kernel::{
     solid::{self, BooleanOp},
-    Curve, Plane,
+    Curve, Plane, Vec3,
 };
 use std::sync::Arc;
 
@@ -92,6 +92,48 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
                     })
                     .collect::<Result<_, _>>()?;
                 Ok(vec![Value::Mesh(Arc::new(solid::join_meshes(&meshes)?))])
+            },
+        }),
+        Arc::new(FnComponent {
+            type_name: "smooth_mesh",
+            label: "Smooth Mesh",
+            category: "Surface",
+            inputs: || {
+                vec![
+                    PortSpec::item("mesh", ValueKind::Mesh),
+                    PortSpec::item_default("factor", ValueKind::Number, Value::Number(0.3)),
+                    PortSpec::item_default("steps", ValueKind::Number, Value::Number(1.0)),
+                    PortSpec::item_default(
+                        "axes",
+                        ValueKind::Vector,
+                        Value::Vector(Vec3::new(1.0, 1.0, 1.0)),
+                    ),
+                    PortSpec::item_default("fix_boundaries", ValueKind::Bool, Value::Bool(true)),
+                ]
+            },
+            outputs: mesh_output,
+            eval: |inputs, _| {
+                let mesh = util::mesh(inputs, 0, "mesh")?;
+                let factor = util::finite(inputs, 1, "factor")?;
+                let steps = util::finite(inputs, 2, "steps")?;
+                let mask = util::vector(inputs, 3, "axes")?;
+                let boundary = util::boolean(inputs, 4, "fix boundaries")?;
+                if !(1.0..=64.0).contains(&steps) || steps.fract() != 0.0 {
+                    return Err("Smooth steps must be a whole number from 1 to 64.".into());
+                }
+                let axes = [mask.x, mask.y, mask.z];
+                if axes.iter().any(|&value| !matches!(value, 0.0 | 1.0)) {
+                    return Err(
+                        "Smooth axes must use 1 to enable an axis or 0 to disable it.".into(),
+                    );
+                }
+                Ok(vec![Value::Mesh(Arc::new(solid::smooth_mesh(
+                    &mesh,
+                    factor,
+                    steps as usize,
+                    axes.map(|value| value == 1.0),
+                    boundary,
+                )?))])
             },
         }),
         Arc::new(FnComponent {
