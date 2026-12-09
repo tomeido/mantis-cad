@@ -34,6 +34,12 @@ class CompatibilityTests(unittest.TestCase):
         return ocp.brep({"operation": "box", "parameters": {
             "origin": origin or p(), "size": size or p(2, 3, 4)}})["objects"][0]
 
+    def skewed_prism(self):
+        profile = {"geometry": {"kind": "curve", "curve": {"Polyline": {
+            "points": [p(), p(2, 1), p(2, 4), p(0, 3)], "closed": True}}}}
+        return ocp.brep({"operation": "extrude_curve", "objects": [profile],
+                         "parameters": {"distance": 4, "solid": True}})["objects"][0]
+
     def fixture(self):
         document = rhino.File3dm()
         document.Settings.ModelUnitSystem = rhino.UnitSystem.Millimeters
@@ -359,7 +365,7 @@ class CompatibilityTests(unittest.TestCase):
         shape = ocp.shape_from_record(record, warnings, {"units": 4})  # millimeters -> source meters
         self.assertAlmostEqual(ocp.metrics(shape)["volume"] / 1e9, 24, places=7)
         self.assertTrue(warnings)
-        exact = self.box()
+        exact = self.skewed_prism()
         unchanged = ocp.shape_from_record(exact, [], {"units": 4})
         self.assertAlmostEqual(ocp.metrics(unchanged)["volume"], 24, places=7)
         output = self.root / "units.3dm"
@@ -1530,9 +1536,31 @@ class CompatibilityTests(unittest.TestCase):
         for actual, expected in zip(measured, (12 * math.pi, 52 * math.pi / 3, 0, 8 * math.pi**2)):
             self.assertAlmostEqual(actual["volume"], expected, delta=1e-5)
 
+    def test_export_3dm_preserves_rotated_rectangular_solid_and_rejects_skewed_prism(self):
+        box = ocp.shape_from_record(self.box(), [])
+        rotation = ocp.gp_Trsf()
+        rotation.SetRotation(ocp.gp_Ax1(ocp.gp_Pnt(4, 5, 6), ocp.gp_Dir(1, 2, 3)), math.radians(35))
+        posed = ocp.BRepBuilderAPI_Transform(box, rotation, True).Shape()
+        exported_box = ocp.shape_record(posed, "Rotated box")
+        skewed = dict(self.skewed_prism(), name="Skewed prism")
+        path = self.root / "box-and-skewed.3dm"
+        bridge.export_3dm({"path": str(path), "objects": [exported_box, skewed]})
+        document = rhino.File3dm.Read(str(path))
+        rectangle, prism = [item.Geometry for item in document.Objects]
+        self.assertIsInstance(rectangle, rhino.Brep)
+        self.assertTrue(rectangle.IsSolid)
+        self.assertEqual(len(rectangle.Faces), 6)
+        self.assertIsInstance(prism, rhino.Mesh)
+        imported = bridge.import_3dm({"path": str(path)})
+        restored = ocp.shape_from_record(imported["objects"][0], [], imported["document"])
+        properties = ocp.volume_properties(restored, centroid=True)
+        self.assertAlmostEqual(properties.Mass(), 24)
+        expected = ocp.gp_Pnt(1, 1.5, 2).Transformed(rotation)
+        self.assertAlmostEqual(properties.CentreOfMass().Distance(expected), 0)
+
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
-        bridge.export_3dm({"path": str(path), "objects": [self.box()]})
+        bridge.export_3dm({"path": str(path), "objects": [self.skewed_prism()]})
         doc = rhino.File3dm.Read(str(path))
         obj = doc.Objects[0]
         geometry, attributes = obj.Geometry, obj.Attributes
