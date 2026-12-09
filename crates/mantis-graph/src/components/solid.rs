@@ -384,7 +384,7 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             inputs: || {
                 vec![
                     PortSpec::item("mesh", ValueKind::Mesh),
-                    PortSpec::item("near", ValueKind::Vector),
+                    PortSpec::item_default("near", ValueKind::Any, Value::Null),
                     tolerance(),
                 ]
             },
