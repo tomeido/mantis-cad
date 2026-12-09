@@ -1,4 +1,4 @@
-use super::{Camera, ConstructionPlanes, ViewportPanel};
+use super::{Camera, ViewportPanel};
 use crate::workspace::{validate_construction_plane, CameraMetadataV1};
 use mantis_kernel::Plane;
 use serde::{Deserialize, Serialize};
@@ -54,9 +54,8 @@ impl NamedViewportViews {
     pub(super) fn menu_entries(
         &self,
         camera: Camera,
-        planes: &ConstructionPlanes,
+        plane: Option<Plane>,
     ) -> impl Iterator<Item = (&str, bool)> {
-        let plane = planes.get(&camera.view).copied();
         let current = CameraMetadataV1::from(camera);
         self.0.values().map(move |view| {
             (
@@ -80,6 +79,7 @@ impl ViewportPanel {
         match action.to_ascii_lowercase().as_str() {
             "save" | "update" => {
                 let update = action.eq_ignore_ascii_case("update");
+                let construction_plane = self.explicit_construction_plane();
                 let views = &mut self.named_views.0;
                 let display = if let Some(view) = views.get(&key) {
                     if !update {
@@ -105,10 +105,7 @@ impl ViewportPanel {
                     NamedViewport {
                         name: display.clone(),
                         camera: self.camera.into(),
-                        construction_plane: self
-                            .construction_planes
-                            .get(&self.camera.view)
-                            .copied(),
+                        construction_plane,
                     },
                 );
                 Ok(if update {
@@ -179,7 +176,7 @@ mod tests {
         assert_eq!(
             viewport
                 .named_views
-                .menu_entries(viewport.camera, &viewport.construction_planes)
+                .menu_entries(viewport.camera, viewport.explicit_construction_plane())
                 .next(),
             Some(("Fixture Top", true))
         );

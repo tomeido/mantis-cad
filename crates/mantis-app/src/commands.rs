@@ -648,6 +648,10 @@ const VIEW_COMMANDS: &[CommandSpec] = &[
         help: "Frame selected or visible geometry. Use Zoom Window to frame a dragged rectangle, or Zoom Factor n or Zoom Target x y z to adjust the view.",
     },
     CommandSpec {
+        name: "Plan", component: "", example: "Plan",
+        help: "Look straight down on the active construction plane in parallel projection.",
+    },
+    CommandSpec {
         name: "SetView", component: "", example: "SetView World Top",
         help: "Switch to a standard world view. Choose Top, Bottom, Front, Back, Right, Left, or Perspective.",
     },
@@ -1046,8 +1050,8 @@ impl CommandPalette {
                         selection: selection.clone(),
                         message,
                     }),
-                Ok((spec, options)) if spec.name == "SetView" => viewport
-                    .set_view_command(&options)
+                Ok((spec, options)) if matches!(spec.name, "SetView" | "Plan") => viewport
+                    .view_command(spec.name, &options)
                     .map(|message| CommandResult {
                         selection: selection.clone(),
                         message,

@@ -2575,6 +2575,7 @@ mod tests {
     fn persisted_camera_is_restored_exactly() {
         let metadata = CameraMetadataV1 {
             view: viewport::CameraView::Right,
+            plan: None,
             target: [2.0, -4.5, 9.25],
             distance: 31.0,
             yaw: -1.2,
