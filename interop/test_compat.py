@@ -2325,7 +2325,7 @@ class CompatibilityTests(unittest.TestCase):
 
         for each, degree in [(["curvature", "curvature"], 5), (["position", "curvature"], 3),
                              (["position", "position"], 1)]:
-            request = {"operation": "blend_surface_boundaries", "objects": [source, target],
+            request = {"operation": "blend_surface_boundaries_with_continuity", "objects": [source, target],
                        "parameters": {"moving_side": "u_max", "reference_side": "v_min",
                                       "reverse_reference": True, "continuities": each,
                                       "tangent_scales": [.39, .56]}}

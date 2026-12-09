@@ -1139,6 +1139,7 @@ impl CadIo {
                                     let request_operation = match operation {
                                         "edit_surface_control_point" if self.surface_control_use_uvn => "edit_surface_control_point_uvn",
                                         "match_surface_boundary" if SURFACE_MATCH_CONTINUITY[self.surface_match_continuity].0 == "curvature" => "match_surface_boundary_curvature",
+                                        "blend_surface_boundaries" if self.blend_surface_continuities != [1; 2] => "blend_surface_boundaries_with_continuity",
                                         _ => operation,
                                     };
                                     let request = json!({"operation":request_operation,"objects":objects,"document":document,"parameters":parameters});

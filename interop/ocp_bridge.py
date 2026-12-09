@@ -3364,7 +3364,7 @@ def brep(request):
         return edit_surface_control_point(inputs, parameters, warnings, request.get("document"))
     elif operation in ("match_surface_boundary", "match_surface_boundary_curvature"):
         return match_surface_boundary(inputs, parameters, warnings, request.get("document"))
-    elif operation == "blend_surface_boundaries":
+    elif operation in ("blend_surface_boundaries", "blend_surface_boundaries_with_continuity"):
         return blend_surface_boundaries(inputs, parameters, warnings, request.get("document"))
     elif operation == "insert_surface_knots":
         return insert_surface_knots(inputs, parameters, warnings, request.get("document"))
