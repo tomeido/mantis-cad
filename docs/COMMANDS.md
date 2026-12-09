@@ -40,6 +40,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 블록 관리 | `BlockManager` | 이름과 인스턴스 수를 확인하고 보이는 인스턴스를 선택하거나 정의의 이름 변경 |
 | 블록 분해 | `ExplodeBlock`, `ExplodeBlock AllBlocks GroupOutput=Yes` | 배치된 블록을 현재 위치의 개별 형상으로 분리하고 선택적으로 그룹으로 묶기 |
 | 블록 교체 | `ReplaceBlock Alternate Frame`, `ReplaceBlock Alternate Frame All=Yes` | 배치 위치, 회전, 배율을 유지하며 인스턴스가 참조하는 정의를 교체 |
+| 독립 블록 정의 | `CreateUniqueBlock Alternate Frame` | 같은 정의를 쓰는 선택 인스턴스에 독립적인 정의와 편집 기록을 복제 |
 | 메시 결합·분리 | `Join`, `JoinCopy`, `SplitDisjointMesh` | 메시를 합치고 연결되지 않은 각 조각을 다시 분리 |
 | 메시 부울 분할 | `MeshBooleanSplit` | 절단 메시 내부와 외부에 걸친 대상 부피를 두 조각으로 분리 |
 | 메시 검사 | `Check` | 열린 모서리와 잘못되거나 중복된 면을 읽기 전용으로 검사 |
@@ -389,6 +390,12 @@ MantisCAD에서 만든 블록을 `.3dm`으로 내보내면 Rhino의 블록 정�
 `All=Yes`를 붙이면 선택한 인스턴스와 같은 정의를 사용하는 숨겨지거나 잠긴
 인스턴스에도 적용합니다. 각 인스턴스의 위치, 회전, 배율과 레이어는 유지됩니다.
 [Rhino ReplaceBlock 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/block.htm#ReplaceBlock)
+
+`CreateUniqueBlock`은 같은 정의를 쓰는 선택 인스턴스의 배치를 유지하면서
+별도의 정의를 만듭니다. 이름을 생략하면 사용 가능한 복사본 이름을 붙입니다.
+새 정의의 구성 형상을 편집하면 새 정의를 사용하는 배치에 반영됩니다.
+구성 형상에 들어 있던 중첩 블록은 기존 정의를 계속 참조합니다.
+[Rhino CreateUniqueBlock 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/block.htm#CreateUniqueBlock)
 
 `JoinCopy`는 원래 곡선이나 메시의 미리보기도 남깁니다. `SplitDisjointMesh`는 공차 안에서
 같은 모서리를 공유하는 면을 묶어 각각 선택 가능한 메시로 분리합니다. 기본 공차는

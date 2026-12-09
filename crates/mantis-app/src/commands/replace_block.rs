@@ -1,4 +1,4 @@
-use super::{explode_block::was_exploded, named_block, validate_block_name, CommandResult};
+use super::{block_instance_links, named_block, validate_block_name, CommandResult};
 use crate::state::Document;
 use mantis_graph::{Evaluator, GraphOp, NodeId, ParamValue};
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,23 +31,7 @@ pub(super) fn execute(
     let target = named_block(graph, &requested)?
         .ok_or_else(|| format!("No block named '{requested}' exists in this model."))?;
     let name = graph.nodes[&target].params["label"].as_text().unwrap();
-    let links: BTreeMap<_, _> = graph
-        .edges
-        .iter()
-        .filter(|edge| {
-            edge.from.1 == 0
-                && edge.to.1 == 0
-                && graph
-                    .nodes
-                    .get(&edge.from.0)
-                    .is_some_and(|node| node.type_name == "block_definition")
-                && graph
-                    .nodes
-                    .get(&edge.to.0)
-                    .is_some_and(|node| node.type_name == "block_instance" && !was_exploded(node))
-        })
-        .map(|edge| (edge.to.0, edge.from.0))
-        .collect();
+    let links: BTreeMap<_, _> = block_instance_links(graph).collect();
     let selection: BTreeSet<_> = selection
         .iter()
         .copied()
