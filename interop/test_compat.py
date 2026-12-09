@@ -1463,6 +1463,48 @@ class CompatibilityTests(unittest.TestCase):
         self.assertEqual(unavailable["objects"], [])
         self.assertTrue(any("no closed volume" in warning for warning in unavailable["warnings"]))
 
+    def test_export_3dm_writes_editable_analytic_solids_in_document_units(self):
+        cylinder, = ocp.brep({"operation": "cylinder", "parameters": {
+            "origin": p(1, 2, 3), "direction": p(1, 0, 0), "radius": 2, "height": 4}})["objects"]
+        sphere, = ocp.brep({"operation": "sphere", "parameters": {"center": p(10, 0, 0), "radius": 3}})["objects"]
+        path = self.root / "analytic-solids.3dm"
+        exported = bridge.export_3dm({"path": str(path), "objects": [cylinder, sphere], "document": {"units": 4}})
+        self.assertFalse(any("Rhino mesh" in warning for warning in exported["warnings"]))
+        document = rhino.File3dm.Read(str(path))
+        self.assertEqual(document.Settings.ModelUnitSystem, rhino.UnitSystem.Meters)
+        native_cylinder, native_sphere = [item.Geometry for item in document.Objects]
+        for geometry in (native_cylinder, native_sphere):
+            self.assertIsInstance(geometry, rhino.Brep)
+            self.assertTrue(geometry.IsSolid)
+        self.assertAlmostEqual(native_cylinder.GetBoundingBox().Min.X, .001)
+        self.assertAlmostEqual(native_cylinder.GetBoundingBox().Max.X, .005)
+        self.assertAlmostEqual(native_sphere.GetBoundingBox().Max.X, .013)
+        imported = bridge.import_3dm({"path": str(path)})
+        volumes = [ocp.metrics(ocp.shape_from_record(record, [], imported["document"]))["volume"]
+                   for record in imported["objects"]]
+        for actual, expected in zip(volumes, (16 * math.pi, 36 * math.pi)):
+            self.assertAlmostEqual(actual, expected, places=6)
+
+    def test_export_3dm_keeps_complete_cylinder_open_and_partial_trim_on_mesh_fallback(self):
+        from OCP.GeomAbs import GeomAbs_Cylinder
+
+        lateral_faces = []
+        for sweep in (math.tau, math.pi):
+            model = ocp.BRepPrimAPI_MakeCylinder(2, 4, sweep).Shape()
+            lateral_faces.append(next(face for face in ocp.explore(model, ocp.TopAbs_FACE)
+                                      if ocp.BRepAdaptor_Surface(ocp.TopoDS.Face_s(face)).GetType() == GeomAbs_Cylinder))
+        records = [ocp.shape_record(face, name) for face, name in zip(lateral_faces, ("Open", "Partial"))]
+        path = self.root / "open-and-partial.3dm"
+        exported = bridge.export_3dm({"path": str(path), "objects": records})
+        self.assertTrue(any("Partial: exported as a Rhino mesh" in warning for warning in exported["warnings"]))
+        document = rhino.File3dm.Read(str(path))
+        complete, partial = [item.Geometry for item in document.Objects]
+        self.assertIsInstance(complete, rhino.Brep)
+        self.assertFalse(complete.IsSolid)
+        self.assertIsInstance(partial, rhino.Mesh)
+        imported = bridge.import_3dm({"path": str(path)})
+        self.assertEqual(imported["objects"][1]["source"]["data"], records[1]["source"]["data"])
+
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
         bridge.export_3dm({"path": str(path), "objects": [self.box()]})
