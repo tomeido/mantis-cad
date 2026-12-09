@@ -773,6 +773,74 @@ class CompatibilityTests(unittest.TestCase):
         self.assertTrue(any("Nonplanar" in warning for warning in result["warnings"]))
         self.assertTrue(any("Object 2" in warning for warning in result["warnings"]))
 
+    def test_duplicate_brep_edges_preserves_trimmed_conics_and_reuses_the_curves(self):
+        from OCP.BRepAdaptor import BRepAdaptor_Curve
+        from OCP.GeomAbs import GeomAbs_Circle
+
+        cylinder = ocp.BRepPrimAPI_MakeCylinder(2., 3., math.pi / 2).Shape()
+        placement = ocp.gp_Trsf()
+        placement.SetTranslation(ocp.gp_Vec(4, 5, 6))
+        cylinder = ocp.BRepBuilderAPI_Transform(cylinder, placement, False).Shape()
+        request = {"operation": "duplicate_edges", "objects": [ocp.shape_record(cylinder, "Sector")]}
+        recovered = ocp.shape_from_record(request["objects"][0], [])
+        for index, edge in enumerate(ocp.unique_edges(recovered)):
+            adaptor = BRepAdaptor_Curve(edge)
+            if adaptor.GetType() == GeomAbs_Circle:
+                break
+        else:
+            self.fail("The test sector has no circular edge")
+        result = ocp.brep(dict(request, parameters={"edges": [index, index]}))
+        duplicated, = result["objects"]
+        geometry = duplicated["geometry"]
+        self.assertEqual(geometry["kind"], "curve")
+        curve = bridge.curve_to_rhino(geometry["curve"])
+        self.assertFalse(curve.IsClosed)
+        for fraction in (0, 0.17, 0.49, 0.87, 1):
+            t = curve.Domain.T0 + fraction * (curve.Domain.T1 - curve.Domain.T0)
+            point = curve.PointAt(t)
+            self.assertAlmostEqual(math.hypot(point.X - 4, point.Y - 5), 2)
+        parameter = (adaptor.LastParameter() if edge.Orientation() == ocp.TopAbs_REVERSED
+                     else adaptor.FirstParameter())
+        start = adaptor.Value(parameter)
+        self.assertAlmostEqual(curve.PointAtStart.X, start.X())
+        self.assertAlmostEqual(curve.PointAtStart.Y, start.Y())
+        self.assertAlmostEqual(curve.PointAtStart.Z, start.Z())
+        extrusion = ocp.brep({"operation": "extrude_curve", "objects": [duplicated],
+                              "parameters": {"distance": 2}})
+        self.assertAlmostEqual(extrusion["metrics"]["area"], 2 * math.pi, places=5)
+
+    def test_duplicate_brep_edges_copies_lines_and_checks_indices(self):
+        request = {"operation": "duplicate_edges", "objects": [self.box()]}
+        result = ocp.brep(request)
+        lines = [record["geometry"]["curve"]["Line"] for record in result["objects"]]
+        self.assertEqual(len(lines), 12)
+        lengths = [math.dist(common.xyz(line["a"]), common.xyz(line["b"])) for line in lines]
+        self.assertCountEqual(lengths, [2.] * 4 + [3.] * 4 + [4.] * 4)
+        with self.assertRaisesRegex(common.BridgeError, "index is outside"):
+            ocp.brep(dict(request, parameters={"edges": [12]}))
+        with self.assertRaisesRegex(common.BridgeError, "requires one object"):
+            ocp.brep(dict(request, objects=[]))
+        sphere, = ocp.brep({"operation": "sphere"})["objects"]
+        result = ocp.brep(dict(request, objects=[sphere]))
+        self.assertEqual(len(result["objects"]), 1)
+        self.assertEqual(len(result["warnings"]), 2)
+        self.assertTrue(all("degenerate boundary" in warning for warning in result["warnings"]))
+
+    def test_duplicate_brep_full_rim_extrudes_to_the_expected_cylinder(self):
+        cylinder = ocp.brep({"operation": "cylinder", "parameters": {"radius": 2, "height": 3}})
+        edges = ocp.brep({"operation": "duplicate_edges", "objects": cylinder["objects"]})
+        rims = [edge for edge in edges["objects"] if "Nurbs" in edge["geometry"]["curve"]]
+        self.assertEqual(len(rims), 2)
+        destination = self.root / "cylinder-rims.3dm"
+        bridge.export_3dm({"path": str(destination), "objects": rims})
+        restored = bridge.import_3dm({"path": str(destination)})
+        for rim in restored["objects"]:
+            result = ocp.brep({"operation": "extrude_curve", "objects": [rim],
+                               "parameters": {"distance": 2, "solid": True},
+                               "document": restored["document"]})
+            self.assertAlmostEqual(result["metrics"]["volume"], 8 * math.pi, delta=1e-6)
+            self.assertAlmostEqual(result["metrics"]["area"], 16 * math.pi, delta=1e-5)
+
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
         bridge.export_3dm({"path": str(path), "objects": [self.box()]})
