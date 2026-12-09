@@ -1167,6 +1167,39 @@ class CompatibilityTests(unittest.TestCase):
             self.assertAlmostEqual(point.Z, 1)
             self.assertAlmostEqual(math.hypot(point.X, point.Y), math.sqrt(3))
 
+    def test_brep_pull_points_and_curves_follow_cylindrical_face_normals(self):
+        from OCP.GeomAbs import GeomAbs_Cylinder
+
+        cylinder, = ocp.brep({"operation": "cylinder", "parameters": {"radius": 2, "height": 4}})["objects"]
+        source_point = {"geometry": {"kind": "point", "point": p(.003, .001, .002)}}
+        source_curve = {"geometry": {"kind": "curve", "curve": {"Line": {
+            "a": p(.003, .001, .001), "b": p(.001, .003, .003)}}}}
+        shape = ocp.shape_from_record(cylinder, [])
+        face_index = next(index for index, face in enumerate(ocp.explore(shape, ocp.TopAbs_FACE))
+                          if ocp.BRepAdaptor_Surface(ocp.TopoDS.Face_s(face)).GetType() == GeomAbs_Cylinder)
+        request = {"operation": "pull_to_brep", "document": {"units": 4},
+                   "objects": [cylinder, source_point, source_curve], "parameters": {"face_index": face_index}}
+        point, curve = [record["geometry"] for record in ocp.brep(request)["objects"]]
+        target = (6 / math.sqrt(10), 2 / math.sqrt(10), 2)
+        self.assertLess(math.dist(common.xyz(point["point"]), target), 1e-10)
+        native = bridge.curve_to_rhino(curve["curve"])
+        for fraction in (0.0, 0.23, 0.61, 1.0):
+            position = native.PointAt(native.Domain.T0 + fraction * (native.Domain.T1 - native.Domain.T0))
+            self.assertAlmostEqual(math.hypot(position.X, position.Y), 2, delta=1e-5)
+            self.assertAlmostEqual(position.Z, 1 + 2 * fraction, delta=1e-6)
+        with self.assertRaisesRegex(common.BridgeError, "face index"):
+            ocp.brep(dict(request, parameters={"face_index": 99}))
+
+    def test_brep_pull_clips_curves_to_trimmed_faces(self):
+        plane = ocp.gp_Pln(ocp.gp_Pnt(), ocp.gp_Dir(0, 0, 1))
+        face = ocp.BRepBuilderAPI_MakeFace(plane, -1, 1, -1, 1).Face()
+        line = {"geometry": {"kind": "curve", "curve": {"Line": {"a": p(-2, 0, 2), "b": p(2, 0, 2)}}}}
+        request = {"operation": "pull_to_brep", "objects": [ocp.shape_record(face, "Face"), line]}
+        record, = ocp.brep(request)["objects"]
+        corner = bridge.curve_to_rhino(record["geometry"]["curve"])
+        self.assertAlmostEqual(corner.PointAtStart.DistanceTo(rhino.Point3d(-1, 0, 0)), 0)
+        self.assertAlmostEqual(corner.PointAtEnd.DistanceTo(rhino.Point3d(1, 0, 0)), 0)
+
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
         bridge.export_3dm({"path": str(path), "objects": [self.box()]})
