@@ -1200,6 +1200,51 @@ class CompatibilityTests(unittest.TestCase):
         self.assertAlmostEqual(corner.PointAtStart.DistanceTo(rhino.Point3d(-1, 0, 0)), 0)
         self.assertAlmostEqual(corner.PointAtEnd.DistanceTo(rhino.Point3d(1, 0, 0)), 0)
 
+    def test_brep_extract_isocurves_respects_trims_and_direction(self):
+        plane = ocp.gp_Pln(ocp.gp_Pnt(), ocp.gp_Dir(0, 0, 1))
+        outer = ocp.BRepBuilderAPI_MakeFace(plane, -3, 3, -3, 3).Face()
+        hole = ocp.BRepBuilderAPI_MakeFace(plane, -1, 1, -1, 1).Face()
+        ring = ocp.BRepAlgoAPI_Cut(outer, hole).Shape()
+        request = {"operation": "extract_isocurves", "objects": [ocp.shape_record(ring, "Ring")],
+                   "parameters": {"iso_direction": "u", "v": .5}}
+
+        def endpoints(result):
+            curves = [item["geometry"]["curve"]["Line"] for item in result["objects"]]
+            self.assertTrue(all(point["y"] == point["z"] == 0 for curve in curves for point in curve.values()))
+            return [tuple(sorted(point["x"] for point in curve.values())) for curve in curves]
+
+        self.assertCountEqual(endpoints(ocp.brep(request)), [(-3, -1), (1, 3)])
+        self.assertEqual(endpoints(ocp.brep(dict(request, parameters=dict(request["parameters"], ignore_trims=True)))),
+                         [(-3, 3)])
+        with self.assertRaisesRegex(common.BridgeError, "between 0 and 1"):
+            ocp.brep(dict(request, parameters=dict(request["parameters"], v=1.1)))
+
+    def test_brep_extract_isocurves_preserves_closed_exact_curves_on_nurbs_surface(self):
+        from OCP.GeomAbs import GeomAbs_Cylinder
+
+        cylinder = ocp.BRepPrimAPI_MakeCylinder(2, 4).Shape()
+        wall = next(ocp.TopoDS.Face_s(face) for face in ocp.explore(cylinder, ocp.TopAbs_FACE)
+                    if ocp.BRepAdaptor_Surface(ocp.TopoDS.Face_s(face)).GetType() == GeomAbs_Cylinder)
+        surface = ocp.BRepBuilderAPI_NurbsConvert(wall, True).Shape()
+        request = {"operation": "extract_isocurves", "objects": [ocp.shape_record(surface, "NURBS cylinder")],
+                   "parameters": {"iso_direction": "both", "u": .25, "v": .3}}
+        records = ocp.brep(request)["objects"]
+        self.assertEqual([record["name"] for record in records], ["U isocurve", "V isocurve"])
+        circle, upright = [bridge.curve_to_rhino(record["geometry"]["curve"]) for record in records]
+        self.assertTrue(circle.IsClosed)
+        for fraction in (0.0, 0.27, 0.63):
+            position = circle.PointAt(circle.Domain.T0 + fraction * (circle.Domain.T1 - circle.Domain.T0))
+            self.assertAlmostEqual(math.hypot(position.X, position.Y), 2)
+            self.assertAlmostEqual(position.Z, 1.2)
+        self.assertCountEqual([upright.PointAtStart.Z, upright.PointAtEnd.Z], [0, 4])
+
+    def test_brep_extract_isocurves_omits_collapsed_curve_at_sphere_pole(self):
+        sphere = ocp.brep({"operation": "sphere", "parameters": {"radius": 2}})["objects"]
+        request = {"operation": "extract_isocurves", "objects": sphere, "parameters": {"v": 1}}
+        result = ocp.brep(request)
+        self.assertEqual([record["name"] for record in result["objects"]], ["V isocurve"])
+        self.assertIn("The U isocurve collapses at this parameter", result["warnings"])
+
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
         bridge.export_3dm({"path": str(path), "objects": [self.box()]})
