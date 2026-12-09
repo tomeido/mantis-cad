@@ -1886,6 +1886,28 @@ class CompatibilityTests(unittest.TestCase):
         with self.assertRaisesRegex(common.BridgeError, "below its control-point count"):
             ocp.brep(dict(request, parameters={"counts": [3, 2], "degrees": [3, 1]}))
 
+    def test_surface_through_point_grid_interpolates_every_input_sample(self):
+        coordinates = [p(x, y, x*x/4 + y*y/3) for y in (0, 1, 3) for x in (0, 2, 5)]
+        points = [{"geometry": {"kind": "point", "point": coordinate}} for coordinate in coordinates]
+        request = {"operation": "surface_through_point_grid", "objects": points, "parameters": {"counts": [3, 3]}}
+        record, = ocp.brep(request)["objects"]
+        face = ocp.TopoDS.Face_s(ocp.decode_shape(record["source"]["data"]))
+        surface = ocp.BRep_Tool.Surface_s(face)
+        self.assertEqual((surface.UDegree(), surface.VDegree()), (3, 3))
+        for index, expected in enumerate(coordinates):
+            v, u = divmod(index, 3)
+            self.assertLess(surface.Value(u / 2, v / 2).Distance(ocp.gp_Pnt(*common.xyz(expected))), 1e-12)
+
+        path = self.root / "surface-through-points.3dm"
+        bridge.export_3dm({"path": str(path), "objects": [record]})
+        patch = rhino.File3dm.Read(str(path)).Objects[0].Geometry
+        self.assertIsInstance(patch, rhino.Brep)
+        for index, expected in enumerate(coordinates):
+            v, u = divmod(index, 3)
+            self.assertLess(patch.Faces[0].PointAt(u / 2, v / 2).DistanceTo(rhino.Point3d(*common.xyz(expected))), 1e-12)
+        with self.assertRaisesRegex(common.BridgeError, "Select 9 points"):
+            ocp.brep(dict(request, objects=points[:-1]))
+
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
         bridge.export_3dm({"path": str(path), "objects": [self.skewed_prism()]})

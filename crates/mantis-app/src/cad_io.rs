@@ -370,7 +370,7 @@ impl CadIo {
                             ("elevate_surface_degree", "Increase Surface Degree"), ("elevate_curve_degree", "Increase Curve Degree"),
                             ("remove_curve_knot", "Remove Curve Knot"), ("remove_surface_knots", "Remove Surface Knots"),
                             ("reorient_surface", "Surface Direction"), ("surface_from_corners", "Surface from Corners"),
-                            ("surface_control_point_grid", "Control Point Grid")];
+                            ("surface_control_point_grid", "Control Point Grid"), ("surface_through_point_grid", "Surface through Point Grid")];
                         const SWEEP_TRANSITIONS: &[(&str, &str)] = &[
                             ("miter", "Miter"), ("round", "Round"), ("transformed", "Transformed")
                         ];
@@ -724,15 +724,17 @@ impl CadIo {
                             });
                             ui.checkbox(&mut self.refine_copy, "Keep original visible");
                         }
-                        if operation == "surface_control_point_grid" {
+                        if matches!(operation, "surface_control_point_grid" | "surface_through_point_grid") {
                             for (axis, (count, degree)) in ["U points", "V points"].into_iter()
                                 .zip(self.grid_counts.iter_mut().zip(&mut self.grid_degrees)) {
                                 ui.horizontal(|ui| {
                                     ui.label(axis);
                                     ui.add(egui::DragValue::new(count).range(2..=10_000));
-                                    ui.label("Degree");
-                                    let maximum = (*count - 1).min(25);
-                                    ui.add(egui::DragValue::new(degree).range(1..=maximum));
+                                    if operation == "surface_control_point_grid" {
+                                        ui.label("Degree");
+                                        let maximum = (*count - 1).min(25);
+                                        ui.add(egui::DragValue::new(degree).range(1..=maximum));
+                                    }
                                 });
                             }
                             ui.checkbox(&mut self.grid_keep_points, "Keep input points visible");
@@ -766,6 +768,7 @@ impl CadIo {
                             "reorient_surface" => "Select a standalone NURBS face to change its UV directions or flip its normal.",
                             "surface_from_corners" => "Select three or four point nodes in boundary order. Nodes are read top to bottom, then left to right.",
                             "surface_control_point_grid" => "Arrange the selected point nodes in rows. U runs across each row, V down the rows.",
+                            "surface_through_point_grid" => "Arrange the selected points in rows. The surface passes through each point.",
                             "untrim_holes" => "Select one B-rep to create a face with selected holes removed.",
                             "extract_surfaces" => "Select one B-rep. Turning off Copy faces separates the faces from the original.",
                             "pipe_curves" => "Select one or more rail curves to create pipes.",
@@ -880,9 +883,11 @@ impl CadIo {
                                         parameters["tolerance"] = json!(self.knot_tolerance);
                                     } else if operation == "reorient_surface" {
                                         parameters["surface_direction"] = json!(SURFACE_DIRECTIONS[self.surface_direction].0);
-                                    } else if operation == "surface_control_point_grid" {
+                                    } else if matches!(operation, "surface_control_point_grid" | "surface_through_point_grid") {
                                         parameters["counts"] = json!(self.grid_counts);
-                                        parameters["degrees"] = json!(self.grid_degrees);
+                                        if operation == "surface_control_point_grid" {
+                                            parameters["degrees"] = json!(self.grid_degrees);
+                                        }
                                     }
                                     let request = json!({"operation":operation,"objects":objects,"document":document,"parameters":parameters});
                                     let hide_input = match operation {
@@ -895,7 +900,7 @@ impl CadIo {
                                         "sweep_one" | "sweep_two" => !self.sweep_keep_input,
                                         "cap_planar_holes" => !self.cap_keep_input,
                                         "extract_surfaces" => !self.extract_copy,
-                                        "surface_control_point_grid" => !self.grid_keep_points,
+                                        "surface_control_point_grid" | "surface_through_point_grid" => !self.grid_keep_points,
                                         "transform_brep" => !self.transform_copy,
                                         "insert_surface_knots" | "elevate_surface_degree" | "elevate_curve_degree"
                                             | "remove_curve_knot" | "remove_surface_knots" | "reorient_surface" => !self.refine_copy,
