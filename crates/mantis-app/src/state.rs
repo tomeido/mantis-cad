@@ -1128,8 +1128,6 @@ mod tests {
 
     #[test]
     fn last_model_edit_follows_batches_and_geometry_dependencies_across_history() {
-        use mantis_graph::{InPort, OutPort};
-
         let mut d = doc("selection history");
         let points = BTreeSet::from([nid(1), nid(2)]);
         d.apply_ops(
@@ -1152,12 +1150,12 @@ mod tests {
                 pos: (0.0, 0.0),
             },
             GraphOp::Connect {
-                from: OutPort(nid(1), 0),
-                to: InPort(nid(3), 0),
+                from: (nid(1), 0),
+                to: (nid(3), 0),
             },
             GraphOp::Connect {
-                from: OutPort(nid(2), 0),
-                to: InPort(nid(3), 1),
+                from: (nid(2), 0),
+                to: (nid(3), 1),
             },
         ])
         .unwrap();
