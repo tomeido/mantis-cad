@@ -1854,6 +1854,38 @@ class CompatibilityTests(unittest.TestCase):
         with self.assertRaisesRegex(common.BridgeError, "must be distinct"):
             ocp.brep(dict(request, objects=[origin, right, upper, origin]))
 
+    def test_surface_control_point_grid_builds_editable_nurbs_with_independent_degrees(self):
+        def control(x, y, z):
+            return {"geometry": {"kind": "point", "point": p(x, y, z)}}
+
+        controls = [control(x, y, z) for y in (0, 2) for x, z in ((0, 0), (2, 2), (4, 0))]
+        request = {"operation": "surface_control_point_grid", "objects": controls,
+                   "parameters": {"counts": [3, 2], "degrees": [2, 1]}}
+        object_record, = ocp.brep(request)["objects"]
+        face = ocp.TopoDS.Face_s(ocp.decode_shape(object_record["source"]["data"]))
+        surface = ocp.BRep_Tool.Surface_s(face)
+        self.assertEqual((surface.NbUPoles(), surface.NbVPoles()), (3, 2))
+        self.assertAlmostEqual(surface.Value(.5, .5).Distance(ocp.gp_Pnt(2, 1, 1)), 0)
+        self.assertAlmostEqual(surface.Pole(2, 2).Distance(ocp.gp_Pnt(2, 2, 2)), 0)
+
+        path = self.root / "control-point-grid.3dm"
+        bridge.export_3dm({"path": str(path), "objects": [object_record]})
+        geometry = rhino.File3dm.Read(str(path)).Objects[0].Geometry
+        self.assertIsInstance(geometry, rhino.Brep)
+        saved = geometry.Faces[0].ToNurbsSurface()
+        self.assertEqual((saved.OrderU, saved.OrderV), (3, 2))
+        self.assertAlmostEqual(saved.PointAt(.5, .5).DistanceTo(rhino.Point3d(2, 1, 1)), 0)
+
+        wider = [control(x, y, z) for y in (0, 2) for x, z in ((0, 0), (1, 2), (3, 2), (4, 0))]
+        wider_record, = ocp.brep(dict(request, objects=wider, parameters={"counts": [4, 2], "degrees": [2, 1]}))["objects"]
+        wider_face = ocp.TopoDS.Face_s(ocp.decode_shape(wider_record["source"]["data"]))
+        wider_surface = ocp.BRep_Tool.Surface_s(wider_face)
+        self.assertEqual(list(wider_surface.UKnots()), [0, .5, 1])
+        with self.assertRaisesRegex(common.BridgeError, "Select 6 points"):
+            ocp.brep(dict(request, objects=controls[:-1]))
+        with self.assertRaisesRegex(common.BridgeError, "below its control-point count"):
+            ocp.brep(dict(request, parameters={"counts": [3, 2], "degrees": [3, 1]}))
+
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
         bridge.export_3dm({"path": str(path), "objects": [self.skewed_prism()]})

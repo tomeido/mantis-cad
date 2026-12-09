@@ -1119,15 +1119,20 @@ def reorient_surface(inputs, parameters, warnings, document):
     return refined_nurbs_result(face, surface, inputs[0], parameters, warnings)
 
 
-def surface_from_corners(inputs):
-    if len(inputs) not in (3, 4):
-        raise BridgeError("Surface from Corners requires three or four points")
-    corners = []
+def surface_input_points(inputs, operation):
+    points = []
     for record in inputs:
         geometry = record.get("geometry", {})
         if geometry.get("kind") != "point":
-            raise BridgeError("Surface from Corners requires point objects")
-        corners.append(gp_Pnt(*xyz(geometry["point"])))
+            raise BridgeError(f"{operation} requires point objects")
+        points.append(gp_Pnt(*xyz(geometry["point"])))
+    return points
+
+
+def surface_from_corners(inputs):
+    if len(inputs) not in (3, 4):
+        raise BridgeError("Surface from Corners requires three or four points")
+    corners = surface_input_points(inputs, "Surface from Corners")
     tolerance = Precision.Confusion_s()
     if any(a.Distance(b) <= tolerance for a, b in combinations(corners, 2)):
         raise BridgeError("The surface corners must be distinct")
@@ -1156,6 +1161,40 @@ def surface_from_corners(inputs):
         raise BridgeError("The three corners must enclose a nonzero area")
     if not face.IsDone() or surface_area(face.Face()) <= tolerance**2:
         raise BridgeError("The corners must enclose a surface with nonzero area")
+    return valid(face.Face())
+
+
+def surface_control_point_grid(inputs, parameters):
+    counts = parameters.get("counts", [4, 4])
+    if not isinstance(counts, list) or len(counts) != 2 or any(type(count) is not int or count < 2 for count in counts):
+        raise BridgeError("Control Point Grid requires at least two control points in each direction")
+    nu, nv = counts
+    if len(inputs) != nu * nv:
+        raise BridgeError(f"Select {nu * nv} points for the {nu} by {nv} control grid")
+    degrees = parameters.get("degrees", [min(3, count - 1) for count in counts])
+    maximum = Geom_BSplineSurface.MaxDegree_s()
+    if not isinstance(degrees, list) or len(degrees) != 2 or any(
+            type(degree) is not int or not 1 <= degree <= min(maximum, count - 1)
+            for count, degree in zip(counts, degrees)):
+        raise BridgeError("Each grid degree must be a positive integer below its control-point count")
+
+    def clamped_knots(count, degree):
+        spans = count - degree
+        return spline_knots([0.] * (degree + 1) + [i / spans for i in range(1, spans)] + [1.] * (degree + 1))
+
+    points = surface_input_points(inputs, "Control Point Grid")
+    poles = TColgp_Array2OfPnt(1, nu, 1, nv)
+    for index, point in enumerate(points):
+        v, u = divmod(index, nu)
+        poles.SetValue(u + 1, v + 1, point)
+    pu, pv = degrees
+    uk, um = clamped_knots(nu, pu)
+    vk, vm = clamped_knots(nv, pv)
+    surface = Geom_BSplineSurface(poles, uk, vk, um, vm, pu, pv, False, False)
+    tolerance = Precision.Confusion_s()
+    face = BRepBuilderAPI_MakeFace(surface, tolerance)
+    if not face.IsDone() or surface_area(face.Face()) <= tolerance**2:
+        raise BridgeError("The control grid must enclose a surface with nonzero area")
     return valid(face.Face())
 
 
@@ -2568,6 +2607,8 @@ def brep(request):
         return reorient_surface(inputs, parameters, warnings, request.get("document"))
     elif operation == "surface_from_corners":
         shape = surface_from_corners(inputs)
+    elif operation == "surface_control_point_grid":
+        shape = surface_control_point_grid(inputs, parameters)
     elif operation == "untrim_holes":
         return untrim_face_holes(inputs, parameters, warnings, request.get("document"))
     elif operation == "extract_surfaces":
