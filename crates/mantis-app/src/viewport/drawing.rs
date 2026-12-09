@@ -286,8 +286,9 @@ impl Draw {
 #[derive(Default)]
 pub(super) struct Drawing {
     pub tool: Tool,
-    snap: Snap,
     snap_targets: Vec<SnapTarget>,
+    curve_targets: Vec<SnapTarget>,
+    mesh_edges: Vec<SnapTarget>,
     intersection_snaps: IntersectionSnaps,
     points: Vec<Vec3>,
     transform_sources: BTreeSet<NodeId>,
@@ -367,75 +368,67 @@ impl Drawing {
             }
             if self.tool == Tool::Select {
                 self.snap_targets.clear();
+                self.curve_targets.clear();
+                self.mesh_edges.clear();
                 self.intersection_snaps = IntersectionSnaps::default();
             }
         }
         if self.tool != Tool::Select {
-            let previous_snap = self.snap;
+            let previous_modes = settings.snap_modes;
             let previous_locked = settings.snap_to_locked;
-            let selected = match self.snap {
-                Snap::Off => "Snap off",
-                Snap::Grid => "Snap to grid",
-                _ if settings.object_snaps_disabled => "Object snaps suspended",
-                Snap::Endpoints => "Snap to endpoints",
-                Snap::Midpoints => "Snap to midpoints",
-                Snap::Centers => "Snap to centers",
-                Snap::Quadrants => "Snap to quadrants",
-                Snap::Vertices => "Snap to mesh vertices",
-                Snap::MeshEdges => "Snap to mesh edges",
-                Snap::Intersections => "Snap to intersections",
-                Snap::NearCurves => "Snap along curves",
-                Snap::Perpendicular => "Snap perpendicular to curves",
-                Snap::Tangent => "Snap tangent to curves",
+            let mut modes = previous_modes.active();
+            let first = modes.next().unwrap_or_default();
+            let selected = if settings.object_snaps_disabled
+                && previous_modes.active().any(|mode| mode != Snap::Grid)
+            {
+                "Object snaps suspended"
+            } else if modes.next().is_some() {
+                "Multiple snaps"
+            } else {
+                first.description()
             };
             egui::ComboBox::from_id_salt("viewport_snap")
                 .selected_text(selected)
                 .height(280.0)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.snap, Snap::Off, "Off");
-                    ui.selectable_value(&mut self.snap, Snap::Grid, "Grid");
-                    ui.selectable_value(
-                        &mut self.snap,
-                        Snap::Endpoints,
-                        "Points and curve endpoints",
-                    )
-                    .on_hover_text(
-                        "Snap to points, segment ends, polyline corners, and closed curve seams",
-                    );
-                    ui.selectable_value(&mut self.snap, Snap::Midpoints, "Curve midpoints");
-                    ui.selectable_value(&mut self.snap, Snap::Centers, "Curve centers");
-                    ui.selectable_value(&mut self.snap, Snap::Quadrants, "Curve quadrants");
-                    ui.selectable_value(&mut self.snap, Snap::Vertices, "Mesh vertices");
-                    ui.selectable_value(&mut self.snap, Snap::MeshEdges, "Near mesh edges");
-                    ui.selectable_value(&mut self.snap, Snap::Intersections, "Curve intersections");
-                    ui.selectable_value(&mut self.snap, Snap::NearCurves, "Near curves");
-                    ui.selectable_value(
-                        &mut self.snap,
-                        Snap::Perpendicular,
-                        "Perpendicular to curves",
-                    )
-                    .on_hover_text(
-                        "Snap the next pick perpendicular to a curve from the previous point",
-                    );
-                    ui.selectable_value(&mut self.snap, Snap::Tangent, "Tangent to curves")
-                        .on_hover_text(
-                            "Snap the next pick tangent to a smooth curve from the previous point",
-                        );
+                    if ui.selectable_label(settings.snap_modes.is_empty(), "Off").clicked() {
+                        settings.snap_modes = Default::default();
+                    }
+                    for mode in Snap::MODES {
+                        let mut enabled = settings.snap_modes.contains(mode);
+                        let response = ui.checkbox(&mut enabled, mode.label());
+                        if response.changed() {
+                            settings.snap_modes.set(mode, enabled);
+                        }
+                        match mode {
+                            Snap::Endpoints => response.on_hover_text(
+                                "Snap to points, segment ends, polyline corners, and closed curve seams",
+                            ),
+                            Snap::Perpendicular => response.on_hover_text(
+                                "Snap the next pick perpendicular to a curve from the previous point",
+                            ),
+                            Snap::Tangent => response.on_hover_text(
+                                "Snap the next pick tangent to a smooth curve from the previous point",
+                            ),
+                            _ => response,
+                        };
+                    }
                     ui.separator();
                     ui.checkbox(&mut settings.project_object_snaps, "Project to CPlane")
                         .on_hover_text("Place object snaps on the active construction plane");
                     ui.checkbox(&mut settings.object_snaps_disabled, "Suspend object snaps")
                         .on_hover_text(
-                            "Keep the chosen snap mode. Hold Alt to reverse temporarily.",
+                            "Keep the chosen object snaps. Hold Alt to reverse temporarily.",
                         );
                     ui.checkbox(&mut settings.snap_to_locked, "Snap to locked objects")
                         .on_hover_text("Use locked geometry as a drawing reference");
                 });
-            if self.snap != previous_snap
+            if settings.snap_modes != previous_modes
                 || previous_tool == Tool::Select
                 || settings.snap_to_locked != previous_locked
             {
-                self.refresh_snaps(items, plane, settings.snap_to_locked);
+                self.refresh_snaps(items, plane, *settings);
             }
         }
         if self.tool == Tool::SetPoint {
@@ -459,31 +452,59 @@ impl Drawing {
         }
     }
 
-    pub fn refresh_snaps(&mut self, items: &[SceneItem], plane: Plane, include_locked: bool) {
-        if self.tool != Tool::Select {
-            let unlocked;
-            let items = if include_locked || matches!(self.snap, Snap::Off | Snap::Grid) {
-                items
-            } else {
-                unlocked = items
-                    .iter()
-                    .filter(|item| !item.locked)
-                    .cloned()
-                    .collect::<Vec<_>>();
-                &unlocked
-            };
-            self.snap_targets = snapping::targets(self.snap, items, plane);
-            if self.snap == Snap::Intersections {
-                self.intersection_snaps.refresh(items);
-            } else {
-                self.intersection_snaps = IntersectionSnaps::default();
-            }
+    pub fn refresh_snaps(&mut self, items: &[SceneItem], plane: Plane, settings: DrawingSettings) {
+        if self.tool == Tool::Select {
+            return;
+        }
+        let modes = settings.snap_modes;
+        let unlocked;
+        let items = if settings.snap_to_locked || !modes.active().any(|mode| mode != Snap::Grid) {
+            items
+        } else {
+            unlocked = items
+                .iter()
+                .filter(|item| !item.locked)
+                .cloned()
+                .collect::<Vec<_>>();
+            &unlocked
+        };
+        self.snap_targets = modes
+            .active()
+            .filter(|mode| {
+                matches!(
+                    mode,
+                    Snap::Endpoints
+                        | Snap::Midpoints
+                        | Snap::Centers
+                        | Snap::Quadrants
+                        | Snap::Vertices
+                )
+            })
+            .flat_map(|mode| snapping::targets(mode, items, plane))
+            .collect();
+        self.curve_targets = if [Snap::NearCurves, Snap::Perpendicular, Snap::Tangent]
+            .into_iter()
+            .any(|mode| modes.contains(mode))
+        {
+            snapping::targets(Snap::NearCurves, items, plane)
+        } else {
+            Vec::new()
+        };
+        self.mesh_edges = if modes.contains(Snap::MeshEdges) {
+            snapping::targets(Snap::MeshEdges, items, plane)
+        } else {
+            Vec::new()
+        };
+        if modes.contains(Snap::Intersections) {
+            self.intersection_snaps.refresh(items);
+        } else {
+            self.intersection_snaps = IntersectionSnaps::default();
         }
     }
 
     pub fn intersection_search_pending(&self, settings: DrawingSettings) -> bool {
         !settings.object_snaps_disabled
-            && self.snap == Snap::Intersections
+            && settings.snap_modes.contains(Snap::Intersections)
             && self.intersection_snaps.pending()
     }
 
@@ -729,37 +750,16 @@ impl Drawing {
                 return Some((first, SnapPreview::Snapped));
             }
         }
-        let planar_reference = self.points.last().filter(|_| settings.planar);
+        let planar_reference = self.points.last().copied().filter(|_| settings.planar);
         let picking_plane = planar_reference.map_or(*plane, |last| {
             let normal = plane.normal();
             Plane {
-                origin: plane.origin + normal * (*last - plane.origin).dot(normal),
+                origin: plane.origin + normal * (last - plane.origin).dot(normal),
                 ..*plane
             }
         });
         let plane = &picking_plane;
-        let snap = if settings.object_snaps_disabled {
-            None
-        } else if self.snap == Snap::Intersections {
-            self.intersection_snaps.nearest(project, pointer)
-        } else if matches!(self.snap, Snap::Perpendicular | Snap::Tangent) {
-            self.points.last().and_then(|reference| {
-                let relation = if self.snap == Snap::Perpendicular {
-                    snapping::CurveRelation::Perpendicular
-                } else {
-                    snapping::CurveRelation::Tangent
-                };
-                snapping::constrained_curve_point(
-                    project,
-                    &self.snap_targets,
-                    pointer,
-                    relation,
-                    *reference,
-                )
-            })
-        } else {
-            snapping::nearest(project, &self.snap_targets, pointer)
-        };
+        let snap = self.closest_object_snap(project, pointer, settings);
         if let Some(point) = snap {
             if settings.project_object_snaps {
                 let [u, v, _] = plane_coordinates(point, plane);
@@ -767,8 +767,11 @@ impl Drawing {
             }
             return Some((point, SnapPreview::Snapped));
         }
+        if self.intersection_search_pending(settings) {
+            return None;
+        }
         let mut point = point_on_grid(plane, project, pointer)?;
-        let grid = self.snap == Snap::Grid;
+        let grid = settings.snap_modes.contains(Snap::Grid);
         if grid {
             let local = point - plane.origin;
             let spacing = settings.snap_spacing;
@@ -804,6 +807,53 @@ impl Drawing {
                 SnapPreview::Free
             },
         ))
+    }
+
+    fn closest_object_snap(
+        &mut self,
+        project: &ViewportProjection,
+        pointer: egui::Pos2,
+        settings: DrawingSettings,
+    ) -> Option<Vec3> {
+        if settings.object_snaps_disabled {
+            return None;
+        }
+        let modes = settings.snap_modes;
+        let mut closest = snapping::closest(project, &self.snap_targets, pointer, None);
+        if modes.contains(Snap::Intersections) {
+            snapping::keep_closer(
+                &mut closest,
+                self.intersection_snaps.closest(project, pointer),
+            );
+        }
+        if let Some(&reference) = self.points.last() {
+            for (mode, relation) in [
+                (Snap::Perpendicular, snapping::CurveRelation::Perpendicular),
+                (Snap::Tangent, snapping::CurveRelation::Tangent),
+            ] {
+                if modes.contains(mode) {
+                    snapping::keep_closer(
+                        &mut closest,
+                        snapping::closest(
+                            project,
+                            &self.curve_targets,
+                            pointer,
+                            Some((relation, reference)),
+                        ),
+                    );
+                }
+            }
+        }
+        if closest.is_none() && !self.intersection_search_pending(settings) {
+            closest = snapping::closest(project, &self.mesh_edges, pointer, None);
+            if modes.contains(Snap::NearCurves) {
+                snapping::keep_closer(
+                    &mut closest,
+                    snapping::closest(project, &self.curve_targets, pointer, None),
+                );
+            }
+        }
+        closest.map(|candidate| candidate.point)
     }
 
     pub fn preview(
@@ -1044,6 +1094,12 @@ fn point_on_grid(plane: &Plane, project: &ViewportProjection, pointer: egui::Pos
 mod tests {
     use super::*;
     use crate::viewport::{construction_plane::default_plane, Camera, CameraView, SceneGeom};
+
+    fn snap_settings(mode: Snap) -> DrawingSettings {
+        let mut settings = DrawingSettings::default();
+        settings.snap_modes.set(mode, true);
+        settings
+    }
 
     #[test]
     fn viewport_polyline_finishes_open_or_closes_at_first_point() {
@@ -1311,56 +1367,126 @@ mod tests {
         ];
         let mut drawing = Drawing {
             tool: Tool::Point,
-            snap: Snap::Endpoints,
             ..Drawing::default()
         };
-        drawing.refresh_snaps(&items, plane, false);
+        let mut settings = snap_settings(Snap::Endpoints);
+        settings.snap_to_locked = false;
+        drawing.refresh_snaps(&items, plane, settings);
         let (_, snap) = drawing
-            .candidate(&plane, &project, pointer, false, DrawingSettings::default())
+            .candidate(&plane, &project, pointer, false, settings)
             .unwrap();
         assert_eq!(snap, SnapPreview::Free);
         let other_pointer = project.point(other).unwrap();
         assert_eq!(
-            drawing.candidate(
-                &plane,
-                &project,
-                other_pointer,
-                false,
-                DrawingSettings::default()
-            ),
+            drawing.candidate(&plane, &project, other_pointer, false, settings),
             Some((other, SnapPreview::Snapped))
         );
-        drawing.refresh_snaps(&items, plane, true);
+        settings.snap_to_locked = true;
+        drawing.refresh_snaps(&items, plane, settings);
         assert_eq!(
-            drawing.candidate(&plane, &project, pointer, false, DrawingSettings::default()),
+            drawing.candidate(&plane, &project, pointer, false, settings),
             Some((point, SnapPreview::Snapped))
         );
         let suspended = DrawingSettings {
             object_snaps_disabled: true,
-            ..DrawingSettings::default()
+            ..settings
         };
         let (unsnapped, snap) = drawing
             .candidate(&plane, &project, pointer, false, suspended)
             .unwrap();
         assert_eq!(snap, SnapPreview::Free);
         assert!(unsnapped.distance(Vec3::new(point.x, 0.0, point.z)) < 1e-6);
-        assert_eq!(drawing.snap, Snap::Endpoints);
+        assert!(settings.snap_modes.contains(Snap::Endpoints));
         assert_eq!(
-            drawing.candidate(&plane, &project, pointer, false, DrawingSettings::default()),
+            drawing.candidate(&plane, &project, pointer, false, settings),
             Some((point, SnapPreview::Snapped))
         );
-        drawing.snap = Snap::Grid;
-        drawing.refresh_snaps(&items, plane, true);
+        let grid = DrawingSettings {
+            object_snaps_disabled: true,
+            ..snap_settings(Snap::Grid)
+        };
+        drawing.refresh_snaps(&items, plane, grid);
         assert_eq!(
-            drawing.candidate(&plane, &project, pointer, false, suspended),
+            drawing.candidate(&plane, &project, pointer, false, grid),
             Some((Vec3::new(1.0, 0.0, 3.0), SnapPreview::Snapped))
         );
-        drawing.snap = Snap::Off;
         let (free, snapped) = drawing
             .candidate(&plane, &project, pointer, false, DrawingSettings::default())
             .unwrap();
         assert_eq!(snapped, SnapPreview::Free);
         assert!(free.distance(Vec3::new(point.x, 0.0, point.z)) < 1e-6);
+    }
+
+    #[test]
+    fn object_snap_modes_round_trip_and_use_precise_targets_before_near_and_grid() {
+        let camera = Camera {
+            view: CameraView::Top,
+            ..Camera::default()
+        };
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let project = ViewportProjection::new(&camera, rect);
+        let plane = Plane::world_xy();
+        let point = Vec3::new(-3.0, 1.0, 2.0);
+        let midpoint = Vec3::new(2.0, 0.0, 3.0);
+        let items = [
+            SceneItem {
+                locked: false,
+                node: NodeId(1),
+                geom: SceneGeom::Point(point),
+            },
+            SceneItem {
+                locked: false,
+                node: NodeId(2),
+                geom: SceneGeom::Curve(std::sync::Arc::new(mantis_kernel::Curve::Line {
+                    a: Vec3::new(0.0, 0.0, 3.0),
+                    b: Vec3::new(4.0, 0.0, 3.0),
+                })),
+            },
+        ];
+        let legacy: DrawingSettings = serde_json::from_str("{}").unwrap();
+        assert!(legacy.snap_modes.is_empty());
+        let mut settings = legacy;
+        for mode in [
+            Snap::Grid,
+            Snap::Endpoints,
+            Snap::Midpoints,
+            Snap::NearCurves,
+        ] {
+            settings.snap_modes.set(mode, true);
+        }
+        let saved = serde_json::to_value(settings).unwrap();
+        assert_eq!(
+            saved["snap_modes"],
+            serde_json::json!(["grid", "endpoints", "midpoints", "near_curves"])
+        );
+        let mut settings: DrawingSettings = serde_json::from_value(saved).unwrap();
+        let mut drawing = Drawing {
+            tool: Tool::Point,
+            ..Drawing::default()
+        };
+        drawing.refresh_snaps(&items, plane, settings);
+        let shift = egui::vec2(4.0, 3.0);
+        for target in [point, midpoint] {
+            let pointer = project.point(target).unwrap() + shift;
+            assert_eq!(
+                drawing.candidate(&plane, &project, pointer, false, settings),
+                Some((target, SnapPreview::Snapped))
+            );
+        }
+        settings.snap_modes.set(Snap::Midpoints, false);
+        drawing.refresh_snaps(&items, plane, settings);
+        let pointer = project.point(midpoint).unwrap() + shift;
+        let (near, preview) = drawing
+            .candidate(&plane, &project, pointer, false, settings)
+            .unwrap();
+        assert_eq!(preview, SnapPreview::Snapped);
+        assert!(near.x > midpoint.x && near.z == 3.0);
+        assert!(settings.snap_modes.contains(Snap::Endpoints));
+        let pointer = project.point(Vec3::new(-2.7, -2.8, 0.0)).unwrap();
+        assert_eq!(
+            drawing.candidate(&plane, &project, pointer, false, settings),
+            Some((Vec3::new(-3.0, -3.0, 0.0), SnapPreview::Snapped))
+        );
     }
 
     #[test]
@@ -1384,11 +1510,10 @@ mod tests {
         }];
         let mut drawing = Drawing {
             tool: Tool::Line,
-            snap: Snap::Perpendicular,
             ..Drawing::default()
         };
-        drawing.refresh_snaps(&items, plane, true);
-        let settings = DrawingSettings::default();
+        let settings = snap_settings(Snap::Perpendicular);
+        drawing.refresh_snaps(&items, plane, settings);
         let (_, preview) = drawing
             .candidate(&plane, &project, pointer, false, settings)
             .unwrap();
@@ -1427,8 +1552,11 @@ mod tests {
         let pointer = project.point(source).unwrap() + egui::vec2(3.0, 1.0);
         let mut drawing = Drawing {
             tool: Tool::Point,
-            snap: Snap::Endpoints,
             ..Drawing::default()
+        };
+        let settings = DrawingSettings {
+            project_object_snaps: true,
+            ..snap_settings(Snap::Endpoints)
         };
         drawing.refresh_snaps(
             &[SceneItem {
@@ -1437,12 +1565,8 @@ mod tests {
                 geom: SceneGeom::Point(source),
             }],
             plane,
-            true,
+            settings,
         );
-        let settings = DrawingSettings {
-            project_object_snaps: true,
-            ..DrawingSettings::default()
-        };
         let (point, snap) = drawing
             .candidate(&plane, &project, pointer, false, settings)
             .unwrap();
@@ -1479,9 +1603,12 @@ mod tests {
         let source = plane.point_at_3(-2.0, 2.0, 5.0);
         let mut drawing = Drawing {
             tool: Tool::Polyline,
-            snap: Snap::Endpoints,
             points: vec![first],
             ..Drawing::default()
+        };
+        let mut settings = DrawingSettings {
+            planar: true,
+            ..snap_settings(Snap::Endpoints)
         };
         drawing.refresh_snaps(
             &[SceneItem {
@@ -1490,12 +1617,8 @@ mod tests {
                 geom: SceneGeom::Point(source),
             }],
             plane,
-            true,
+            settings,
         );
-        let mut settings = DrawingSettings {
-            planar: true,
-            ..DrawingSettings::default()
-        };
         let cursor = project.point(target).unwrap();
         let (point, snap) = drawing
             .candidate(&plane, &project, cursor, false, settings)
@@ -1537,11 +1660,10 @@ mod tests {
         let pointer = project.point(point).unwrap();
         let mut drawing = Drawing {
             tool: Tool::Point,
-            snap: Snap::Grid,
             ..Drawing::default()
         };
         assert_eq!(
-            drawing.candidate(&plane, &project, pointer, false, DrawingSettings::default()),
+            drawing.candidate(&plane, &project, pointer, false, snap_settings(Snap::Grid)),
             Some((plane.point_at(1.0, 3.0), SnapPreview::Snapped))
         );
     }
@@ -1557,15 +1679,14 @@ mod tests {
         let plane = Plane::world_xy();
         let mut drawing = Drawing {
             tool: Tool::Line,
-            snap: Snap::Grid,
             ..Drawing::default()
         };
-        let settings = DrawingSettings {
+        let mut settings = DrawingSettings {
             grid_spacing: 2.0,
             snap_spacing: 0.25,
             ortho_angle: 30.0,
             show_grid: false,
-            ..DrawingSettings::default()
+            ..snap_settings(Snap::Grid)
         };
         let cursor = project.point(Vec3::new(0.64, 1.12, 0.0)).unwrap();
         assert_eq!(
@@ -1573,7 +1694,7 @@ mod tests {
             Some((Vec3::new(0.75, 1.0, 0.0), SnapPreview::Snapped))
         );
         drawing.points.push(Vec3::ZERO);
-        drawing.snap = Snap::Off;
+        settings.snap_modes.set(Snap::Grid, false);
         let cursor = project.point(Vec3::new(4.0, 2.0, 0.0)).unwrap();
         let (point, snapped) = drawing
             .candidate(&plane, &project, cursor, true, settings)
@@ -1598,23 +1719,23 @@ mod tests {
         };
         let mut drawing = Drawing {
             tool: Tool::Polyline,
-            snap: Snap::Grid,
             points: vec![plane.origin, plane.point_at(1.0, 1.0)],
             ..Drawing::default()
         };
+        let mut settings = snap_settings(Snap::Grid);
         let target = plane.point_at(4.0, 2.0);
         let pointer = project.point(target).unwrap();
         let (aligned, snapped) = drawing
-            .candidate(&plane, &project, pointer, true, DrawingSettings::default())
+            .candidate(&plane, &project, pointer, true, settings)
             .unwrap();
         assert_eq!(snapped, SnapPreview::Snapped);
         assert!(aligned.distance(plane.point_at(4.0, 1.0)) < 1e-12);
         assert_eq!(
-            drawing.candidate(&plane, &project, pointer, false, DrawingSettings::default()),
+            drawing.candidate(&plane, &project, pointer, false, settings),
             Some((target, SnapPreview::Snapped))
         );
 
-        drawing.snap = Snap::Endpoints;
+        settings.snap_modes.set(Snap::Endpoints, true);
         drawing.refresh_snaps(
             &[SceneItem {
                 locked: false,
@@ -1622,10 +1743,10 @@ mod tests {
                 geom: SceneGeom::Point(target),
             }],
             plane,
-            true,
+            settings,
         );
         assert_eq!(
-            drawing.candidate(&plane, &project, pointer, true, DrawingSettings::default()),
+            drawing.candidate(&plane, &project, pointer, true, settings),
             Some((target, SnapPreview::Snapped))
         );
     }

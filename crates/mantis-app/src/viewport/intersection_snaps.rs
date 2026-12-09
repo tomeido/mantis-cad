@@ -1,4 +1,4 @@
-use super::snapping::{nearest, point_key, SnapTarget, SNAP_DISTANCE};
+use super::snapping::{closest, point_key, SnapMatch, SnapTarget, SNAP_DISTANCE};
 use super::{SceneGeom, SceneItem, ViewportProjection, ZFAR, ZNEAR};
 use mantis_kernel::curve::{curve_intersections, CurveIntersection};
 use mantis_kernel::{BBox, Curve, Vec3};
@@ -67,7 +67,17 @@ impl IntersectionSnaps {
         self.search.pair[1] < self.search.candidates.len()
     }
 
-    pub fn nearest(&mut self, project: &ViewportProjection, pointer: egui::Pos2) -> Option<Vec3> {
+    #[cfg(test)]
+    fn nearest(&mut self, project: &ViewportProjection, pointer: egui::Pos2) -> Option<Vec3> {
+        self.closest(project, pointer)
+            .map(|candidate| candidate.point)
+    }
+
+    pub fn closest(
+        &mut self,
+        project: &ViewportProjection,
+        pointer: egui::Pos2,
+    ) -> Option<SnapMatch> {
         let candidates: Vec<_> = self
             .curves
             .iter()
@@ -111,7 +121,7 @@ impl IntersectionSnaps {
                 break;
             }
         }
-        nearest(project, &self.search.points, pointer)
+        closest(project, &self.search.points, pointer, None)
     }
 }
 
