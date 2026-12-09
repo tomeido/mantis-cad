@@ -214,6 +214,10 @@ Series 개수, Divide Curve 분할 수, NURBS 차수, List Item 인덱스에 실
   만듭니다. 구멍 번호를 비우면 모두 제거하며, **Keep removed trim curves**를 켜면
   제거한 경계를 편집 가능한 곡선으로 복제합니다.
   [Rhino Untrim Holes 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/trim.htm#UntrimHoles)
+- **Extract B-rep Surfaces**는 지정한 면을 개별 B-rep으로 복제합니다.
+  **Copy faces**를 끄면 해당 면을 분리하고 서로 이어진 나머지 면들을 유지합니다.
+  면 번호를 비우면 모든 면을 추출합니다.
+  [Rhino ExtractSrf 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/extractsrf.htm)
 - **B-rep Make2D**는 작업 평면이나 위·정면·오른쪽 보기에서 보이는 모서리와
   윤곽을 세계 XY 평면의 편집 가능한 곡선으로 만듭니다. 숨은 선은 별도
   레이어에 표시할 수 있으며 접선 모서리를 포함하는 옵션도 있습니다.

@@ -756,6 +756,43 @@ def surface_regions(shape, separators):
     return parts
 
 
+def extract_brep_faces(inputs, parameters, warnings, document):
+    if len(inputs) != 1:
+        raise BridgeError("ExtractSrf requires one B-rep object")
+    source = shape_from_record(inputs[0], warnings, document)
+    faces = list(explore(source, TopAbs_FACE))
+    if not faces:
+        raise BridgeError("The selected B-rep has no faces to extract")
+    indices = parameters.get("faces", [])
+    if not isinstance(indices, list) or any(type(index) is not int or not 0 <= index < len(faces) for index in indices):
+        raise BridgeError(f"Face indices must identify one or more of the target's {len(faces)} faces")
+    copy = parameters.get("copy", True)
+    if type(copy) is not bool:
+        raise BridgeError("Copy faces must be a boolean")
+    selected = sorted(set(indices)) if indices else range(len(faces))
+    extracted = [(faces[index], f"Extracted face {index}") for index in selected]
+    results = extracted.copy()
+    if not copy:
+        removed, separators = TopTools_IndexedMapOfShape(), TopTools_IndexedMapOfShape()
+        for face, _ in extracted:
+            removed.Add(face)
+        remaining = []
+        for part in shape_parts(source):
+            members = list(explore(part, TopAbs_FACE))
+            kept = [face for face in members if not removed.Contains(face)]
+            if len(kept) == len(members):
+                remaining.append(part)
+            elif kept:
+                remaining.extend(surface_regions(compound(kept), separators))
+        results.extend((part, f"Remaining B-rep {index}") for index, part in enumerate(remaining, 1))
+    if len(results) > 10000:
+        raise BridgeError("ExtractSrf exceeds the result geometry limit")
+    deflection = parameters.get("deflection", 0.05)
+    layer = inputs[0].get("layer") or "MantisCAD BRep"
+    objects = [dict(shape_record(part, name, deflection), layer=layer) for part, name in results]
+    return {"objects": objects, "warnings": warnings, "metrics": metrics(compound(part for part, _ in results))}
+
+
 def split_surface_curves(inputs, parameters, warnings, document):
     import rhino_bridge
 
@@ -1786,6 +1823,8 @@ def brep(request):
         return extract_isocurves(inputs, parameters, warnings, request.get("document"))
     elif operation == "untrim_holes":
         return untrim_face_holes(inputs, parameters, warnings, request.get("document"))
+    elif operation == "extract_surfaces":
+        return extract_brep_faces(inputs, parameters, warnings, request.get("document"))
     elif operation == "split_surface_curves":
         return split_surface_curves(inputs, parameters, warnings, request.get("document"))
     elif operation == "make_brep_drawing":

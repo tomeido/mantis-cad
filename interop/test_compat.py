@@ -1288,6 +1288,37 @@ class CompatibilityTests(unittest.TestCase):
         self.assertAlmostEqual(min(vertex["z"] for vertex in vertices), 7)
         self.assertAlmostEqual(max(vertex["z"] for vertex in vertices), 11)
 
+    def test_brep_extract_surfaces_keeps_the_unselected_faces_joined(self):
+        source = dict(self.box(), layer="Panels")
+        request = {"operation": "extract_surfaces", "objects": [source], "parameters": {"faces": [0]}}
+        copied = ocp.brep(request)
+        face, = copied["objects"]
+        self.assertEqual(face["layer"], "Panels")
+        self.assertAlmostEqual(copied["metrics"]["area"], 12)
+        separated = ocp.brep(dict(request, parameters={"faces": [0, 0], "copy": False}))
+        removed, remainder = separated["objects"]
+        self.assertTrue(removed["name"].startswith("Extracted face"))
+        rest = ocp.shape_from_record(remainder, [])
+        self.assertEqual(rest.ShapeType(), ocp.TopAbs_SHELL)
+        self.assertEqual(len(list(ocp.explore(rest, ocp.TopAbs_FACE))), 5)
+        self.assertAlmostEqual(separated["metrics"]["area"], 52)
+        rebuilt = ocp.brep({"operation": "join_surfaces", "objects": separated["objects"]})
+        self.assertAlmostEqual(rebuilt["metrics"]["volume"], 24)
+        self.assertEqual(ocp.brep(dict(request, parameters={"faces": [], "copy": False}))["metrics"]["faces"], 6)
+        with self.assertRaisesRegex(common.BridgeError, "Face indices"):
+            ocp.brep(dict(request, parameters={"faces": [6]}))
+
+    def test_brep_extract_surfaces_preserves_untouched_solid_parts(self):
+        a = ocp.shape_from_record(self.box(), [])
+        b = ocp.shape_from_record(self.box(origin=p(10, 0, 0)), [])
+        both = ocp.shape_record(ocp.compound([a, b]), "Two boxes")
+        result = ocp.brep({"operation": "extract_surfaces", "objects": [both],
+                           "parameters": {"faces": [0], "copy": False}})
+        parts = [ocp.shape_from_record(record, []) for record in result["objects"]]
+        self.assertCountEqual([part.ShapeType() for part in parts],
+                              [ocp.TopAbs_FACE, ocp.TopAbs_SHELL, ocp.TopAbs_SOLID])
+        self.assertAlmostEqual(result["metrics"]["volume"], 24)
+
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
         bridge.export_3dm({"path": str(path), "objects": [self.box()]})
