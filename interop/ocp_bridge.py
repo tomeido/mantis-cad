@@ -924,16 +924,34 @@ def indexed_face(record, parameters, warnings, document, operation):
     return TopoDS.Face_s(faces[index])
 
 
-def insert_surface_knots(inputs, parameters, warnings, document):
+def standalone_nurbs_face(inputs, warnings, document, operation):
     if len(inputs) != 1:
-        raise BridgeError("Insert Surface Knots requires one NURBS surface")
+        raise BridgeError(f"{operation} requires one NURBS surface")
     parts = list(shape_parts(shape_from_record(inputs[0], warnings, document)))
     if len(parts) != 1 or parts[0].ShapeType() != TopAbs_FACE:
-        raise BridgeError("Insert Surface Knots requires a standalone NURBS face")
+        raise BridgeError(f"{operation} requires a standalone NURBS face")
     face = TopoDS.Face_s(parts[0])
     surface = rectangular_nurbs_surface(face)
     if surface is None:
-        raise BridgeError("Insert Surface Knots requires a nonperiodic NURBS face with four complete UV sides")
+        raise BridgeError(f"{operation} requires a nonperiodic NURBS face with four complete UV sides")
+    return face, surface
+
+
+def refined_nurbs_result(face, surface, source, parameters, warnings):
+    builder = BRepBuilderAPI_MakeFace(surface, Precision.Confusion_s())
+    if not builder.IsDone():
+        raise BridgeError("OpenCascade could not rebuild the refined surface")
+    result = builder.Face()
+    if face.Orientation() == TopAbs_REVERSED:
+        result.Reverse()
+    result = valid(result)
+    record = shape_record(result, source.get("name") or "Refined NURBS surface", parameters.get("deflection", 0.05))
+    record["layer"] = source.get("layer") or record["layer"]
+    return {"objects": [record], "warnings": warnings, "metrics": metrics(result)}
+
+
+def insert_surface_knots(inputs, parameters, warnings, document):
+    face, surface = standalone_nurbs_face(inputs, warnings, document, "Insert Surface Knots")
     direction = parameters.get("iso_direction", "both")
     if direction not in ("u", "v", "both"):
         raise BridgeError("Knot direction must be U, V, or both")
@@ -953,16 +971,31 @@ def insert_surface_knots(inputs, parameters, warnings, document):
         insert(parameter, 1, 0.0, True)
         if count() != previous + 1:
             raise BridgeError(f"The {axis.upper()} knot is already at its maximum multiplicity")
-    builder = BRepBuilderAPI_MakeFace(surface, Precision.Confusion_s())
-    if not builder.IsDone():
-        raise BridgeError("OpenCascade could not rebuild the refined surface")
-    result = builder.Face()
-    if face.Orientation() == TopAbs_REVERSED:
-        result.Reverse()
-    result = valid(result)
-    record = shape_record(result, inputs[0].get("name") or "Refined NURBS surface", parameters.get("deflection", 0.05))
-    record["layer"] = inputs[0].get("layer") or record["layer"]
-    return {"objects": [record], "warnings": warnings, "metrics": metrics(result)}
+    return refined_nurbs_result(face, surface, inputs[0], parameters, warnings)
+
+
+def elevate_surface_degree(inputs, parameters, warnings, document):
+    face, surface = standalone_nurbs_face(inputs, warnings, document, "Increase Surface Degree")
+    maximum = Geom_BSplineSurface.MaxDegree_s()
+    old_u, old_v = surface.UDegree(), surface.VDegree()
+    degrees = []
+    for axis, current in (("u", old_u), ("v", old_v)):
+        degree = parameters.get(f"degree_{axis}", 0)
+        if type(degree) is not int or not 0 <= degree <= maximum:
+            raise BridgeError(f"The {axis.upper()} degree must be an integer between 0 and {maximum}")
+        if degree and degree < current:
+            raise BridgeError(f"The {axis.upper()} degree must be at least {current} to preserve the shape")
+        degrees.append(degree or current)
+    new_u, new_v = degrees
+    if (new_u, new_v) == (old_u, old_v):
+        raise BridgeError("Choose a higher degree in at least one direction")
+    # Degree elevation increases the multiplicity of every distinct knot by the degree increase.
+    nu = surface.NbUPoles() + (new_u - old_u) * (surface.NbUKnots() - 1)
+    nv = surface.NbVPoles() + (new_v - old_v) * (surface.NbVKnots() - 1)
+    if nu * nv > MAX_VERTICES:
+        raise BridgeError("The refined surface would exceed the control-point limit")
+    surface.IncreaseDegree(new_u, new_v)
+    return refined_nurbs_result(face, surface, inputs[0], parameters, warnings)
 
 
 def extract_isocurves(inputs, parameters, warnings, document):
@@ -2362,6 +2395,8 @@ def brep(request):
         return extract_isocurves(inputs, parameters, warnings, request.get("document"))
     elif operation == "insert_surface_knots":
         return insert_surface_knots(inputs, parameters, warnings, request.get("document"))
+    elif operation == "elevate_surface_degree":
+        return elevate_surface_degree(inputs, parameters, warnings, request.get("document"))
     elif operation == "untrim_holes":
         return untrim_face_holes(inputs, parameters, warnings, request.get("document"))
     elif operation == "extract_surfaces":

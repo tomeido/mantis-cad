@@ -1630,7 +1630,7 @@ class CompatibilityTests(unittest.TestCase):
         original_centroid = ocp.surface_properties(tilted).CentreOfMass()
         self.assertLess(ocp.surface_properties(restored[1]).CentreOfMass().Distance(original_centroid), 1e-6)
 
-    def test_insert_surface_knots_adds_control_rows_without_changing_rational_geometry(self):
+    def quarter_annulus_surface(self):
         def quarter(radius):
             arc = rhino.Arc(rhino.Point3d(radius, 0, 0),
                             rhino.Point3d(radius / math.sqrt(2), radius / math.sqrt(2), 0),
@@ -1642,8 +1642,11 @@ class CompatibilityTests(unittest.TestCase):
             return {"geometry": {"kind": "curve", "curve": {"Line": {"a": a, "b": b}}}}
 
         rails = [quarter(1), quarter(3), line(p(1, 0), p(3, 0)), line(p(0, 1), p(0, 3))]
-        original, = ocp.brep({"operation": "sweep_two", "objects": rails})["objects"]
-        original = dict(original, name="Trim panel", layer="Profiles")
+        surface, = ocp.brep({"operation": "sweep_two", "objects": rails})["objects"]
+        return dict(surface, name="Trim panel", layer="Profiles")
+
+    def test_insert_surface_knots_adds_control_rows_without_changing_rational_geometry(self):
+        original = self.quarter_annulus_surface()
         request = {"operation": "insert_surface_knots", "objects": [original]}
         refined, = ocp.brep(dict(request, parameters={"u": 0.24, "v": 0.63}))["objects"]
         self.assertEqual((refined["name"], refined["layer"]), ("Trim panel", "Profiles"))
@@ -1672,6 +1675,37 @@ class CompatibilityTests(unittest.TestCase):
             ocp.brep(dict(request, parameters={"iso_direction": "v", "v": 1}))
         with self.assertRaisesRegex(common.BridgeError, "standalone NURBS face"):
             ocp.brep(dict(request, objects=[self.box()]))
+
+    def test_increase_surface_degree_preserves_shape_parameters_and_rhino_orders(self):
+        original = self.quarter_annulus_surface()
+        request = {"operation": "elevate_surface_degree", "objects": [original]}
+        refined, = ocp.brep(dict(request, parameters={"degree_u": 4, "degree_v": 3}))["objects"]
+        self.assertEqual((refined["name"], refined["layer"]), ("Trim panel", "Profiles"))
+        source, edited = [ocp.BRep_Tool.Surface_s(ocp.TopoDS.Face_s(ocp.decode_shape(record["source"]["data"])))
+                          for record in (original, refined)]
+        self.assertEqual((edited.UDegree(), edited.VDegree()), (4, 3))
+        self.assertEqual(source.Bounds(), edited.Bounds())
+        u0, u1, v0, v1 = source.Bounds()
+        for u in (u0, u0 + .24 * (u1 - u0), u1):
+            for v in (v0, v0 + .63 * (v1 - v0), v1):
+                self.assertLess(edited.Value(u, v).Distance(source.Value(u, v)), 1e-12)
+        single, = ocp.brep(dict(request, parameters={"degree_u": 3}))["objects"]
+        single_face = ocp.TopoDS.Face_s(ocp.decode_shape(single["source"]["data"]))
+        single_surface = ocp.BRep_Tool.Surface_s(single_face)
+        self.assertEqual((single_surface.UDegree(), single_surface.VDegree()), (3, source.VDegree()))
+
+        path = self.root / "higher-degree.3dm"
+        bridge.export_3dm({"path": str(path), "objects": [refined]})
+        rhino_surface = rhino.File3dm.Read(str(path)).Objects[0].Geometry.Faces[0].ToNurbsSurface()
+        self.assertTrue(rhino_surface.IsRational)
+        self.assertEqual((rhino_surface.OrderU, rhino_surface.OrderV), (5, 4))
+        restored = bridge.import_3dm({"path": str(path)})
+        shape = ocp.shape_from_record(restored["objects"][0], [], restored["document"])
+        self.assertAlmostEqual(ocp.surface_area(shape), 2 * math.pi, delta=1e-7)
+        with self.assertRaisesRegex(common.BridgeError, "must be at least 2"):
+            ocp.brep(dict(request, parameters={"degree_u": 1}))
+        with self.assertRaisesRegex(common.BridgeError, "Choose a higher degree"):
+            ocp.brep(request)
 
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
