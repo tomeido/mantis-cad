@@ -78,6 +78,10 @@ pub struct CadIo {
     size: [f64; 3],
     normal: [f64; 3],
     radius: f64,
+    cone_top_radius: f64,
+    cone_solid: bool,
+    torus_major_radius: f64,
+    torus_minor_radius: f64,
     chamfer_distance: f64,
     offset_distance: f64,
     offset_tolerance: f64,
@@ -153,6 +157,10 @@ impl Default for CadIo {
             size: [10.; 3],
             normal: [0., 0., 1.],
             radius: 1.,
+            cone_top_radius: 0.,
+            cone_solid: true,
+            torus_major_radius: 3.,
+            torus_minor_radius: 1.,
             chamfer_distance: 1.,
             offset_distance: 1.,
             offset_tolerance: 0.00001,
@@ -303,7 +311,8 @@ impl CadIo {
                             ("sweep_two", "B-rep Sweep 2 Rails"), ("planar_srf", "B-rep Planar Surface"),
                             ("intersect_objects", "B-rep Intersect"), ("pull_to_brep", "Pull onto B-rep face"),
                             ("extract_isocurves", "Extract B-rep isocurves"), ("untrim_holes", "B-rep Untrim Holes"),
-                            ("extract_surfaces", "Extract B-rep Surfaces"), ("pipe_curves", "B-rep Pipe")];
+                            ("extract_surfaces", "Extract B-rep Surfaces"), ("pipe_curves", "B-rep Pipe"),
+                            ("cone", "B-rep Cone"), ("torus", "B-rep Torus")];
                         const SWEEP_TRANSITIONS: &[(&str, &str)] = &[
                             ("miter", "Miter"), ("round", "Round"), ("transformed", "Transformed")
                         ];
@@ -314,13 +323,17 @@ impl CadIo {
                                 ui.selectable_value(&mut self.operation, index, *label);
                             }});
                         let operation = OPS[self.operation].0;
+                        let primitive = matches!(operation, "box" | "sphere" | "cylinder" | "cone" | "torus");
                         ui.weak("B-rep dimensions use millimeters.");
-                        if self.operation <= 2 || matches!(operation, "trim" | "split_plane") {
+                        if primitive || matches!(operation, "trim" | "split_plane") {
                             vector_ui(ui, "Origin / center", &mut self.origin);
                         }
                         if operation == "box" { vector_ui(ui, "Size X / Y / Z", &mut self.size); }
-                        if matches!(operation, "sphere" | "cylinder" | "fillet") {
-                            ui.horizontal(|ui| { ui.label("Radius"); ui.add(egui::DragValue::new(&mut self.radius).speed(0.1).range(0.00001..=1e6)); });
+                        if matches!(operation, "sphere" | "cylinder" | "cone" | "fillet") {
+                            ui.horizontal(|ui| {
+                                ui.label(if operation == "cone" { "Base radius" } else { "Radius" });
+                                ui.add(egui::DragValue::new(&mut self.radius).speed(0.1).range(0.00001..=1e6));
+                            });
                         }
                         if operation == "chamfer" {
                             ui.horizontal(|ui| {
@@ -341,9 +354,27 @@ impl CadIo {
                             ui.checkbox(&mut self.offset_solid, "Create solid");
                             ui.checkbox(&mut self.offset_keep_input, "Keep input visible");
                         }
-                        if operation == "cylinder" {
+                        if matches!(operation, "cylinder" | "cone") {
                             ui.horizontal(|ui| { ui.label("Height"); ui.add(egui::DragValue::new(&mut self.height).speed(0.1).range(0.00001..=1e6)); });
+                        }
+                        if matches!(operation, "cylinder" | "cone" | "torus") {
                             vector_ui(ui, "Axis direction", &mut self.normal);
+                        }
+                        if operation == "cone" {
+                            ui.horizontal(|ui| {
+                                ui.label("Top radius (zero for a point)");
+                                ui.add(egui::DragValue::new(&mut self.cone_top_radius).speed(0.1).range(0.0..=1e6));
+                            });
+                            ui.checkbox(&mut self.cone_solid, "Cap cone ends");
+                        }
+                        if operation == "torus" {
+                            for (label, value) in [("Major radius", &mut self.torus_major_radius),
+                                ("Tube radius", &mut self.torus_minor_radius)] {
+                                ui.horizontal(|ui| {
+                                    ui.label(label);
+                                    ui.add(egui::DragValue::new(value).speed(0.1).range(0.00001..=1e6));
+                                });
+                            }
                         }
                         if operation == "shell" {
                             ui.horizontal(|ui| {
@@ -363,7 +394,7 @@ impl CadIo {
                             ui.label("Edge indices (zero-based, comma-separated). Leave empty for all edges.");
                             ui.text_edit_singleline(&mut self.edges);
                         }
-                        if self.operation >= 3 {
+                        if !primitive {
                             ui.label(format!("{} selected node(s)", selection.len()));
                         }
                         if operation == "difference" {
@@ -566,7 +597,7 @@ impl CadIo {
                         });
                         if ui.add_enabled(doc.editable(), egui::Button::new("Run B-rep operation")).clicked() {
                             let mut owners = Vec::new();
-                            let records = if self.operation <= 2 { Ok((Vec::new(), None)) }
+                            let records = if primitive { Ok((Vec::new(), None)) }
                                 else if operation == "cap_planar_holes" {
                                     collect_geometry_records(doc, Some(selection), None, Some(&mut owners))
                                         .map(|(objects, document, _)| (objects, document))
@@ -606,6 +637,7 @@ impl CadIo {
                                         "extrude_curve" => self.extrude_solid,
                                         "revolve_curve" => self.revolve_solid,
                                         "sweep_one" => self.sweep_solid,
+                                        "cone" => self.cone_solid,
                                         _ => self.offset_solid,
                                     };
                                     let direction = match operation {
@@ -625,14 +657,15 @@ impl CadIo {
                                         3 => Plane { origin: Vec3::ZERO, x_axis: Vec3::Y, y_axis: Vec3::Z },
                                         _ => construction_plane,
                                     };
-                                    let (radius, end_radius) = if operation == "pipe_curves" {
-                                        (self.pipe_radius, if self.pipe_taper { self.pipe_end_radius } else { self.pipe_radius })
-                                    } else {
-                                        (self.radius, self.radius)
+                                    let (radius, end_radius) = match operation {
+                                        "pipe_curves" => (self.pipe_radius, if self.pipe_taper { self.pipe_end_radius } else { self.pipe_radius }),
+                                        "cone" => (self.radius, self.cone_top_radius),
+                                        _ => (self.radius, self.radius),
                                     };
                                     let parameters = json!({"origin": xyz(self.origin), "center":xyz(self.origin),
                                         "size":xyz(self.size), "direction":xyz(direction), "normal":xyz(self.normal),
                                         "radius":radius, "end_radius":end_radius, "cap":self.pipe_cap,
+                                        "major_radius":self.torus_major_radius, "minor_radius":self.torus_minor_radius,
                                         "distance":distance, "height":self.height,
                                         "tolerance":tolerance, "corner":if self.offset_round {"round"} else {"sharp"},
                                         "solid":create_solid, "ruled":self.loft_ruled, "both_sides":self.extrude_both_sides,
@@ -666,7 +699,7 @@ impl CadIo {
                                             | "make_brep_drawing" | "section_brep" | "contour_brep" | "planar_srf"
                                             | "intersect_objects" | "pull_to_brep" | "extract_isocurves" | "untrim_holes"
                                             | "pipe_curves" => false,
-                                        _ => self.operation >= 3,
+                                        _ => !primitive,
                                     };
                                     let hide = if !hide_input { Vec::new() } else if operation == "cap_planar_holes" {
                                         owners
