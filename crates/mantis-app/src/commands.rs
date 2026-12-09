@@ -703,7 +703,7 @@ const VIEW_COMMANDS: &[CommandSpec] = &[
         name: "CPlane",
         component: "viewport_construction_plane",
         example: "CPlane 3Point 0 0 1 1 0 1 0 1 2",
-        help: "Set the working plane using 3Point, Origin, View, World Top, Elevation n, Through x y z, or Reset.",
+        help: "Set the working plane with 3Point, Origin, View, World, Elevation, Through, or Reset. Undo and Redo apply to its changes in this view.",
     },
     CommandSpec {
         name: "Ortho",

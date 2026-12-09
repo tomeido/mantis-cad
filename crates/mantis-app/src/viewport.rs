@@ -1351,6 +1351,8 @@ enum ZoomWindow {
 pub struct ViewportPanel {
     pub camera: Camera,
     pub construction_planes: ConstructionPlanes,
+    construction_plane_history:
+        BTreeMap<Option<CameraView>, construction_plane::ConstructionPlaneHistory>,
     pub named_construction_planes: NamedConstructionPlanes,
     pub current_layer: Option<NodeId>,
     pub ortho: bool,
@@ -1377,6 +1379,7 @@ impl ViewportPanel {
         ViewportPanel {
             camera: Camera::default(),
             construction_planes: ConstructionPlanes::new(),
+            construction_plane_history: BTreeMap::new(),
             named_construction_planes: NamedConstructionPlanes::default(),
             current_layer: None,
             ortho: false,
@@ -1690,6 +1693,13 @@ impl ViewportPanel {
             return Err("Use Plan to view the active construction plane.".into());
         }
         let plane = self.construction_plane();
+        if self
+            .camera
+            .plan
+            .is_none_or(|plan| plan.projection_plane != plane)
+        {
+            self.construction_plane_history.remove(&None);
+        }
         self.camera.view = CameraView::Top;
         self.camera.plan = Some(PlanCamera {
             projection_plane: plane,
@@ -2174,6 +2184,15 @@ impl ViewportPanel {
     }
 
     pub fn set_construction_plane(&mut self, options: &[&str]) -> Result<(), String> {
+        match options {
+            [action] if action.eq_ignore_ascii_case("undo") => {
+                return self.step_construction_plane(true)
+            }
+            [action] if action.eq_ignore_ascii_case("redo") => {
+                return self.step_construction_plane(false)
+            }
+            _ => {}
+        }
         let plane =
             construction_plane::from_command(options, self.construction_plane(), self.camera)?;
         self.apply_construction_plane(plane);
@@ -2199,7 +2218,54 @@ impl ViewportPanel {
         .into())
     }
 
+    fn construction_plane_history_key(&self) -> Option<CameraView> {
+        self.camera.plan.is_none().then_some(self.camera.view)
+    }
+
+    pub(crate) fn clear_construction_plane_history(&mut self) {
+        self.construction_plane_history.clear();
+    }
+
     fn apply_construction_plane(&mut self, plane: Option<Plane>) {
+        let plane = plane.or_else(|| {
+            self.camera
+                .plan
+                .map(|_| construction_plane::default_plane(self.camera.view))
+        });
+        let previous = self.explicit_construction_plane();
+        if previous != plane {
+            let view = self.construction_plane_history_key();
+            self.construction_plane_history
+                .entry(view)
+                .or_default()
+                .record(previous);
+        }
+        self.write_construction_plane(plane);
+    }
+
+    fn step_construction_plane(&mut self, undo: bool) -> Result<(), String> {
+        let view = self.construction_plane_history_key();
+        let current = self.explicit_construction_plane();
+        let plane = self
+            .construction_plane_history
+            .get_mut(&view)
+            .and_then(|history| {
+                if undo {
+                    history.undo(current)
+                } else {
+                    history.redo(current)
+                }
+            })
+            .ok_or(if undo {
+                "There is no construction plane change to undo in this view."
+            } else {
+                "There is no construction plane change to redo in this view."
+            })?;
+        self.write_construction_plane(plane);
+        Ok(())
+    }
+
+    fn write_construction_plane(&mut self, plane: Option<Plane>) {
         if let Some(plan) = &mut self.camera.plan {
             plan.construction_plane =
                 plane.unwrap_or_else(|| construction_plane::default_plane(self.camera.view));

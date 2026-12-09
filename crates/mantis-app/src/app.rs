@@ -621,6 +621,7 @@ impl MantisApp {
         self.last_selection.clear();
         self.viewport.camera = Default::default();
         self.viewport.construction_planes.clear();
+        self.viewport.clear_construction_plane_history();
         self.viewport.named_construction_planes = Default::default();
         self.viewport.current_layer = None;
         self.viewport.ortho = false;
@@ -2405,6 +2406,7 @@ fn remote_info_from_anchor(anchor: &RemoteAnchorV1) -> Option<RemoteInfo> {
 
 fn restore_camera(viewport: &mut ViewportPanel, metadata: &CameraMetadataV1) {
     viewport.camera = metadata.into();
+    viewport.clear_construction_plane_history();
     viewport.cancel_drawing();
 }
 
