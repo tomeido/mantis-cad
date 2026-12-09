@@ -359,6 +359,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Offset selected meshes along vertex normals. Enter signed distance, optional solid flag (0/1), and tolerance.",
     },
     CommandSpec {
+        name: "FillMeshHole",
+        component: "fill_mesh_hole",
+        example: "FillMeshHole 3 0 5",
+        help: "Fill one mesh hole. Supply coordinates near the intended boundary when several openings exist.",
+    },
+    CommandSpec {
         name: "FillMeshHoles",
         component: "fill_mesh_holes",
         example: "FillMeshHoles",
@@ -2199,6 +2205,7 @@ fn execute_with_context(
         "OffsetMesh" => arity(&[1, 2, 3])?,
         "PlanarSrf" => arity(&[0, 1])?,
         "Cap" | "FillMeshHoles" => arity(&[0, 1])?,
+        "FillMeshHole" => arity(&[0, 3, 4])?,
         "Fillet" => arity(&[1, 2])?,
         "FilletCorners" => arity(&[1])?,
         "Chamfer" => arity(&[1, 2, 3])?,
@@ -2625,6 +2632,7 @@ fn execute_with_context(
             | "Weld"
             | "Unweld"
             | "FillMeshHoles"
+            | "FillMeshHole"
     );
     for source in sources {
         let component = if mesh_join {
@@ -2733,6 +2741,15 @@ fn execute_with_context(
             "Cap" | "FillMeshHoles" => {
                 if let Some(&tolerance) = nums.first() {
                     recipe.number(id, 1, tolerance, "cap tolerance");
+                }
+                recipe.param(source.unwrap(), "__preview", ParamValue::Bool(false));
+            }
+            "FillMeshHole" => {
+                if !nums.is_empty() {
+                    recipe.vector(id, 1, &nums[..3], "point near the hole");
+                }
+                if let Some(&tolerance) = nums.get(3) {
+                    recipe.number(id, 2, tolerance, "boundary tolerance");
                 }
                 recipe.param(source.unwrap(), "__preview", ParamValue::Bool(false));
             }
@@ -5436,7 +5453,7 @@ mod tests {
                     let profile = run(&mut d, &BTreeSet::new(), "Rectangle 4 3");
                     run(&mut d, &profile, "PlanarSrf")
                 }
-                "Cap" | "FillMeshHoles" => {
+                "Cap" | "FillMeshHoles" | "FillMeshHole" => {
                     let profile = run(&mut d, &BTreeSet::new(), "Line 3 0 0 3 0 5");
                     run(&mut d, &profile, "Revolve 360")
                 }
