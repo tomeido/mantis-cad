@@ -451,6 +451,35 @@ class CompatibilityTests(unittest.TestCase):
         with self.assertRaisesRegex(common.BridgeError, "both sides"):
             ocp.brep(dict(request, parameters={"origin": p(0, 0, 4)}))
 
+    def test_boolean_split_returns_only_target_solids(self):
+        target = self.box(size=p(6, 2, 2))
+        cutters = [self.box(origin=p(x, -1, -1), size=p(1, 4, 4)) for x in (1, 4)]
+        request = {"operation": "split_solid", "objects": [target, *cutters]}
+        response = ocp.brep(request)
+        self.assertAlmostEqual(response["metrics"]["volume"], 24)
+
+        pieces = []
+        for record in response["objects"]:
+            shape = ocp.shape_from_record(record, [])
+            self.assertEqual(len(list(ocp.explore(shape, ocp.TopAbs_SOLID))), 1)
+            vertices = record["geometry"]["mesh"]["positions"]
+            pieces.append((min(v["x"] for v in vertices), max(v["x"] for v in vertices),
+                           ocp.metrics(shape)["volume"]))
+        expected = [(0, 1, 4), (1, 2, 4), (2, 4, 8), (4, 5, 4), (5, 6, 4)]
+        self.assertEqual(len(pieces), len(expected))
+        for piece, bounds in zip(sorted(pieces), expected):
+            for actual, value in zip(piece, bounds):
+                self.assertAlmostEqual(actual, value)
+
+        destination = self.root / "boolean-split.step"
+        ocp.export_step({"path": str(destination), "objects": response["objects"]})
+        restored = ocp.import_step({"path": str(destination)})
+        self.assertAlmostEqual(restored["metrics"]["volume"], 24, places=6)
+        for x in (6, 7):
+            cutter = self.box(origin=p(x, -1, -1), size=p(1, 4, 4))
+            with self.subTest(x=x), self.assertRaisesRegex(common.BridgeError, "did not divide"):
+                ocp.brep(dict(request, objects=[target, cutter]))
+
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
         bridge.export_3dm({"path": str(path), "objects": [self.box()]})
