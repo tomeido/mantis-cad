@@ -77,6 +77,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Join selected meshes or connect selected curve endpoints. An optional tolerance applies to curves.",
     },
     CommandSpec {
+        name: "ReducePolyline",
+        component: "reduce_polyline",
+        example: "ReducePolyline 0.1",
+        help: "Simplify linear curves within a model-unit tolerance. Add Copy to show the original curves.",
+    },
+    CommandSpec {
         name: "CloseCrv",
         component: "close_curve",
         example: "CloseCrv",
@@ -1911,11 +1917,13 @@ fn execute_with_context(
     };
     let curve_boolean = spec.name == "CurveBoolean";
     let mut curve_boolean_mode = 0;
-    let spatial_copy = matches!(spec.name, "Rotate3D" | "Mirror" | "Scale" | "SetPt")
-        && args
-            .last()
-            .is_some_and(|value| value.eq_ignore_ascii_case("copy"));
-    if spatial_copy {
+    let keep_input_visible = matches!(
+        spec.name,
+        "Rotate3D" | "Mirror" | "Scale" | "SetPt" | "ReducePolyline"
+    ) && args
+        .last()
+        .is_some_and(|value| value.eq_ignore_ascii_case("copy"));
+    if keep_input_visible {
         args.pop();
     }
     let directional_scale = matches!(spec.name, "Scale1D" | "Scale2D");
@@ -2270,6 +2278,7 @@ fn execute_with_context(
         "Weld" => arity(&[1, 2])?,
         "Unweld" | "ReduceMesh" => arity(&[1])?,
         "Smooth" => arity(&[0, 1, 2])?,
+        "ReducePolyline" => arity(&[1])?,
         "OffsetMesh" => arity(&[1, 2, 3])?,
         "PlanarSrf" => arity(&[0, 1])?,
         "Cap" | "FillMeshHoles" => arity(&[0, 1])?,
@@ -2692,6 +2701,7 @@ fn execute_with_context(
             | "Align"
             | "Distribute"
             | "CloseCrv"
+            | "ReducePolyline"
             | "Mirror"
             | "Flip"
             | "CullDegenerateMeshFaces"
@@ -2724,7 +2734,7 @@ fn execute_with_context(
         if let Some(layer) = layer {
             result_layers.insert(id, layer);
         }
-        if preserve_source_layer && spec.name != "Copy" && !spatial_copy {
+        if preserve_source_layer && spec.name != "Copy" && !keep_input_visible {
             use crate::viewport::groups;
             if let Some(group) = source.and_then(|node| groups::parent(&doc.graph, node)) {
                 recipe.ops.push(groups::set_membership(id, Some(group)));
@@ -3092,6 +3102,9 @@ fn execute_with_context(
                     recipe.wire(toggle, id, 2);
                 }
             }
+            "ReducePolyline" => {
+                recipe.number(id, 1, nums[0], "reduction tolerance");
+            }
             "CloseCrv" => {
                 if let Some(&tolerance) = nums.first() {
                     recipe.number(id, 1, tolerance, "closing tolerance");
@@ -3429,6 +3442,7 @@ fn execute_with_context(
         "Align",
         "Distribute",
         "CloseCrv",
+        "ReducePolyline",
         "Mirror",
         "ProjectToCPlane",
         "Reverse",
@@ -3457,7 +3471,7 @@ fn execute_with_context(
         "MeshSplitPlane",
     ]
     .contains(&spec.name)
-        && !spatial_copy
+        && !keep_input_visible
     {
         for source in &selected {
             recipe.param(*source, "__preview", ParamValue::Bool(false));
@@ -5540,6 +5554,11 @@ mod tests {
             let selection = match spec.name {
                 "SetPt" | "Align" => run(&mut d, &BTreeSet::new(), "Point 2 3 4"),
                 "CloseCrv" => run(&mut d, &BTreeSet::new(), "Polyline 0 0 0 4 0 0 4 3 0"),
+                "ReducePolyline" => run(
+                    &mut d,
+                    &BTreeSet::new(),
+                    "Polyline 0 0 0 1 0.02 0 2 0 0 2 2 0",
+                ),
                 "Distribute" => ["Point 0 0 0", "Point 1 1 0", "Point 5 2 0"]
                     .into_iter()
                     .flat_map(|command| run(&mut d, &BTreeSet::new(), command))

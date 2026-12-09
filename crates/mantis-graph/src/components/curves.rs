@@ -50,6 +50,25 @@ fn point_profile(
 pub(crate) fn all() -> Vec<Arc<dyn Component>> {
     vec![
         Arc::new(FnComponent {
+            type_name: "reduce_polyline",
+            label: "Reduce Polyline",
+            category: "Curve",
+            inputs: || {
+                vec![
+                    PortSpec::item("curve", ValueKind::Curve),
+                    PortSpec::item("tolerance", ValueKind::Number),
+                ]
+            },
+            outputs: || vec![PortSpec::item("curve", ValueKind::Curve)],
+            eval: |inputs, _| {
+                let curve = util::curve(inputs, 0, "curve")?;
+                let tolerance = util::finite(inputs, 1, "tolerance")?;
+                Ok(vec![Value::Curve(Arc::new(
+                    curve.reduce_polyline(tolerance)?,
+                ))])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "close_curve",
             label: "Close Curve",
             category: "Curve",
