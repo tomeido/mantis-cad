@@ -2266,6 +2266,44 @@ class CompatibilityTests(unittest.TestCase):
         with self.assertRaisesRegex(common.BridgeError, "fillet radius"):
             ocp.brep(dict(request, parameters={"radius": 0}))
 
+    def test_chamfer_adjacent_surfaces_keeps_distances_with_the_selected_faces(self):
+        def face(corners):
+            points = [{"geometry": {"kind": "point", "point": p(*coordinates)}} for coordinates in corners]
+            record, = ocp.brep({"operation": "surface_from_corners", "objects": points})["objects"]
+            return record
+
+        floor = face([(0, 0, 0), (5, 0, 0), (5, 4, 0), (0, 4, 0)])
+        wall = face([(5, 0, 0), (0, 0, 0), (0, 0, 3), (5, 0, 3)])
+        parameters = {"first_distance": .4, "second_distance": .7, "trim": False}
+        request = {"operation": "chamfer_surfaces", "objects": [floor, wall], "parameters": parameters}
+        bevel_area = 5 * math.hypot(.4, .7)
+        for inputs, expected in [([floor, wall], [(0., .7), (.4, 0.)]),
+                                 ([wall, floor], [(0., .4), (.7, 0.)])]:
+            result = ocp.brep(dict(request, objects=inputs))
+            self.assertEqual(result["metrics"]["faces"], 1)
+            self.assertAlmostEqual(result["metrics"]["area"], bevel_area)
+            shape = ocp.decode_shape(result["objects"][0]["source"]["data"])
+            self.assertEqual(ocp.BRepAdaptor_Surface(ocp.TopoDS.Face_s(shape)).GetType(), ocp.GeomAbs_Plane)
+            rails = []
+            for edge in ocp.unique_edges(shape):
+                curve = ocp.BRepAdaptor_Curve(edge)
+                point = curve.Value((curve.FirstParameter() + curve.LastParameter()) / 2)
+                if abs(point.X() - 2.5) < 1e-8:
+                    rails.append((point.Y(), point.Z()))
+            self.assertEqual(len(rails), 2)
+            for actual, target in zip(sorted(rails), expected):
+                self.assertAlmostEqual(actual[0], target[0])
+                self.assertAlmostEqual(actual[1], target[1])
+
+        joined = ocp.brep(dict(request, parameters=dict(parameters, trim=True)))
+        path = self.root / "chamfered-surfaces.step"
+        ocp.export_step({"objects": joined["objects"], "path": str(path)})
+        imported = ocp.import_step({"path": str(path)})
+        self.assertEqual(imported["metrics"]["faces"], 3)
+        self.assertAlmostEqual(imported["metrics"]["area"], 35 - 5*(.4 + .7) + bevel_area)
+        with self.assertRaisesRegex(common.BridgeError, "second chamfer distance"):
+            ocp.brep(dict(request, parameters=dict(parameters, second_distance=0)))
+
     def test_surface_through_point_grid_interpolates_every_input_sample(self):
         coordinates = [p(x, y, x*x/4 + y*y/3) for y in (0, 1, 3) for x in (0, 2, 5)]
         points = [{"geometry": {"kind": "point", "point": coordinate}} for coordinate in coordinates]

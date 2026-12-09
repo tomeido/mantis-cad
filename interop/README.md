@@ -34,6 +34,7 @@ sh setup.sh --uninstall    # 설치한 모듈 제거
 - **Extract Surface Control Points**는 면의 제어점을 원래 좌표 단위의 개별 점으로 복제하고, 그래프에서 U 방향을 가로로 배치합니다. 결과에 U·V 점 개수와 차수가 표시됩니다.
 - **Edit Surface Control Point**는 U·V 번호로 지정한 제어점의 위치를 mm 단위로 이동하거나 가중치를 변경합니다. 면의 차수, 매듭, 나머지 제어점은 그대로 유지됩니다.
 - **Fillet Adjacent Surfaces**는 경계 하나를 공유하는 두 B-rep 면을 지정 반경의 접선 곡면으로 연결합니다. 입력을 잘라 하나의 셸로 결합하거나 필렛 면만 만들 수 있습니다.
+- **Chamfer Adjacent Surfaces**는 경계를 공유하는 두 B-rep 면 사이를 모따기합니다. 두 면의 모따기 거리를 그래프 순서대로 따로 지정하고, 모따기 면만 만들거나 입력 면을 잘라 결합할 수 있습니다.
 - **Match Surface Boundary**는 첫 번째 NURBS 면의 U 또는 V 경계 위치를 기준 면의 선택 경계에 맞춥니다. 차수와 매듭을 자동으로 맞추고, 필요한 경우 기준 경계의 진행 방향을 뒤집을 수 있습니다.
 - **Match tangency**를 선택하면 맞닿는 경계의 접선 방향을 맞춥니다. **Tangent scale**은 접선의 크기를 조정하며, 편집하는 면의 반대쪽 경계 위치는 유지됩니다.
 - **Blend Surface Boundaries**는 두 NURBS 면의 선택 경계에 각각 접하는 새 곡면을 만듭니다. 양쪽 접선의 크기를 따로 조정할 수 있으며 입력 면은 계속 표시됩니다.
