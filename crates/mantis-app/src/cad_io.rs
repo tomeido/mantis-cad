@@ -254,7 +254,7 @@ impl CadIo {
                             ("join_surfaces", "Join B-rep surfaces"), ("loft", "B-rep Loft"),
                             ("extrude_curve", "B-rep Extrude curve"), ("revolve_curve", "B-rep Revolve"),
                             ("sweep_one", "B-rep Sweep 1 Rail"), ("cap_planar_holes", "Cap Planar Holes"),
-                            ("duplicate_edges", "Duplicate B-rep edges")];
+                            ("duplicate_edges", "Duplicate B-rep edges"), ("duplicate_borders", "Duplicate B-rep borders")];
                         const SWEEP_TRANSITIONS: &[(&str, &str)] = &[
                             ("miter", "Miter"), ("round", "Round"), ("transformed", "Transformed")
                         ];
@@ -392,11 +392,11 @@ impl CadIo {
                             });
                             ui.checkbox(&mut self.cap_keep_input, "Keep input visible");
                         }
-                        if operation == "duplicate_edges" {
-                            ui.weak("Copies the edges of one object as editable curves.");
-                        } else {
-                            ui.weak("Creates an independent result with an exact B-rep and a mesh preview. Mesh inputs become faceted B-reps.");
-                        }
+                        ui.weak(match operation {
+                            "duplicate_edges" => "Copies the edges of one object as editable curves.",
+                            "duplicate_borders" => "Copies the free boundaries of the selected B-reps as editable curves.",
+                            _ => "Creates an independent result with an exact B-rep and a mesh preview. Mesh inputs become faceted B-reps.",
+                        });
                         if ui.add_enabled(doc.editable(), egui::Button::new("Run B-rep operation")).clicked() {
                             let mut owners = Vec::new();
                             let records = if self.operation <= 2 { Ok((Vec::new(), None)) }
@@ -459,7 +459,7 @@ impl CadIo {
                                         "revolve_curve" => !self.revolve_keep_input,
                                         "sweep_one" => !self.sweep_keep_input,
                                         "cap_planar_holes" => !self.cap_keep_input,
-                                        "duplicate_edges" => false,
+                                        "duplicate_edges" | "duplicate_borders" => false,
                                         _ => self.operation >= 3,
                                     };
                                     let hide = if !hide_input { Vec::new() } else if operation == "cap_planar_holes" {
