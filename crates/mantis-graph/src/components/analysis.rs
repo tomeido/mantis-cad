@@ -3,6 +3,7 @@
 use super::{util, FnComponent};
 use crate::component::{Component, PortSpec};
 use crate::value::{Value, ValueKind};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// Approximate serialized byte size of a value (see `data_size`).
@@ -22,6 +23,45 @@ pub(super) fn approx_size(v: &Value) -> usize {
 
 pub(crate) fn all() -> Vec<Arc<dyn Component>> {
     vec![
+        Arc::new(FnComponent {
+            type_name: "extract_points",
+            label: "Extract Points",
+            category: "Analysis",
+            inputs: || vec![PortSpec::item("geometry", ValueKind::Any)],
+            outputs: || vec![PortSpec::list("points", ValueKind::Vector)],
+            eval: |inputs, _| {
+                let curve_points;
+                let points = match util::any(inputs, 0, "geometry")? {
+                    Value::Curve(curve) => {
+                        curve_points = curve.control_vertices()?;
+                        curve_points.as_slice()
+                    }
+                    Value::Mesh(mesh) => mesh.positions.as_slice(),
+                    _ => return Err("ExtractPt requires a curve or mesh.".into()),
+                };
+                let mut seen = BTreeSet::new();
+                let mut output = Vec::new();
+                for &point in points {
+                    if !point.is_finite() {
+                        return Err("ExtractPt requires finite vertices.".into());
+                    }
+                    let key = [point.x, point.y, point.z].map(|coordinate| {
+                        if coordinate == 0.0 {
+                            0
+                        } else {
+                            coordinate.to_bits()
+                        }
+                    });
+                    if seen.insert(key) {
+                        output.push(Value::Vector(point));
+                    }
+                }
+                if output.is_empty() {
+                    return Err("ExtractPt found no vertices.".into());
+                }
+                Ok(vec![Value::List(output)])
+            },
+        }),
         Arc::new(FnComponent {
             type_name: "bbox",
             label: "Bounding Box",

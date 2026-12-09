@@ -170,6 +170,7 @@ const FROZEN_TYPE_NAMES: &[&str] = &[
     "array_polar",
     "array_curve",
     // Analysis
+    "extract_points",
     "bbox",
     "area",
     "area_centroid",
@@ -191,8 +192,33 @@ fn registry_contains_all_frozen_type_names() {
         // Port specs must be constructible without panicking.
         let _ = (c.inputs(), c.outputs());
     }
-    assert_eq!(FROZEN_TYPE_NAMES.len(), 135);
+    assert_eq!(FROZEN_TYPE_NAMES.len(), 136);
     assert_eq!(reg.iter().count(), FROZEN_TYPE_NAMES.len());
+}
+
+#[test]
+fn extract_points_returns_curve_controls_and_unique_mesh_vertex_positions() {
+    let mesh = Mesh::box_mesh(&Plane::world_xy(), 2.0, 3.0, 4.0);
+    let extracted = eval("extract_points", &[Value::Mesh(Arc::new(mesh))]).unwrap();
+    let Value::List(points) = &extracted[0] else {
+        panic!("expected point list");
+    };
+    assert_eq!(points.len(), 8);
+    assert!(points.contains(&Value::Vector(Vec3::new(2.0, 3.0, 4.0))));
+
+    let arc = Curve::Arc {
+        plane: Plane::world_xy(),
+        radius: 2.0,
+        start_angle: 0.0,
+        end_angle: std::f64::consts::FRAC_PI_2,
+    };
+    let extracted = eval("extract_points", &[Value::Curve(Arc::new(arc))]).unwrap();
+    let Value::List(points) = &extracted[0] else {
+        panic!("expected arc control points");
+    };
+    assert_eq!(points.len(), 3);
+    approx_vec(points[1].as_vector().unwrap(), Vec3::new(2.0, 2.0, 0.0));
+    assert!(eval("extract_points", &[Value::Number(2.0)]).is_err());
 }
 
 #[test]

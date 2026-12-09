@@ -98,6 +98,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 접선 블렌드 | `BlendCurve 1` | 곡선 두 개, 접선 핸들 배율 |
 | 곡선 끝 맞추기 | `Match tangent end start` | 열린 두 곡선의 끝점을 위치·접선·곡률 기준으로 연결 |
 | 끝점·방향 | `EndPoints`, `Reverse` | 선택한 곡선 |
+| 제어점 추출 | `ExtractPt` | 선택한 곡선의 제어점이나 메시 꼭짓점을 점으로 생성. 객체 내부의 같은 좌표는 한 번만 출력 |
 | 측정 | `Length`, `Area`, `AreaCentroid`, `Volume`, `BoundingBox` | 닫힌 평면 곡선이나 메시의 면적·면적 중심, 곡선 길이와 메시 체적 |
 | 수열·범위·난수 | `Series 0 1 10`, `Range 0 1 10`, `Random 0 10 10 1` | 시작·간격/끝·개수/분할수, 난수는 마지막 인자가 seed |
 
