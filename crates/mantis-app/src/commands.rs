@@ -726,6 +726,18 @@ const COMMANDS: &[CommandSpec] = &[
 
 const VIEW_COMMANDS: &[CommandSpec] = &[
     CommandSpec {
+        name: "PointsOn",
+        component: "",
+        example: "PointsOn",
+        help: "Show the control points of one selected curve. Drag a control point to edit the curve in the current view.",
+    },
+    CommandSpec {
+        name: "PointsOff",
+        component: "",
+        example: "PointsOff",
+        help: "Hide the curve control points.",
+    },
+    CommandSpec {
         name: "BlockManager",
         component: "",
         example: "BlockManager",
@@ -1142,6 +1154,12 @@ impl CommandPalette {
                     }),
                 Ok((spec, options)) if spec.name == "SetDisplayMode" => viewport
                     .display_command(doc.display_graph(), selection, &options)
+                    .map(|message| CommandResult {
+                        selection: selection.clone(),
+                        message,
+                    }),
+                Ok((spec, options)) if matches!(spec.name, "PointsOn" | "PointsOff") => viewport
+                    .control_points_command(spec.name, &options, selection)
                     .map(|message| CommandResult {
                         selection: selection.clone(),
                         message,

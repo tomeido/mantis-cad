@@ -146,6 +146,11 @@ pub enum Draw {
         coordinates: [f64; 3],
         copy: bool,
     },
+    MoveControlPoint {
+        sources: BTreeSet<NodeId>,
+        index: usize,
+        position: Vec3,
+    },
     Circle {
         center: Vec3,
         normal: Vec3,
@@ -165,7 +170,8 @@ impl Draw {
             | Self::Scale { sources, .. }
             | Self::ScaleAlongAxis { sources, .. }
             | Self::Mirror { sources, .. }
-            | Self::SetCoordinates { sources, .. } => Some(sources),
+            | Self::SetCoordinates { sources, .. }
+            | Self::MoveControlPoint { sources, .. } => Some(sources),
             _ => None,
         }
     }
@@ -174,6 +180,12 @@ impl Draw {
         use std::fmt::Write as _;
         match self {
             Self::Point(p) => format!("Point {} {} {}", p.x, p.y, p.z),
+            Self::MoveControlPoint {
+                index, position, ..
+            } => {
+                let Vec3 { x, y, z } = position;
+                format!("SetControlPoint {} {x} {y} {z}", index + 1)
+            }
             Self::Line(a, b) => format!("Line {} {} {} {} {} {}", a.x, a.y, a.z, b.x, b.y, b.z),
             Self::Polyline(ref points, closed) | Self::InterpolatedCurve(ref points, closed) => {
                 let mut command = String::from(match self {
