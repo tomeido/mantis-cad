@@ -61,6 +61,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 단일 레일 스윕 | `Sweep1 32` | 레일을 따라 하나 이상의 단면을 이동하고 단면 사이를 연결 |
 | 이중 레일 스윕 | `Sweep2 32` | 두 레일을 경계로 삼아 하나 이상의 단면을 연결 |
 | 평면 개구부 막기 | `Cap` | 메시의 분리된 평면 경계에 삼각형 면을 추가해 닫힌 메시 생성 |
+| 메시 구멍 메우기 | `FillMeshHoles`, `FillMeshHoles 0.000001` | 하나의 평면에 놓이지 않는 경계도 삼각형으로 메워 닫힌 메시 생성 |
 | 메시 오프셋 | `OffsetMesh 0.5`, `OffsetMesh 0.5 1` | 꼭짓점 법선 방향으로 메시를 이동하거나 경계에 옆면을 붙여 솔리드 생성 |
 | 메시 경계 복제 | `DupBorder` | 열린 메시의 테두리를 편집 가능한 폴리라인으로 복제 |
 | 와이어프레임 추출 | `ExtractWireframe`, `ExtractWireframe all` | 메시 테두리와 꺾인 모서리, 또는 모든 삼각형 에지를 직선으로 복제 |
@@ -214,6 +215,10 @@ XZ, YZ, XY에 해당하는 평면을 사용합니다.
 기본값은 분리된 면의 방향에 맞게 법선을 다시 계산합니다.
 `ModifyNormals=No`를 지정하면 원래의 부드러운 음영을 유지합니다.
 [Rhino Unweld 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/weld.htm#Unweld)
+
+`FillMeshHoles`는 닫힌 경계 고리를 삼각형으로 메우며 원본 노드를
+작업 기록에 보존합니다. 공차를 생략하면 모델 단위로 0.0000001을 사용합니다.
+[Rhino FillMeshHoles 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/fillmeshhole.htm#FillMeshHoles)
 
 `SelLast`는 가져온 객체나 여러 객체를 만든 한 번의 작업을 함께 선택합니다.
 변경된 입력에 연결된 형상도 포함하며, 숨겨졌거나 잠긴 객체는 선택에서 제외합니다.

@@ -359,6 +359,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Offset selected meshes along vertex normals. Enter signed distance, optional solid flag (0/1), and tolerance.",
     },
     CommandSpec {
+        name: "FillMeshHoles",
+        component: "fill_mesh_holes",
+        example: "FillMeshHoles",
+        help: "Close simple mesh boundary loops with triangular faces, including nonplanar loops.",
+    },
+    CommandSpec {
         name: "Cap",
         component: "cap_planar_holes",
         example: "Cap",
@@ -2192,7 +2198,7 @@ fn execute_with_context(
         "Unweld" => arity(&[1])?,
         "OffsetMesh" => arity(&[1, 2, 3])?,
         "PlanarSrf" => arity(&[0, 1])?,
-        "Cap" => arity(&[0, 1])?,
+        "Cap" | "FillMeshHoles" => arity(&[0, 1])?,
         "Fillet" => arity(&[1, 2])?,
         "FilletCorners" => arity(&[1])?,
         "Chamfer" => arity(&[1, 2, 3])?,
@@ -2618,6 +2624,7 @@ fn execute_with_context(
             | "ExtractNonManifoldMeshEdges"
             | "Weld"
             | "Unweld"
+            | "FillMeshHoles"
     );
     for source in sources {
         let component = if mesh_join {
@@ -2723,7 +2730,7 @@ fn execute_with_context(
                 recipe.vector(plane, 1, &normal, "plane normal");
                 recipe.wire(plane, id, 1);
             }
-            "Cap" => {
+            "Cap" | "FillMeshHoles" => {
                 if let Some(&tolerance) = nums.first() {
                     recipe.number(id, 1, tolerance, "cap tolerance");
                 }
@@ -5429,7 +5436,7 @@ mod tests {
                     let profile = run(&mut d, &BTreeSet::new(), "Rectangle 4 3");
                     run(&mut d, &profile, "PlanarSrf")
                 }
-                "Cap" => {
+                "Cap" | "FillMeshHoles" => {
                     let profile = run(&mut d, &BTreeSet::new(), "Line 3 0 0 3 0 5");
                     run(&mut d, &profile, "Revolve 360")
                 }

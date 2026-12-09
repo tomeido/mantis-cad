@@ -337,6 +337,20 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         Arc::new(FnComponent {
+            type_name: "fill_mesh_holes",
+            label: "Fill Mesh Holes",
+            category: "Surface",
+            inputs: || vec![PortSpec::item("mesh", ValueKind::Mesh), tolerance()],
+            outputs: mesh_output,
+            eval: |inputs, _| {
+                let mesh = util::mesh(inputs, 0, "mesh")?;
+                let tolerance = util::finite(inputs, 1, "tolerance")?;
+                Ok(vec![Value::Mesh(Arc::new(solid::fill_mesh_holes(
+                    &mesh, tolerance,
+                )?))])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "cap_planar_holes",
             label: "Cap Planar Holes",
             category: "Surface",
