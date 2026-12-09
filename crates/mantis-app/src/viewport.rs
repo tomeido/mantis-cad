@@ -7,6 +7,7 @@
 mod construction_plane;
 mod curve_snap;
 mod drawing;
+mod duplicate_objects;
 mod edge_overlay;
 pub(crate) mod groups;
 mod intersection_snaps;
