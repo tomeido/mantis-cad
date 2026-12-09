@@ -166,6 +166,7 @@ pub struct CadIo {
     extend_surface_distance: f64,
     surface_control_index: [u32; 2],
     surface_control_offset: [f64; 3],
+    surface_control_use_uvn: bool,
     surface_control_set_weight: bool,
     surface_control_weight: f64,
     surface_boundary_sides: [usize; 2],
@@ -283,6 +284,7 @@ impl Default for CadIo {
             extend_surface_distance: 1.0,
             surface_control_index: [1, 1],
             surface_control_offset: [0.; 3],
+            surface_control_use_uvn: false,
             surface_control_set_weight: false,
             surface_control_weight: 1.,
             surface_boundary_sides: [1, 0],
@@ -842,9 +844,15 @@ impl CadIo {
                                     ui.add(egui::DragValue::new(index).range(1..=10_000));
                                 }
                             });
+                            ui.horizontal(|ui| {
+                                ui.label("Offset directions");
+                                ui.selectable_value(&mut self.surface_control_use_uvn, false, "World X/Y/Z");
+                                ui.selectable_value(&mut self.surface_control_use_uvn, true, "Surface U/V/N");
+                            });
+                            let axes = if self.surface_control_use_uvn { ["U", "V", "Normal"] } else { ["X", "Y", "Z"] };
                             ui.label("Offset (mm)");
                             ui.horizontal(|ui| {
-                                for (axis, offset) in ["X", "Y", "Z"].into_iter().zip(&mut self.surface_control_offset) {
+                                for (axis, offset) in axes.into_iter().zip(&mut self.surface_control_offset) {
                                     ui.label(axis);
                                     ui.add(egui::DragValue::new(offset).speed(0.1));
                                 }
@@ -1084,6 +1092,9 @@ impl CadIo {
                                         parameters["u_index"] = json!(self.surface_control_index[0]);
                                         parameters["v_index"] = json!(self.surface_control_index[1]);
                                         parameters["offset"] = xyz(self.surface_control_offset);
+                                        if self.surface_control_use_uvn {
+                                            parameters["offset_directions"] = json!("surface");
+                                        }
                                         if self.surface_control_set_weight {
                                             parameters["weight"] = json!(self.surface_control_weight);
                                         }
