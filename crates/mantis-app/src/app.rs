@@ -108,6 +108,10 @@ pub struct MantisApp {
     #[cfg(not(target_arch = "wasm32"))]
     export_obj_path: String,
     export_obj_status: String,
+    export_stl_open: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    export_stl_path: String,
+    export_stl_status: String,
     viewport: ViewportPanel,
     sync: SyncClient,
     remote_attached: bool,
@@ -225,8 +229,12 @@ impl MantisApp {
             show_inspector: true,
             export_obj_open: false,
             #[cfg(not(target_arch = "wasm32"))]
-            export_obj_path: default_obj_export_path(),
+            export_obj_path: default_mesh_export_path("mantis-model.obj"),
             export_obj_status: String::new(),
+            export_stl_open: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            export_stl_path: default_mesh_export_path("mantis-model.stl"),
+            export_stl_status: String::new(),
             viewport: ViewportPanel::new(),
             sync,
             remote_attached: web_remote,
@@ -1574,6 +1582,10 @@ impl MantisApp {
                     self.export_obj_open = true;
                     self.export_obj_status.clear();
                 }
+                if ui.button("STL…").on_hover_text("Export visible meshes for 3D printing and other CAD apps").clicked() {
+                    self.export_stl_open = true;
+                    self.export_stl_status.clear();
+                }
                 ui.separator();
                 if self.doc.is_time_traveling() {
                     ui.colored_label(
@@ -1595,6 +1607,7 @@ impl MantisApp {
 
     fn dialogs(&mut self, ctx: &egui::Context, errors: &mut Vec<String>) {
         self.obj_export_dialog(ctx);
+        self.stl_export_dialog(ctx);
         if self.show_new_workspace {
             let mut open = true;
             egui::Window::new("New workspace")
@@ -1689,6 +1702,61 @@ impl MantisApp {
             if !self.export_obj_status.is_empty() { ui.label(&self.export_obj_status); }
         });
         self.export_obj_open = open;
+    }
+
+    fn stl_export_dialog(&mut self, ctx: &egui::Context) {
+        if !self.export_stl_open {
+            return;
+        }
+        let mut open = self.export_stl_open;
+        egui::Window::new("Export STL")
+            .open(&mut open)
+            .default_width(410.0)
+            .show(ctx, |ui| {
+                ui.label("Export visible meshes as a binary STL file.");
+                ui.weak("STL stores triangles without a unit. Use the same units when importing into another app.");
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    ui.label("New file path");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.export_stl_path)
+                            .desired_width(f32::INFINITY),
+                    );
+                    if ui.button("Save STL").clicked() {
+                        let path = std::path::Path::new(self.export_stl_path.trim());
+                        let result = crate::commands::visible_mesh_stl(
+                            &mut self.doc,
+                            &self.viewport.object_visibility,
+                        )
+                        .and_then(|payload| {
+                            if path.as_os_str().is_empty() {
+                                return Err("Enter a file path.".into());
+                            }
+                            crate::cad_io::write_new(path, &payload)
+                                .map_err(|error| format!("Cannot save {}: {error}", path.display()))?;
+                            Ok(format!("Saved {} ({}).", path.display(), format_bytes(payload.len())))
+                        });
+                        self.export_stl_status = result.unwrap_or_else(|error| error);
+                    }
+                }
+                #[cfg(target_arch = "wasm32")]
+                if ui.button("Download STL").clicked() {
+                    let filename = "mantis-model.stl";
+                    let result = crate::commands::visible_mesh_stl(
+                        &mut self.doc,
+                        &self.viewport.object_visibility,
+                    )
+                    .and_then(|payload| crate::commands::download_bytes(&payload, filename));
+                    self.export_stl_status = match result {
+                        Ok(()) => format!("Download started: {filename}"),
+                        Err(error) => error,
+                    };
+                }
+                if !self.export_stl_status.is_empty() {
+                    ui.label(&self.export_stl_status);
+                }
+            });
+        self.export_stl_open = open;
     }
 
     fn remote_projects_dialog(&mut self, ctx: &egui::Context, errors: &mut Vec<String>) {
@@ -2376,7 +2444,7 @@ impl eframe::App for MantisApp {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn default_obj_export_path() -> String {
+fn default_mesh_export_path(filename: &str) -> String {
     if let Some(user_directory) = std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
         .map(std::path::PathBuf::from)
@@ -2387,12 +2455,9 @@ fn default_obj_export_path() -> String {
         } else {
             user_directory
         };
-        return directory
-            .join("mantis-model.obj")
-            .to_string_lossy()
-            .into_owned();
+        return directory.join(filename).to_string_lossy().into_owned();
     }
-    "mantis-model.obj".into()
+    filename.into()
 }
 
 fn nonempty_name(value: &str) -> String {
