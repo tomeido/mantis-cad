@@ -688,6 +688,9 @@ const VIEW_COMMANDS: &[CommandSpec] = &[
     CommandSpec { name: "SelPrev", component: "", example: "SelPrev", help: "Restore the previous selection. Use DeselectOthersBeforeSelect=No to add it to the current selection." },
     CommandSpec { name: "SelLast", component: "", example: "SelLast", help: "Select the last geometry changed in this workspace session. Use DeselectOthersBeforeSelect=No to add it to the current selection." },
     CommandSpec { name: "SelBadObjects", component: "", example: "SelBadObjects", help: "Select visible geometry with invalid defining data, collapsed curves, or mesh integrity problems." },
+    CommandSpec { name: "SelParents", component: "", example: "SelParents", help: "Select the nearest visible source objects of the selection. Use All without a selection to find every source." },
+    CommandSpec { name: "SelChildren", component: "", example: "SelChildren", help: "Select the nearest visible dependent objects of the selection. Use All without a selection to find every dependent." },
+    CommandSpec { name: "SelObjectsWithHistory", component: "", example: "SelObjectsWithHistory", help: "Select visible objects driven by other geometry in the model." },
     CommandSpec { name: "SelBoundary", component: "", example: "SelBoundary Crossing", help: "Select by a closed curve in the active view. Use Window, Crossing, InvertWindow, or InvertCrossing." },
     CommandSpec { name: "SelChain", component: "", example: "SelChain ChainContinuity=Tangency", help: "Select curves joined end to end from one open curve. Options: Direction, ChainContinuity, GapTolerance, AngleTolerance, All." },
     CommandSpec { name: "SelDup", component: "", example: "SelDup", help: "Select coincident copies while retaining the first-created object in each match." },
@@ -1078,6 +1081,14 @@ impl CommandPalette {
                 Ok((spec, options))
                     if matches!(
                         spec.name,
+                        "SelParents" | "SelChildren" | "SelObjectsWithHistory"
+                    ) =>
+                {
+                    select_history_geometry(doc, viewport, selection, spec.name, &options)
+                }
+                Ok((spec, options))
+                    if matches!(
+                        spec.name,
                         "SelAll"
                             | "SelNone"
                             | "Invert"
@@ -1384,16 +1395,7 @@ fn restore_selection(
     command: &str,
     options: &[&str],
 ) -> Result<CommandResult, String> {
-    let keep_current = match options {
-        [] => false,
-        [value] if value.eq_ignore_ascii_case("DeselectOthersBeforeSelect=Yes") => false,
-        [value] if value.eq_ignore_ascii_case("DeselectOthersBeforeSelect=No") => true,
-        _ => {
-            return Err(format!(
-                "Use {command} or {command} DeselectOthersBeforeSelect=Yes or =No."
-            ))
-        }
-    };
+    let keep_current = keep_current_selection(command, options)?;
     let mut selection = viewport.visible_selection(candidates);
     if selection.is_empty() {
         return Err(if command == "SelPrev" {
@@ -1403,6 +1405,51 @@ fn restore_selection(
         });
     }
     if keep_current {
+        selection.extend(current);
+    }
+    let message = format!("Selected {} object(s).", selection.len());
+    Ok(CommandResult { selection, message })
+}
+
+fn keep_current_selection(command: &str, options: &[&str]) -> Result<bool, String> {
+    match options {
+        [] => Ok(false),
+        [value] if value.eq_ignore_ascii_case("DeselectOthersBeforeSelect=Yes") => Ok(false),
+        [value] if value.eq_ignore_ascii_case("DeselectOthersBeforeSelect=No") => Ok(true),
+        _ => Err(format!(
+            "Use {command} or {command} DeselectOthersBeforeSelect=Yes or =No."
+        )),
+    }
+}
+
+fn select_history_geometry(
+    doc: &mut Document,
+    viewport: &crate::viewport::ViewportPanel,
+    current: &BTreeSet<NodeId>,
+    command: &str,
+    options: &[&str],
+) -> Result<CommandResult, String> {
+    let (all, append) = if command == "SelObjectsWithHistory" {
+        if !options.is_empty() {
+            return Err("SelObjectsWithHistory takes no arguments.".into());
+        }
+        (true, false)
+    } else if matches!(options, [option] if option.eq_ignore_ascii_case("All")) {
+        if !current.is_empty() {
+            return Err(format!("Clear the selection before running {command} All."));
+        }
+        (true, false)
+    } else {
+        let append = keep_current_selection(command, options)?;
+        if current.is_empty() {
+            return Err(format!("Select objects or run {command} All."));
+        }
+        (false, append)
+    };
+    doc.evaluate();
+    let mut selection =
+        viewport.select_history_geometry(doc, current, command == "SelParents", all);
+    if append {
         selection.extend(current);
     }
     let message = format!("Selected {} object(s).", selection.len());
@@ -3663,6 +3710,63 @@ mod tests {
         assert!(restore_selection(&viewport, &current, &hidden, "SelPrev", &[]).is_err());
         assert!(
             restore_selection(&viewport, &current, &previous, "SelPrev", &["invalid"]).is_err()
+        );
+    }
+
+    #[test]
+    fn history_selection_walks_one_visible_step_and_can_find_all_dependents() {
+        let mut d = doc();
+        let original = run(&mut d, &BTreeSet::new(), "Circle 3");
+        let first = run(&mut d, &original, "Copy 10 0 0");
+        let second = run(&mut d, &first, "Copy 10 0 0");
+        let unrelated = run(&mut d, &BTreeSet::new(), "Box 1 2 3");
+        let empty = BTreeSet::new();
+        let mut viewport = crate::viewport::ViewportPanel::new();
+        d.evaluate();
+        viewport.rebuild_scene(&d, &empty);
+        let select = |d: &mut Document,
+                      viewport: &crate::viewport::ViewportPanel,
+                      current: &BTreeSet<NodeId>,
+                      command: &str,
+                      options: &[&str]| {
+            select_history_geometry(d, viewport, current, command, options)
+                .unwrap()
+                .selection
+        };
+        assert_eq!(
+            select(&mut d, &viewport, &original, "SelChildren", &[]),
+            first
+        );
+        assert_eq!(select(&mut d, &viewport, &second, "SelParents", &[]), first);
+        let both_copies: BTreeSet<_> = first.union(&second).copied().collect();
+        assert_eq!(
+            select(&mut d, &viewport, &unrelated, "SelObjectsWithHistory", &[]),
+            both_copies
+        );
+        assert_eq!(
+            select(&mut d, &viewport, &empty, "SelChildren", &["All"]),
+            both_copies
+        );
+        assert_eq!(
+            select(&mut d, &viewport, &empty, "SelParents", &["All"]),
+            original.union(&first).copied().collect()
+        );
+        assert_eq!(
+            select(
+                &mut d,
+                &viewport,
+                &second,
+                "SelParents",
+                &["DeselectOthersBeforeSelect=No"],
+            ),
+            both_copies
+        );
+        viewport
+            .change_object_visibility(&d, &first, "Hide", &[])
+            .unwrap();
+        assert_eq!(
+            select(&mut d, &viewport, &original, "SelChildren", &[]),
+            second
         );
     }
 
