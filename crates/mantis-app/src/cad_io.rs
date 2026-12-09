@@ -156,6 +156,8 @@ pub struct CadIo {
     curve_knot_parameter: f64,
     knot_tolerance: f64,
     surface_direction: usize,
+    extend_surface_side: usize,
+    extend_surface_distance: f64,
     grid_counts: [u32; 2],
     grid_degrees: [u32; 2],
     grid_keep_points: bool,
@@ -256,6 +258,8 @@ impl Default for CadIo {
             curve_knot_parameter: 0.5,
             knot_tolerance: 0.00001,
             surface_direction: 0,
+            extend_surface_side: 1,
+            extend_surface_distance: 1.0,
             grid_counts: [4; 2],
             grid_degrees: [3; 2],
             grid_keep_points: true,
@@ -378,13 +382,16 @@ impl CadIo {
                             ("reorient_surface", "Surface Direction"), ("surface_from_corners", "Surface from Corners"),
                             ("surface_control_point_grid", "Control Point Grid"), ("surface_through_point_grid", "Surface through Point Grid"),
                             ("surface_from_edge_curves", "Surface from Edge Curves"), ("refit_nurbs_surface", "Refit Surface"),
-                            ("split_surface_at_isocurves", "Split at Isocurves"), ("refit_curves", "Refit Curves")];
+                            ("split_surface_at_isocurves", "Split at Isocurves"), ("refit_curves", "Refit Curves"),
+                            ("extend_nurbs_surface", "Extend Surface")];
                         const SWEEP_TRANSITIONS: &[(&str, &str)] = &[
                             ("miter", "Miter"), ("round", "Round"), ("transformed", "Transformed")
                         ];
                         const ISO_DIRECTIONS: &[(&str, &str)] = &[("u", "U"), ("v", "V"), ("both", "U and V")];
                         const SURFACE_DIRECTIONS: &[(&str, &str)] = &[("reverse_u", "Reverse U"),
                             ("reverse_v", "Reverse V"), ("swap_uv", "Swap U and V"), ("flip_normal", "Flip normal")];
+                        const SURFACE_SIDES: &[(&str, &str)] = &[("u_min", "U start"), ("u_max", "U end"),
+                            ("v_min", "V start"), ("v_max", "V end")];
                         const TRANSFORMS: &[(&str, &str)] = &[("move", "Move"), ("rotate", "Rotate 3D"), ("scale", "Scale")];
                         const CENTROIDS: &[(&str, &str)] = &[("none", "No point"), ("area", "Area centroid"), ("volume", "Volume centroid")];
                         const DRAWING_VIEWS: &[&str] = &["Construction plane", "Top", "Front", "Right"];
@@ -756,6 +763,20 @@ impl CadIo {
                             });
                             ui.checkbox(&mut self.refine_copy, "Keep original visible");
                         }
+                        if operation == "extend_nurbs_surface" {
+                            egui::ComboBox::from_id_salt("extend_surface_side")
+                                .selected_text(SURFACE_SIDES[self.extend_surface_side].1)
+                                .show_ui(ui, |ui| {
+                                    for (index, (_, label)) in SURFACE_SIDES.iter().enumerate() {
+                                        ui.selectable_value(&mut self.extend_surface_side, index, *label);
+                                    }
+                                });
+                            ui.horizontal(|ui| {
+                                ui.label("Distance (mm)");
+                                ui.add(egui::DragValue::new(&mut self.extend_surface_distance).range(0.000001..=1e6).speed(0.1));
+                            });
+                            ui.checkbox(&mut self.refine_copy, "Keep original visible");
+                        }
                         if matches!(operation, "surface_control_point_grid" | "surface_through_point_grid") {
                             for (axis, (count, degree)) in ["U points", "V points"].into_iter()
                                 .zip(self.grid_counts.iter_mut().zip(&mut self.grid_degrees)) {
@@ -794,6 +815,7 @@ impl CadIo {
                             "extract_isocurves" => "Select one B-rep. The curves follow the selected face's UV directions.",
                             "insert_surface_knots" => "Select a standalone, nonperiodic NURBS face with four complete UV sides.",
                             "split_surface_at_isocurves" => "Select one standalone NURBS face. Choose the normalized U or V coordinates where the face will split.",
+                            "extend_nurbs_surface" => "Select one standalone NURBS face. Choose the boundary to extend.",
                             "elevate_surface_degree" => "Select a standalone NURBS face. Enter 0 to keep the degree in that direction.",
                             "refit_nurbs_surface" => "Select a standalone NURBS face with four complete UV sides to reduce its control-point count.",
                             "elevate_curve_degree" => "Select curves to increase their degree while keeping their shape.",
@@ -833,6 +855,7 @@ impl CadIo {
                                     let distance = match operation {
                                         "offset" => self.offset_distance,
                                         "extrude_curve" => self.extrude_distance,
+                                        "extend_nurbs_surface" => self.extend_surface_distance,
                                         _ => self.chamfer_distance,
                                     };
                                     let index_key = match operation {
@@ -925,6 +948,8 @@ impl CadIo {
                                         parameters["tolerance"] = json!(self.knot_tolerance);
                                     } else if operation == "reorient_surface" {
                                         parameters["surface_direction"] = json!(SURFACE_DIRECTIONS[self.surface_direction].0);
+                                    } else if operation == "extend_nurbs_surface" {
+                                        parameters["surface_extend_side"] = json!(SURFACE_SIDES[self.extend_surface_side].0);
                                     } else if matches!(operation, "surface_control_point_grid" | "surface_through_point_grid") {
                                         parameters["counts"] = json!(self.grid_counts);
                                         if operation == "surface_control_point_grid" {
@@ -945,7 +970,8 @@ impl CadIo {
                                         "surface_control_point_grid" | "surface_through_point_grid" => !self.grid_keep_points,
                                         "transform_brep" => !self.transform_copy,
                                         "insert_surface_knots" | "split_surface_at_isocurves" | "elevate_surface_degree" | "elevate_curve_degree" | "refit_curves"
-                                            | "remove_curve_knot" | "remove_surface_knots" | "reorient_surface" | "refit_nurbs_surface" => !self.refine_copy,
+                                            | "remove_curve_knot" | "remove_surface_knots" | "reorient_surface" | "refit_nurbs_surface"
+                                            | "extend_nurbs_surface" => !self.refine_copy,
                                         "duplicate_edges" | "duplicate_borders" | "project_to_brep" | "split_surface_curves"
                                             | "make_brep_drawing" | "section_brep" | "contour_brep" | "planar_srf"
                                             | "intersect_objects" | "pull_to_brep" | "extract_isocurves" | "untrim_holes"

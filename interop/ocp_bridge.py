@@ -52,13 +52,14 @@ from OCP.IntCurvesFace import IntCurvesFace_ShapeIntersector
 from OCP.Precision import Precision
 from OCP.ShapeAnalysis import ShapeAnalysis_FreeBounds
 from OCP.STEPControl import STEPControl_AsIs, STEPControl_Reader, STEPControl_Writer
+from OCP.Standard import Standard_ConstructionError, Standard_DomainError
 from OCP.TColgp import TColgp_Array1OfPnt, TColgp_Array2OfPnt
 from OCP.TColStd import TColStd_Array1OfInteger, TColStd_Array1OfReal, TColStd_Array2OfReal
 from OCP.TopAbs import (TopAbs_COMPOUND, TopAbs_EDGE, TopAbs_FACE, TopAbs_REVERSED,
                         TopAbs_SHELL, TopAbs_SOLID, TopAbs_VERTEX, TopAbs_WIRE)
 from OCP.TopExp import TopExp, TopExp_Explorer
 from OCP.TopLoc import TopLoc_Location
-from OCP.TopoDS import TopoDS, TopoDS_Compound, TopoDS_Iterator, TopoDS_Shape, TopoDS_Shell
+from OCP.TopoDS import TopoDS, TopoDS_Compound, TopoDS_Face, TopoDS_Iterator, TopoDS_Shape, TopoDS_Shell
 from OCP.TopTools import (TopTools_FormatVersion_VERSION_3, TopTools_HSequenceOfShape,
                           TopTools_IndexedMapOfShape, TopTools_ListOfShape)
 from OCP.gp import (gp_Ax1, gp_Ax2, gp_Ax3, gp_Circ, gp_Dir, gp_GTrsf, gp_Lin, gp_Mat,
@@ -1000,6 +1001,34 @@ def split_surface_at_isocurves(inputs, parameters, warnings, document):
             faces.append(piece)
             records.append(record)
     return {"objects": records, "warnings": warnings, "metrics": metrics(compound(faces))}
+
+
+def extend_nurbs_surface(inputs, parameters, warnings, document):
+    face, surface = standalone_nurbs_face(inputs, warnings, document, "Extend Surface")
+    sides = {"u_min": 0, "u_max": 1, "v_min": 2, "v_max": 3}
+    side = parameters.get("surface_extend_side", "u_max")
+    if not isinstance(side, str) or side not in sides:
+        raise BridgeError("Choose the start or end of the U or V surface direction")
+    index = sides[side]
+    distance = number(parameters.get("distance", 1.), "extension distance", positive=True)
+    before = surface.Bounds()
+    result = TopoDS_Face()
+    try:
+        BRepLib.ExtendFace_s(face, distance, *(i == index for i in range(4)), result)
+    except (RuntimeError, Standard_ConstructionError, Standard_DomainError) as error:
+        raise BridgeError("OpenCascade could not extend the selected surface side") from error
+    if result.IsNull():
+        raise BridgeError("OpenCascade could not extend the selected surface side")
+    extended = rectangular_nurbs_surface(result)
+    if extended is None:
+        raise BridgeError("The surface extension did not produce a complete NURBS face")
+    after = extended.Bounds()
+    tolerance = Precision.PConfusion_s()
+    growth = (after[index] - before[index]) * (1 if index % 2 else -1)
+    if growth <= tolerance or any(not math.isclose(a, b, rel_tol=0., abs_tol=tolerance)
+                                   for i, (a, b) in enumerate(zip(before, after)) if i != index):
+        raise BridgeError("OpenCascade could not extend only the requested surface side")
+    return refined_nurbs_result(face, extended, inputs[0], parameters, warnings)
 
 
 def insert_surface_knots(inputs, parameters, warnings, document):
@@ -2805,6 +2834,8 @@ def brep(request):
         return insert_surface_knots(inputs, parameters, warnings, request.get("document"))
     elif operation == "split_surface_at_isocurves":
         return split_surface_at_isocurves(inputs, parameters, warnings, request.get("document"))
+    elif operation == "extend_nurbs_surface":
+        return extend_nurbs_surface(inputs, parameters, warnings, request.get("document"))
     elif operation == "elevate_surface_degree":
         return elevate_surface_degree(inputs, parameters, warnings, request.get("document"))
     elif operation == "refit_nurbs_surface":
