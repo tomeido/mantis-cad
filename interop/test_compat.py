@@ -1598,6 +1598,38 @@ class CompatibilityTests(unittest.TestCase):
         self.assertAlmostEqual(ocp.surface_properties(restored).Mass(), 3 * math.pi, delta=1e-7)
         self.assertEqual(imported["objects"][1]["source"]["data"], trimmed["source"]["data"])
 
+    def test_export_3dm_preserves_plane_with_multiple_curved_holes_and_reversed_orientation(self):
+        origin, up = ocp.gp_Pnt(), ocp.gp_Dir(0, 0, 1)
+        plane = ocp.gp_Pln(origin, up)
+        sheet = ocp.BRepBuilderAPI_MakeFace(plane, -5, 5, -5, 5).Face()
+        holes = [ocp.gp_Circ(ocp.gp_Ax2(ocp.gp_Pnt(x, y, 0), up), radius)
+                 for x, y, radius in [(-2, 0, 2), (2, 1, 1)]]
+        cut = sheet
+        for hole in holes:
+            wire = ocp.BRepBuilderAPI_MakeWire(ocp.BRepBuilderAPI_MakeEdge(hole).Edge()).Wire()
+            cut = ocp.BRepAlgoAPI_Cut(cut, ocp.BRepBuilderAPI_MakeFace(plane, wire).Face()).Shape()
+        ring, = ocp.shape_parts(cut)
+        ring = ocp.TopoDS.Face_s(ring.Reversed())
+        rotation = ocp.gp_Trsf()
+        rotation.SetRotation(ocp.gp_Ax1(ocp.gp_Pnt(3, 4, 6), ocp.gp_Dir(1, 2, 3)), math.radians(40))
+        tilted = ocp.BRepBuilderAPI_Transform(ring, rotation, True).Shape()
+
+        path = self.root / "trimmed-planes.3dm"
+        exported = bridge.export_3dm({"path": str(path), "objects": [ocp.shape_record(sheet, "Sheet"),
+                                                                    ocp.shape_record(tilted, "Tilted panel")]})
+        self.assertFalse(any("Rhino mesh" in warning for warning in exported["warnings"]))
+        document = rhino.File3dm.Read(str(path))
+        patches = [item.Geometry for item in document.Objects]
+        self.assertTrue(all(isinstance(patch, rhino.Brep) and patch.IsValid for patch in patches))
+        self.assertEqual([len(patch.Faces[0].Loops) for patch in patches], [1, 3])
+        self.assertTrue(patches[1].Faces[0].OrientationIsReversed)
+        imported = bridge.import_3dm({"path": str(path)})
+        restored = [ocp.shape_from_record(record, [], imported["document"]) for record in imported["objects"]]
+        self.assertAlmostEqual(ocp.surface_area(restored[0]), 100)
+        self.assertAlmostEqual(ocp.surface_area(restored[1]), 100 - 5 * math.pi, delta=1e-6)
+        original_centroid = ocp.surface_properties(tilted).CentreOfMass()
+        self.assertLess(ocp.surface_properties(restored[1]).CentreOfMass().Distance(original_centroid), 1e-6)
+
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
         bridge.export_3dm({"path": str(path), "objects": [self.skewed_prism()]})

@@ -451,6 +451,68 @@ def rhino_native_nurbs_face(face):
     return result
 
 
+def rhino_trimmed_planar_face(face, plane):
+    import rhino3dm as rhino
+    from rhino_bridge import curve_to_rhino
+
+    outer = BRepTools.OuterWire_s(face)
+    if outer.IsNull():
+        return None
+    wires = [outer, *(wire for wire in explore(face, TopAbs_WIRE) if not wire.IsSame(outer))]
+    tolerance = Precision.Confusion_s()
+    curves = []
+    for wire in wires:
+        parts = border_curve_parts(wire, True, [])
+        if len(parts) != 1:
+            return None
+        boundary = parts[0]
+        if "PolyCurve" in boundary and all("Line" in part for part in boundary["PolyCurve"]["segments"]):
+            points = [part["Line"]["a"] for part in boundary["PolyCurve"]["segments"]]
+            boundary = {"Polyline": {"points": points, "closed": True}}
+        curve = curve_to_rhino(boundary)
+        if not curve.IsClosed:
+            return None
+        start = curve.PointAtStart
+        gap = start.DistanceTo(curve.PointAtEnd)
+        if gap > tolerance or (gap > 0 and not curve.SetEndPoint(start)):
+            return None
+        curves.append(curve)
+
+    if len(curves) == 1:
+        result = rhino.Brep.CreateTrimmedPlane(plane, curves[0])
+    else:
+        # The Rhino extrusion cap builder can create planar faces with inner loops.
+        xy = rhino.Plane.WorldXY()
+        to_xy = rhino.Transform.PlaneToPlane(plane, xy)
+        for curve in curves:
+            if not curve.Transform(to_xy):
+                return None
+            bounds = curve.GetBoundingBox()
+            if max(abs(bounds.Min.Z), abs(bounds.Max.Z)) > tolerance:
+                return None
+        extrusion = rhino.Extrusion.CreateWithPlane(curves[0], xy, 1, True)
+        if extrusion is None or not all(extrusion.AddInnerProfile(curve) for curve in curves[1:]):
+            return None
+        brep = extrusion.ToBrep(True)
+        if brep is None or not brep.IsValid or not brep.IsSolid:
+            return None
+        bottom = []
+        for cap in brep.Faces:
+            if cap.IsPlanar() and len(cap.Loops) == len(curves):
+                patch = cap.DuplicateFace(False)
+                bounds = patch.GetBoundingBox()
+                if patch.IsValid and max(abs(bounds.Min.Z), abs(bounds.Max.Z)) <= tolerance:
+                    bottom.append(patch)
+        if len(bottom) != 1:
+            return None
+        result = bottom[0]
+        if not result.Transform(rhino.Transform.PlaneToPlane(xy, plane)):
+            return None
+    if result is not None and result.Faces[0].OrientationIsReversed != (face.Orientation() == TopAbs_REVERSED):
+        result.Flip()
+    return result
+
+
 def rhino_editable_brep(shape):
     """Export faces whose geometry and boundaries can be represented exactly in Rhino."""
     import rhino3dm as rhino
@@ -475,6 +537,10 @@ def rhino_editable_brep(shape):
     surfaces = [BRepAdaptor_Surface(face) for face in faces]
     kinds = [surface.GetType() for surface in surfaces]
     solid = parts[0].ShapeType() == TopAbs_SOLID
+    if parts[0].ShapeType() == TopAbs_FACE and kinds == [GeomAbs_Plane]:
+        axes = surfaces[0].Plane().Position()
+        plane = rhino.Plane(position(axes.Location()), direction(axes.XDirection()), direction(axes.YDirection()))
+        return rhino_trimmed_planar_face(faces[0], plane)
     if parts[0].ShapeType() == TopAbs_FACE and kinds == [GeomAbs_BSplineSurface]:
         return rhino_native_nurbs_face(faces[0])
     if solid and kinds == [GeomAbs_Plane] * 6:
