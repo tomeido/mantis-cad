@@ -1707,6 +1707,36 @@ class CompatibilityTests(unittest.TestCase):
         with self.assertRaisesRegex(common.BridgeError, "Choose a higher degree"):
             ocp.brep(request)
 
+    def test_increase_curve_degree_preserves_rational_and_straight_3dm_control_geometry(self):
+        circle = rhino.Circle(2)
+        arc = rhino.Arc(circle, math.pi / 2).ToNurbsCurve()
+        records = [
+            {"name": "Quarter arc", "layer": "Profiles", "geometry": {"kind": "curve", "curve": bridge.curve_from_rhino(arc)}},
+            {"name": "Line", "layer": "Construction", "geometry": {"kind": "curve", "curve": {"Line": {"a": p(), "b": p(4)}}}},
+        ]
+        request = {"operation": "elevate_curve_degree", "objects": records, "parameters": {"degree": 4}}
+        refined = ocp.brep(request)["objects"]
+        for original, output in zip(records, refined):
+            self.assertEqual((output["name"], output["layer"]), (original["name"], original["layer"]))
+            before = bridge.curve_to_rhino(original["geometry"]["curve"])
+            after = bridge.curve_to_rhino(output["geometry"]["curve"])
+            self.assertEqual(after.Degree, 4)
+            self.assertAlmostEqual(after.Domain.T0, before.Domain.T0)
+            self.assertAlmostEqual(after.Domain.T1, before.Domain.T1)
+            for step in range(11):
+                parameter = before.Domain.T0 + (before.Domain.T1 - before.Domain.T0) * step / 10
+                self.assertLess(before.PointAt(parameter).DistanceTo(after.PointAt(parameter)), 1e-12)
+        output = self.root / "degree-four-curves.3dm"
+        bridge.export_3dm({"path": str(output), "objects": refined})
+        written = rhino.File3dm.Read(str(output))
+        self.assertEqual([item.Geometry.Degree for item in written.Objects], [4, 4])
+        restored = bridge.import_3dm({"path": str(output)})
+        self.assertEqual([item["geometry"]["curve"]["Nurbs"]["degree"] for item in restored["objects"]], [4, 4])
+        with self.assertRaisesRegex(common.BridgeError, "must be at least 2"):
+            ocp.brep(dict(request, parameters={"degree": 1}))
+        with self.assertRaisesRegex(common.BridgeError, "higher degree"):
+            ocp.brep(dict(request, objects=refined))
+
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
         bridge.export_3dm({"path": str(path), "objects": [self.skewed_prism()]})
