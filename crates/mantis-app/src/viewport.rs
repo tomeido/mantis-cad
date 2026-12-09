@@ -421,6 +421,16 @@ pub enum SceneGeom {
     Point(Vec3),
 }
 
+impl SceneGeom {
+    fn bounds(&self) -> BBox {
+        match self {
+            Self::Mesh(mesh) => mesh.bbox(),
+            Self::Curve(curve) => curve.bbox(),
+            Self::Point(point) => BBox::from_points([*point]),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SceneItem {
     pub node: NodeId,
@@ -440,11 +450,7 @@ fn selection_bounds(items: &[SceneItem], selection: &BTreeSet<NodeId>) -> BBox {
     items
         .iter()
         .filter(|item| !item.locked && selection.contains(&item.node))
-        .fold(BBox::EMPTY, |bbox, item| match &item.geom {
-            SceneGeom::Mesh(mesh) => bbox.union(mesh.bbox()),
-            SceneGeom::Curve(curve) => bbox.union(curve.bbox()),
-            SceneGeom::Point(point) => bbox.union(BBox::from_points([point])),
-        })
+        .fold(BBox::EMPTY, |bbox, item| bbox.union(item.geom.bounds()))
 }
 
 struct ViewportProjection {
@@ -1597,6 +1603,21 @@ impl ViewportPanel {
         command: &str,
         options: &[&str],
     ) -> Result<BTreeSet<NodeId>, String> {
+        if matches!(command, "SelSmall" | "SelShortCrv") {
+            let [size] = options else {
+                return Err(format!("Use {command} with a size in model units."));
+            };
+            let size = size
+                .parse::<f64>()
+                .ok()
+                .filter(|size| size.is_finite() && *size >= 0.0)
+                .ok_or("Use a finite, non-negative size in model units.")?;
+            return Ok(if command == "SelSmall" {
+                self.select_small_objects(size)
+            } else {
+                self.select_short_curves(size)
+            });
+        }
         if !options.is_empty() {
             return Err(format!("{command} takes no arguments."));
         }
@@ -1641,6 +1662,33 @@ impl ViewportPanel {
             })
             .map(|item| item.node)
             .collect())
+    }
+
+    fn select_small_objects(&self, limit: f64) -> BTreeSet<NodeId> {
+        let mut bounds = BTreeMap::new();
+        for item in self.scene.iter().filter(|item| !item.locked) {
+            let bbox = bounds.entry(item.node).or_insert(BBox::EMPTY);
+            *bbox = bbox.union(item.geom.bounds());
+        }
+        bounds
+            .into_iter()
+            .filter_map(|(node, bbox)| {
+                (!bbox.is_empty() && bbox.diagonal() < limit).then_some(node)
+            })
+            .collect()
+    }
+
+    fn select_short_curves(&self, limit: f64) -> BTreeSet<NodeId> {
+        let mut matches = BTreeMap::new();
+        for item in self.scene.iter().filter(|item| !item.locked) {
+            let fits = matches.entry(item.node).or_insert(true);
+            *fits =
+                *fits && matches!(&item.geom, SceneGeom::Curve(curve) if curve.length() < limit);
+        }
+        matches
+            .into_iter()
+            .filter_map(|(node, fits)| fits.then_some(node))
+            .collect()
     }
 
     pub fn show_edges(
@@ -3124,6 +3172,60 @@ mod tests {
         assert_eq!(viewport.construction_plane_face, None);
         viewport.set_construction_plane(&["Undo"]).unwrap();
         assert_eq!(viewport.construction_plane(), Plane::world_xy());
+    }
+
+    #[test]
+    fn selection_by_size_distinguishes_bounding_diagonals_from_curve_length() {
+        let mut viewport = ViewportPanel::new();
+        let line = |node, length, locked| SceneItem {
+            node: NodeId(node),
+            geom: SceneGeom::Curve(Arc::new(Curve::Line {
+                a: Vec3::ZERO,
+                b: Vec3::X * length,
+            })),
+            locked,
+        };
+        viewport.scene = vec![
+            line(1, 3.0, false),
+            line(2, 4.0, false),
+            line(3, 2.0, true),
+            SceneItem {
+                node: NodeId(4),
+                geom: SceneGeom::Curve(Arc::new(Curve::Circle {
+                    plane: Plane::world_xy(),
+                    radius: 1.0,
+                })),
+                locked: false,
+            },
+            SceneItem {
+                node: NodeId(5),
+                geom: SceneGeom::Mesh(Arc::new(Mesh::box_mesh(&Plane::world_xy(), 2.0, 2.0, 2.0))),
+                locked: false,
+            },
+            line(6, 1.0, false),
+            SceneItem {
+                node: NodeId(6),
+                geom: SceneGeom::Point(Vec3::Y * 10.0),
+                locked: false,
+            },
+        ];
+        let empty = BTreeSet::new();
+        assert_eq!(
+            viewport.select_objects(&empty, "SelSmall", &["4"]).unwrap(),
+            BTreeSet::from([NodeId(1), NodeId(4), NodeId(5)])
+        );
+        assert_eq!(
+            viewport
+                .select_objects(&empty, "SelShortCrv", &["4"])
+                .unwrap(),
+            BTreeSet::from([NodeId(1)])
+        );
+        for value in ["-1", "NaN", "inf"] {
+            assert!(viewport
+                .select_objects(&empty, "SelSmall", &[value])
+                .is_err());
+        }
+        assert!(viewport.select_objects(&empty, "SelShortCrv", &[]).is_err());
     }
 
     #[test]
