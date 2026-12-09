@@ -107,6 +107,21 @@ fn clamped_uniform_knots(n: usize, degree: usize) -> Vec<f64> {
 }
 
 impl NurbsCurve {
+    pub(crate) fn has_valid_data(&self) -> bool {
+        let count = self.control_points.len();
+        self.degree > 0
+            && self.degree < count
+            && self.knots.len() == count + self.degree + 1
+            && self.weights.len() == count
+            && self.control_points.iter().all(|point| point.is_finite())
+            && self
+                .weights
+                .iter()
+                .all(|weight| weight.is_finite() && *weight > 0.0)
+            && self.knots.iter().all(|knot| knot.is_finite())
+            && self.knots.windows(2).all(|pair| pair[0] <= pair[1])
+    }
+
     /// Build a spline using `points` as its control points. Use
     /// [`Curve::interpolate`] to specify points along the spline itself.
     /// Degree is clamped to points.len()-1. Panics never; returns None if
@@ -709,6 +724,53 @@ impl Curve {
         }
     }
 
+    /// Check the defining data and reject collapsed curves without sampling.
+    pub fn has_valid_structure(&self) -> bool {
+        let valid_placement = |plane: &Plane, radius: f64| {
+            radius.is_finite()
+                && radius > 0.0
+                && plane.origin.is_finite()
+                && (plane.x_axis.length_sq() - 1.0).abs() <= 1e-9
+                && (plane.y_axis.length_sq() - 1.0).abs() <= 1e-9
+                && plane.x_axis.dot(plane.y_axis).abs() <= 1e-9
+        };
+        match self {
+            Self::Line { a, b } => a.is_finite() && b.is_finite() && a != b,
+            Self::Polyline { points, closed } => {
+                let minimum_points = if *closed { 3 } else { 2 };
+                points.len() >= minimum_points
+                    && points.iter().all(|point| point.is_finite())
+                    && points.windows(2).any(|pair| pair[0] != pair[1])
+            }
+            Self::Circle { plane, radius } => valid_placement(plane, *radius),
+            Self::Arc {
+                plane,
+                radius,
+                start_angle,
+                end_angle,
+            } => {
+                let sweep = end_angle - start_angle;
+                valid_placement(plane, *radius) && sweep.is_finite() && sweep != 0.0
+            }
+            Self::Nurbs(curve) => {
+                if !curve.has_valid_data() {
+                    return false;
+                }
+                let extent = curve.knots[curve.control_points.len()] - curve.knots[curve.degree];
+                extent.is_finite()
+                    && extent > 0.0
+                    && curve
+                        .control_points
+                        .windows(2)
+                        .any(|pair| pair[0] != pair[1])
+            }
+            Self::PolyCurve(curve) => {
+                !curve.segments().is_empty()
+                    && curve.segments().iter().all(Self::has_valid_structure)
+            }
+        }
+    }
+
     /// Whether the curve's defining geometry lies in a common plane.
     pub fn is_planar(&self) -> bool {
         match self {
@@ -1146,6 +1208,25 @@ mod tests {
         // Degree 1: curve passes through all control points.
         assert!(nc.point_at(0.5).distance(v(1.0, 0.0, 0.0)) < 1e-9);
         assert!(nc.point_at(0.25).distance(v(0.5, 0.0, 0.0)) < 1e-9);
+    }
+
+    #[test]
+    fn structure_check_rejects_collapsed_curves_and_invalid_knot_domains() {
+        let mut spline =
+            NurbsCurve::from_points(&[Vec3::ZERO, Vec3::X, Vec3::Y], 2, false).unwrap();
+        assert!(Curve::Nurbs(spline.clone()).has_valid_structure());
+        spline.knots.fill(0.0);
+        assert!(!Curve::Nurbs(spline).has_valid_structure());
+        assert!(!Curve::Polyline {
+            points: vec![Vec3::ZERO; 3],
+            closed: true,
+        }
+        .has_valid_structure());
+        assert!(Curve::Polyline {
+            points: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::ZERO],
+            closed: true,
+        }
+        .has_valid_structure());
     }
 
     #[test]

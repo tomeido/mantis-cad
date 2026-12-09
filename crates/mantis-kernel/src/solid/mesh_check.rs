@@ -19,6 +19,19 @@ pub struct MeshCheck {
     pub missing_normals: bool,
 }
 
+impl MeshCheck {
+    pub fn has_integrity_issues(&self) -> bool {
+        self.triangles == 0
+            || self.invalid_vertices > 0
+            || self.invalid_triangles > 0
+            || self.degenerate_triangles > 0
+            || self.duplicate_triangles > 0
+            || self.non_manifold_edges > 0
+            || self.inconsistent_edges > 0
+            || self.invalid_normals > 0
+    }
+}
+
 pub fn check_mesh(mesh: &Mesh, tolerance: f64) -> Result<MeshCheck, String> {
     tolerance_valid(tolerance)?;
     let max_vertices = MAX_TRIANGLES;

@@ -687,6 +687,7 @@ const VIEW_COMMANDS: &[CommandSpec] = &[
     CommandSpec { name: "SelNone", component: "", example: "SelNone", help: "Clear the selection." },
     CommandSpec { name: "SelPrev", component: "", example: "SelPrev", help: "Restore the previous selection. Use DeselectOthersBeforeSelect=No to add it to the current selection." },
     CommandSpec { name: "SelLast", component: "", example: "SelLast", help: "Select the last geometry changed in this workspace session. Use DeselectOthersBeforeSelect=No to add it to the current selection." },
+    CommandSpec { name: "SelBadObjects", component: "", example: "SelBadObjects", help: "Select visible geometry with invalid defining data, collapsed curves, or mesh integrity problems." },
     CommandSpec { name: "SelBoundary", component: "", example: "SelBoundary Crossing", help: "Select by a closed curve in the active view. Use Window, Crossing, InvertWindow, or InvertCrossing." },
     CommandSpec { name: "SelChain", component: "", example: "SelChain ChainContinuity=Tangency", help: "Select curves joined end to end from one open curve. Options: Direction, ChainContinuity, GapTolerance, AngleTolerance, All." },
     CommandSpec { name: "SelDup", component: "", example: "SelDup", help: "Select coincident copies while retaining the first-created object in each match." },
@@ -1082,6 +1083,7 @@ impl CommandPalette {
                             | "Invert"
                             | "SelBoundary"
                             | "SelChain"
+                            | "SelBadObjects"
                             | "SelCrv"
                             | "SelPlanarCrv"
                             | "SelLine"
