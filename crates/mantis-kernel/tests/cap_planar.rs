@@ -52,6 +52,21 @@ fn fill_closes_a_twisted_boundary_that_cap_rejects() {
 }
 
 #[test]
+fn fill_one_hole_selects_the_nearest_boundary_and_preserves_other_openings() {
+    let input = ops::loft(&[circle(2., 0.), circle(2., 3.)], 16).unwrap();
+    assert!(solid::fill_mesh_hole(&input, None, 1e-6).is_err());
+    let partial = solid::fill_mesh_hole(&input, Some(Vec3::new(2., 0., 3.)), 1e-6).unwrap();
+    assert_eq!(partial.triangle_count() - input.triangle_count(), 14);
+    let boundaries = solid::mesh_border(&partial, 1e-6).unwrap();
+    assert_eq!(boundaries.len(), 1);
+    assert_eq!(boundaries[0].bbox().max.z, 0.);
+
+    let closed = solid::fill_mesh_hole(&partial, None, 1e-6).unwrap();
+    assert_eq!(closed.triangle_count() - partial.triangle_count(), 14);
+    solid::validate_closed(&closed, 1e-6).unwrap();
+}
+
+#[test]
 fn cap_rejects_overlapping_disks_at_nested_coplanar_openings() {
     let mut input = ops::loft(&[circle(3., 0.), circle(3., 3.)], 24).unwrap();
     let inner = ops::loft(&[circle(1., 0.), circle(1., 3.)], 24).unwrap();

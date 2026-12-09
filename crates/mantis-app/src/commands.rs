@@ -359,6 +359,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Offset selected meshes along vertex normals. Enter signed distance, optional solid flag (0/1), and tolerance.",
     },
     CommandSpec {
+        name: "FillMeshHole",
+        component: "fill_mesh_hole",
+        example: "FillMeshHole 3 0 5",
+        help: "Fill one mesh hole. Supply coordinates near the intended boundary when several openings exist.",
+    },
+    CommandSpec {
         name: "FillMeshHoles",
         component: "fill_mesh_holes",
         example: "FillMeshHoles",
@@ -2199,6 +2205,7 @@ fn execute_with_context(
         "OffsetMesh" => arity(&[1, 2, 3])?,
         "PlanarSrf" => arity(&[0, 1])?,
         "Cap" | "FillMeshHoles" => arity(&[0, 1])?,
+        "FillMeshHole" => arity(&[0, 3, 4])?,
         "Fillet" => arity(&[1, 2])?,
         "FilletCorners" => arity(&[1])?,
         "Chamfer" => arity(&[1, 2, 3])?,
@@ -2625,6 +2632,7 @@ fn execute_with_context(
             | "Weld"
             | "Unweld"
             | "FillMeshHoles"
+            | "FillMeshHole"
     );
     for source in sources {
         let component = if mesh_join {
@@ -2733,6 +2741,15 @@ fn execute_with_context(
             "Cap" | "FillMeshHoles" => {
                 if let Some(&tolerance) = nums.first() {
                     recipe.number(id, 1, tolerance, "cap tolerance");
+                }
+                recipe.param(source.unwrap(), "__preview", ParamValue::Bool(false));
+            }
+            "FillMeshHole" => {
+                if !nums.is_empty() {
+                    recipe.vector(id, 1, &nums[..3], "point near the hole");
+                }
+                if let Some(&tolerance) = nums.get(3) {
+                    recipe.number(id, 2, tolerance, "boundary tolerance");
                 }
                 recipe.param(source.unwrap(), "__preview", ParamValue::Bool(false));
             }
@@ -3525,6 +3542,35 @@ mod tests {
     fn first(doc: &mut Document, ids: &BTreeSet<NodeId>) -> Value {
         doc.evaluate();
         doc.last_eval.outputs[ids.first().unwrap()][0].clone()
+    }
+
+    #[test]
+    fn fill_mesh_hole_can_close_the_last_boundary_without_a_guide() {
+        let mut d = doc();
+        let profile = run(&mut d, &BTreeSet::new(), "Line 3 0 0 3 0 5");
+        let cylinder = run(&mut d, &profile, "Revolve 360");
+        let original = d.graph.clone();
+        let error = execute(&mut d, &cylinder, "FillMeshHole")
+            .err()
+            .expect("two open boundaries require a guide point");
+        assert!(error.contains("multiple holes"));
+        assert_eq!(d.graph, original);
+
+        let partial = run(&mut d, &cylinder, "FillMeshHole 3 0 5");
+        let Value::Mesh(open) = first(&mut d, &partial) else {
+            panic!("expected a partially filled mesh")
+        };
+        assert!(
+            mantis_kernel::solid::check_mesh(&open, 1e-7)
+                .unwrap()
+                .boundary_edges
+                > 0
+        );
+        let closed = run(&mut d, &partial, "FillMeshHole");
+        let Value::Mesh(closed) = first(&mut d, &closed) else {
+            panic!("expected a closed mesh")
+        };
+        mantis_kernel::solid::validate_closed(&closed, 1e-7).unwrap();
     }
 
     #[test]
@@ -5436,7 +5482,7 @@ mod tests {
                     let profile = run(&mut d, &BTreeSet::new(), "Rectangle 4 3");
                     run(&mut d, &profile, "PlanarSrf")
                 }
-                "Cap" | "FillMeshHoles" => {
+                "Cap" | "FillMeshHoles" | "FillMeshHole" => {
                     let profile = run(&mut d, &BTreeSet::new(), "Line 3 0 0 3 0 5");
                     run(&mut d, &profile, "Revolve 360")
                 }

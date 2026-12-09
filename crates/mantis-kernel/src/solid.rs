@@ -233,23 +233,47 @@ fn reverse_boundary_edges(
 /// Close a mesh with simple planar boundary loops. Caps share vertex indices
 /// with the welded input mesh, and the resulting solid is validated.
 pub fn cap_planar_holes(mesh: &Mesh, tolerance: f64) -> Result<Mesh, String> {
-    fill_boundary_loops(mesh, tolerance, true)
+    fill_boundary_loops(mesh, tolerance, HoleFill::Planar)
 }
 
 /// Close simple boundary loops with triangular faces, including loops whose
 /// vertices do not lie on one plane. The result must be a valid closed mesh.
 pub fn fill_mesh_holes(mesh: &Mesh, tolerance: f64) -> Result<Mesh, String> {
-    fill_boundary_loops(mesh, tolerance, false)
+    fill_boundary_loops(mesh, tolerance, HoleFill::All)
 }
 
-fn fill_boundary_loops(mesh: &Mesh, tolerance: f64, planar_only: bool) -> Result<Mesh, String> {
+/// Close one boundary loop. The guide identifies the nearest boundary when
+/// the mesh has multiple holes. Other boundaries remain open.
+pub fn fill_mesh_hole(mesh: &Mesh, guide: Option<Vec3>, tolerance: f64) -> Result<Mesh, String> {
+    if guide.is_some_and(|point| {
+        !point.is_finite() || point.x.abs().max(point.y.abs()).max(point.z.abs()) > MAX_COORDINATE
+    }) {
+        return Err("FillMeshHole needs a finite guide point within ±1e9.".into());
+    }
+    fill_boundary_loops(mesh, tolerance, HoleFill::One(guide))
+}
+
+#[derive(Clone, Copy)]
+enum HoleFill {
+    Planar,
+    All,
+    One(Option<Vec3>),
+}
+
+fn fill_boundary_loops(mesh: &Mesh, tolerance: f64, mode: HoleFill) -> Result<Mesh, String> {
     tolerance_valid(tolerance)?;
     let mut output = welded_mesh(mesh, tolerance, false, MAX_SOLID_TRIANGLES)?;
-    let operation = if planar_only { "Cap" } else { "FillMeshHoles" };
+    let planar_only = matches!(mode, HoleFill::Planar);
+    let operation = match mode {
+        HoleFill::Planar => "Cap",
+        HoleFill::All => "FillMeshHoles",
+        HoleFill::One(_) => "FillMeshHole",
+    };
     let mut next = reverse_boundary_edges(&output.indices, operation)?;
     if next.is_empty() {
         return Err("The mesh has no open boundary to cap.".into());
     }
+    let mut rings = Vec::new();
     while let Some((&start, _)) = next.first_key_value() {
         let mut ring = Vec::new();
         let mut vertex = start;
@@ -262,7 +286,37 @@ fn fill_boundary_loops(mesh: &Mesh, tolerance: f64, planar_only: bool) -> Result
                 break;
             }
         }
-        let origin = output.positions[start as usize];
+        rings.push(ring);
+    }
+    let keep_open = if let HoleFill::One(guide) = mode {
+        if rings.len() > 1 {
+            let point = guide.ok_or(
+                "Provide a point near the boundary to fill when the mesh has multiple holes.",
+            )?;
+            let nearest = rings
+                .iter()
+                .enumerate()
+                .map(|(index, ring)| {
+                    (
+                        index,
+                        distance_to_mesh_ring_sq(&output.positions, ring, point),
+                    )
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(index, _)| index)
+                .ok_or("The mesh has no boundary loop to fill.")?;
+            let selected = rings.swap_remove(nearest);
+            rings.clear();
+            rings.push(selected);
+            true
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+    for ring in rings {
+        let origin = output.positions[ring[0] as usize];
         let points: Vec<_> = ring
             .iter()
             .map(|&id| output.positions[id as usize] - origin)
@@ -289,7 +343,7 @@ fn fill_boundary_loops(mesh: &Mesh, tolerance: f64, planar_only: bool) -> Result
             return Err(if planar_only {
                 "Cap could not triangulate the planar boundary.".into()
             } else {
-                "FillMeshHoles could not triangulate the boundary.".into()
+                format!("{operation} could not triangulate the boundary.")
             });
         }
         output.indices.extend(
@@ -301,26 +355,45 @@ fn fill_boundary_loops(mesh: &Mesh, tolerance: f64, planar_only: bool) -> Result
     if output.indices.len() > MAX_SOLID_TRIANGLES {
         return Err("The capped mesh exceeds the solid triangle limit. Reduce resolution.".into());
     }
-    let origin = output.positions[0];
-    let volume: f64 = output
-        .indices
-        .iter()
-        .map(|&tri| {
-            let [a, b, c] = tri.map(|i| output.positions[i as usize] - origin);
-            a.dot(b.cross(c)) / 6.0
-        })
-        .sum();
-    if volume < 0.0 {
-        for triangle in &mut output.indices {
-            triangle.swap(1, 2);
+    if keep_open {
+        reverse_boundary_edges(&output.indices, operation)?;
+    } else {
+        let origin = output.positions[0];
+        let volume: f64 = output
+            .indices
+            .iter()
+            .map(|&tri| {
+                let [a, b, c] = tri.map(|i| output.positions[i as usize] - origin);
+                a.dot(b.cross(c)) / 6.0
+            })
+            .sum();
+        if volume < 0.0 {
+            for triangle in &mut output.indices {
+                triangle.swap(1, 2);
+            }
         }
+        check_topology(&output.positions, &output.indices, tolerance)?;
     }
-    check_topology(&output.positions, &output.indices, tolerance)?;
     let mut budget = Budget::new();
     check_self_intersections(&output, tolerance, &mut budget)?;
-    check_shell_winding(&output, tolerance, &mut budget)?;
+    if !keep_open {
+        check_shell_winding(&output, tolerance, &mut budget)?;
+    }
     output.recompute_normals();
     Ok(output)
+}
+
+fn distance_to_mesh_ring_sq(positions: &[Vec3], ring: &[u32], point: Vec3) -> f64 {
+    ring.iter()
+        .zip(ring.iter().cycle().skip(1))
+        .map(|(&a, &b)| {
+            let start = positions[a as usize];
+            let direction = positions[b as usize] - start;
+            let offset = point - start;
+            let t = (offset.dot(direction) / direction.length_sq()).clamp(0.0, 1.0);
+            (offset - direction * t).length_sq()
+        })
+        .fold(f64::INFINITY, f64::min)
 }
 
 fn check_topology(points: &[Vec3], triangles: &[[u32; 3]], tolerance: f64) -> Result<(), String> {
