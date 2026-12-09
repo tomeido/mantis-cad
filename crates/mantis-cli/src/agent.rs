@@ -93,6 +93,14 @@ fn runtime_value_json(value: &Value) -> JsonValue {
             "anchor": vec3_json(dot.anchor),
             "text": dot.text.as_ref(),
         }),
+        Value::AlignedDimension(dimension) => json!({
+            "kind": "AlignedDimension",
+            "start": vec3_json(dimension.start),
+            "end": vec3_json(dimension.end),
+            "placement": vec3_json(dimension.placement),
+            "extension_ends": dimension.extension_ends().map(vec3_json),
+            "length": json_number(dimension.length()),
+        }),
         Value::Plane(p) => json!({ "kind": "Plane", "value": plane_json(*p) }),
         Value::Curve(curve) => json!({
             "kind": "Curve",
@@ -135,9 +143,11 @@ fn default_value_json(value: &Value) -> JsonValue {
         Value::Plane(p) => plane_json(*p),
         // Built-in port defaults are lightweight values. Keep an explicit
         // fallback should a plug-in ever expose geometry as a default.
-        Value::Curve(_) | Value::Mesh(_) | Value::AnnotationDot(_) | Value::List(_) => {
-            runtime_value_json(value)
-        }
+        Value::Curve(_)
+        | Value::Mesh(_)
+        | Value::AnnotationDot(_)
+        | Value::AlignedDimension(_)
+        | Value::List(_) => runtime_value_json(value),
     }
 }
 
@@ -152,6 +162,7 @@ fn kind_name(kind: ValueKind) -> &'static str {
         ValueKind::Curve => "Curve",
         ValueKind::Mesh => "Mesh",
         ValueKind::AnnotationDot => "AnnotationDot",
+        ValueKind::AlignedDimension => "AlignedDimension",
     }
 }
 

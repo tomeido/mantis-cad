@@ -214,7 +214,7 @@ fn format_human(report: &HistoryDiff) -> String {
     if before.annotation_count != 0 || after.annotation_count != 0 {
         writeln!(
             output,
-            "annotation dots: {} -> {}",
+            "annotations: {} -> {}",
             before.annotation_count, after.annotation_count
         )
         .expect("writing to a String cannot fail");

@@ -29,6 +29,57 @@ impl AnnotationDot {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AlignedDimension {
+    pub start: Vec3,
+    pub end: Vec3,
+    pub placement: Vec3,
+}
+
+impl AlignedDimension {
+    pub fn new(start: Vec3, end: Vec3, placement: Vec3) -> Result<Self, &'static str> {
+        if ![start, end, placement].into_iter().all(Vec3::is_finite) {
+            return Err("Dimension points must be finite.");
+        }
+        let dimension = Self {
+            start,
+            end,
+            placement,
+        };
+        let length = dimension.length();
+        if !length.is_finite() || length <= 1e-9 {
+            return Err("Choose two distinct points to dimension.");
+        }
+        let [first, second] = dimension.extension_ends();
+        let offset = start.distance(first);
+        if !first.is_finite() || !second.is_finite() || !offset.is_finite() || offset <= 1e-9 {
+            return Err("Place the dimension line away from the measured points.");
+        }
+        Ok(dimension)
+    }
+
+    pub fn length(&self) -> f64 {
+        self.start.distance(self.end)
+    }
+
+    pub fn extension_ends(&self) -> [Vec3; 2] {
+        let direction = (self.end - self.start) / self.length();
+        let relative = self.placement - self.start;
+        let offset = relative - direction * relative.dot(direction);
+        [self.start + offset, self.end + offset]
+    }
+
+    pub fn segments(&self) -> [[Vec3; 2]; 3] {
+        let [first, second] = self.extension_ends();
+        [[self.start, first], [self.end, second], [first, second]]
+    }
+
+    pub fn bounds(&self) -> BBox {
+        let [first, second] = self.extension_ends();
+        BBox::from_points([&self.start, &self.end, &first, &second])
+    }
+}
+
 /// A value on a wire. Heavy geometry is Arc'd — clones are cheap.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
@@ -41,6 +92,7 @@ pub enum Value {
     Curve(Arc<Curve>),
     Mesh(Arc<Mesh>),
     AnnotationDot(AnnotationDot),
+    AlignedDimension(AlignedDimension),
     List(Vec<Value>),
 }
 
@@ -56,6 +108,7 @@ pub enum ValueKind {
     Curve,
     Mesh,
     AnnotationDot,
+    AlignedDimension,
 }
 
 impl Value {
@@ -70,6 +123,7 @@ impl Value {
             (Value::Curve(_), ValueKind::Curve) => true,
             (Value::Mesh(_), ValueKind::Mesh) => true,
             (Value::AnnotationDot(_), ValueKind::AnnotationDot) => true,
+            (Value::AlignedDimension(_), ValueKind::AlignedDimension) => true,
             // Grasshopper-style implicit coercions the `as_*` helpers implement:
             // a point stands in for a world-XY plane at that origin, and a
             // number stands in for a bool (0 = false). Kept in lockstep with
@@ -128,6 +182,11 @@ impl Value {
         let bounds = match self {
             Value::Vector(point) => BBox::from_points([&point_in_frame(*point)]),
             Value::AnnotationDot(dot) => BBox::from_points([&point_in_frame(dot.anchor)]),
+            Value::AlignedDimension(dimension) => {
+                let [first, second] = dimension.extension_ends();
+                let points = [dimension.start, dimension.end, first, second].map(point_in_frame);
+                BBox::from_points(&points)
+            }
             Value::Plane(plane) => BBox::from_points([&point_in_frame(plane.origin)]),
             Value::Curve(curve) => match coordinates {
                 Some(matrix) => curve.transformed(matrix).bbox(),
@@ -167,6 +226,9 @@ impl Value {
             Value::Curve(_) => "Curve".into(),
             Value::Mesh(m) => format!("Mesh ({} v, {} f)", m.vertex_count(), m.triangle_count()),
             Value::AnnotationDot(dot) => format!("Dot: {}", dot.text),
+            Value::AlignedDimension(dimension) => {
+                format!("Aligned Dimension ({:.3})", dimension.length())
+            }
             Value::List(l) => format!("List [{}]", l.len()),
         }
     }

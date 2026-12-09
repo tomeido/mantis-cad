@@ -185,6 +185,10 @@ pub enum GeometryDetails {
         position: Option<[f64; 3]>,
         text: String,
     },
+    AlignedDimension {
+        length: Option<f64>,
+        bounds: Option<Bounds3>,
+    },
     Curve {
         curve_type: String,
         closed: bool,
@@ -205,6 +209,7 @@ impl GeometryDetails {
         match self {
             GeometryDetails::Point { .. } => "point",
             GeometryDetails::AnnotationDot { .. } => "annotation_dot",
+            GeometryDetails::AlignedDimension { .. } => "aligned_dimension",
             GeometryDetails::Curve { .. } => "curve",
             GeometryDetails::Mesh { .. } => "mesh",
         }
@@ -217,7 +222,9 @@ impl GeometryDetails {
                 min: point,
                 max: point,
             }),
-            GeometryDetails::Curve { bounds, .. } | GeometryDetails::Mesh { bounds, .. } => *bounds,
+            GeometryDetails::Curve { bounds, .. }
+            | GeometryDetails::AlignedDimension { bounds, .. }
+            | GeometryDetails::Mesh { bounds, .. } => *bounds,
         }
     }
 
@@ -225,7 +232,10 @@ impl GeometryDetails {
         match self {
             GeometryDetails::Point { position }
             | GeometryDetails::AnnotationDot { position, .. } => position.is_some(),
-            GeometryDetails::Curve { length, bounds, .. } => length.is_some() && bounds.is_some(),
+            GeometryDetails::Curve { length, bounds, .. }
+            | GeometryDetails::AlignedDimension { length, bounds } => {
+                length.is_some() && bounds.is_some()
+            }
             GeometryDetails::Mesh {
                 vertices,
                 surface_area,
@@ -698,6 +708,7 @@ fn component_may_output_geometry(node: &Node, registry: &Registry) -> bool {
                 | ValueKind::Curve
                 | ValueKind::Mesh
                 | ValueKind::AnnotationDot
+                | ValueKind::AlignedDimension
         )
     })
 }
@@ -739,6 +750,23 @@ fn collect_geometry_value(
                 details: GeometryDetails::AnnotationDot {
                     position: vec3_array(dot.anchor),
                     text: dot.text.to_string(),
+                },
+            })
+        }
+        Value::AlignedDimension(dimension) => {
+            let mut hasher = Sha256::new();
+            hasher.update(b"mantis-aligned-dimension-v1");
+            let [first, second] = dimension.extension_ends();
+            for point in [dimension.start, dimension.end, first, second] {
+                hash_vec3(&mut hasher, point);
+            }
+            Some(GeometryObject {
+                id: id(),
+                node_type: node_type.to_string(),
+                fingerprint: finish_hex(hasher),
+                details: GeometryDetails::AlignedDimension {
+                    length: finite(dimension.length()),
+                    bounds: Bounds3::from_bbox(dimension.bounds()),
                 },
             })
         }
@@ -824,7 +852,9 @@ fn summarize_geometry(objects: &[GeometryObject]) -> GeometrySummary {
         }
         match &object.details {
             GeometryDetails::Point { .. } => point_count += 1,
-            GeometryDetails::AnnotationDot { .. } => annotation_count += 1,
+            GeometryDetails::AnnotationDot { .. } | GeometryDetails::AlignedDimension { .. } => {
+                annotation_count += 1
+            }
             GeometryDetails::Curve { length, .. } => {
                 curve_count += 1;
                 accumulate_optional(&mut curve_length, *length);

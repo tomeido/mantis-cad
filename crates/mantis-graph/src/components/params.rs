@@ -133,6 +133,27 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         Arc::new(FnComponent {
+            type_name: "aligned_dimension",
+            label: "Aligned Dimension",
+            category: "Params",
+            inputs: || {
+                vec![
+                    PortSpec::item("start", ValueKind::Vector),
+                    PortSpec::item("end", ValueKind::Vector),
+                    PortSpec::item("placement", ValueKind::Vector),
+                ]
+            },
+            outputs: || vec![PortSpec::item("dimension", ValueKind::AlignedDimension)],
+            eval: |inputs, _| {
+                let start = util::vector(inputs, 0, "start")?;
+                let end = util::vector(inputs, 1, "end")?;
+                let placement = util::vector(inputs, 2, "placement")?;
+                Ok(vec![Value::AlignedDimension(crate::AlignedDimension::new(
+                    start, end, placement,
+                )?)])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "pi_const",
             label: "Pi",
             category: "Params",

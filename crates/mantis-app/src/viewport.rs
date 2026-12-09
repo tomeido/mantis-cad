@@ -431,6 +431,7 @@ pub enum SceneGeom {
     Curve(Arc<Curve>),
     Point(Vec3),
     AnnotationDot(mantis_graph::AnnotationDot),
+    AlignedDimension(mantis_graph::AlignedDimension),
 }
 
 impl SceneGeom {
@@ -440,6 +441,7 @@ impl SceneGeom {
             Self::Curve(curve) => curve.bbox(),
             Self::Point(point) => BBox::from_points([point]),
             Self::AnnotationDot(dot) => BBox::from_points([&dot.anchor]),
+            Self::AlignedDimension(dimension) => dimension.bounds(),
         }
     }
 }
@@ -597,7 +599,7 @@ pub fn pick_scene(
                     hit(*point, item.node);
                 }
             }
-            SceneGeom::AnnotationDot(_) => {}
+            SceneGeom::AnnotationDot(_) | SceneGeom::AlignedDimension(_) => {}
             SceneGeom::Curve(curve) => {
                 let mut points = viewport_curve_points(curve);
                 if curve.is_closed() {
@@ -802,6 +804,11 @@ fn collect_value(node: NodeId, locked: bool, v: &Value, items: &mut Vec<SceneIte
             geom: SceneGeom::AnnotationDot(dot.clone()),
             locked,
         }),
+        Value::AlignedDimension(dimension) => items.push(SceneItem {
+            node,
+            geom: SceneGeom::AlignedDimension(*dimension),
+            locked,
+        }),
         Value::List(l) if depth < 8 => {
             for e in l {
                 collect_value(node, locked, e, items, depth + 1);
@@ -826,6 +833,7 @@ pub fn scene_byte_size(items: &[SceneItem]) -> usize {
             },
             SceneGeom::Point(_) => 24,
             SceneGeom::AnnotationDot(dot) => 24 + dot.text.len(),
+            SceneGeom::AlignedDimension(_) => 72,
         })
         .sum()
 }
@@ -1056,6 +1064,9 @@ fn build_batches(
                 }
             }
             SceneGeom::AnnotationDot(dot) => stats.bbox.include(dot.anchor),
+            SceneGeom::AlignedDimension(dimension) => {
+                stats.bbox = stats.bbox.union(dimension.bounds())
+            }
         }
     }
 
@@ -1824,6 +1835,12 @@ impl ViewportPanel {
             let invalid = match &item.geom {
                 SceneGeom::Point(point) => !point.is_finite(),
                 SceneGeom::AnnotationDot(dot) => !dot.anchor.is_finite(),
+                SceneGeom::AlignedDimension(dimension) => mantis_graph::AlignedDimension::new(
+                    dimension.start,
+                    dimension.end,
+                    dimension.placement,
+                )
+                .is_err(),
                 SceneGeom::Curve(curve) => !curve.has_valid_structure(),
                 SceneGeom::Mesh(mesh) => mantis_kernel::solid::check_mesh_topology(mesh, 1e-7)
                     .map_err(|error| format!("SelBadObjects: {error}"))?
@@ -2672,6 +2689,15 @@ impl ViewportPanel {
                 .paint(&painter, &project, bbox, plane, response.hover_pos());
         }
         event
+    }
+
+    pub(crate) fn start_aligned_dimension(&mut self, editable: bool) -> Result<String, String> {
+        if !editable {
+            return Err("History is read-only; return to the latest block first.".into());
+        }
+        self.cancel_drawing();
+        self.drawing.tool = Tool::AlignedDimension;
+        Ok("Pick the first point to dimension.".into())
     }
 
     pub fn cancel_drawing(&mut self) {

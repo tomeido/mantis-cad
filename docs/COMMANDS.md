@@ -24,6 +24,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 |---|---|---|
 | 점 | `Point 1 2 3` | XYZ 좌표 |
 | 주석 점 | `Dot 1 2 3 이 모서리 확인` | 모델의 XYZ 위치에 화면을 향하는 고정 크기 라벨 배치 |
+| 정렬 치수 | `DimAligned 0 0 0 3 4 0 0 4 0` | 두 점 사이의 3D 거리와 치수선 위치 지정 |
 | 선 | `Line 0 0 0 10 0 0` | 시작점과 끝점 |
 | 폴리라인 | `Polyline 0 0 0 10 0 0 10 10 0` | 2~100개의 XYZ 점, 열린 곡선 |
 | NURBS 곡선 | `Curve 0 0 0 5 5 0 10 0 0` | NURBS 제어점을 배치 |
@@ -206,6 +207,11 @@ XZ, YZ, XY에 해당하는 평면을 사용합니다.
 향하고 같은 크기로 표시됩니다. 주석을 클릭한 뒤 `SetDotText 새 내용`으로 바꾸거나 일반
 객체처럼 이동·복사할 수 있습니다. `SelDot`은 표시된 주석 점을 선택합니다.
 [Rhino 주석 점 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/dot.htm)
+
+`DimAligned`만 입력하면 뷰포트에서 측정할 두 점과 치수선이 지나갈 위치를 차례로
+클릭합니다. 좌표 9개를 명령창에 입력해도 됩니다. 치수는 두 점 사이의 실제 3D 거리를
+모델 단위로 표시하며, 치수를 축척하면 표시된 거리가 다시 계산됩니다.
+[Rhino 정렬 치수 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/dimension_commands.htm#DimAligned)
 
 `SelBadObjects`는 표시된 형상에서 잘못된 정의와 메시 결함을 검사합니다.
 예를 들어 같은 위치를 잇는 선, 잘못된 NURBS 매듭, 중복 면, 비다양체 모서리를

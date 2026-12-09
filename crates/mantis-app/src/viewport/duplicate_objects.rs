@@ -162,6 +162,19 @@ fn geometry_signature(geom: &SceneGeom) -> Option<Fingerprint> {
             hash.update(dot.text.as_bytes());
             Some(hash.finalize().into())
         }
+        SceneGeom::AlignedDimension(dimension) => {
+            let [first, second] = dimension.extension_ends();
+            let mut ends = [
+                [point_key(dimension.start)?, point_key(first)?],
+                [point_key(dimension.end)?, point_key(second)?],
+            ];
+            ends.sort_unstable();
+            let mut hash = Sha256::new_with_prefix(b"aligned dimension");
+            for end in ends.into_iter().flatten() {
+                add_point(&mut hash, end);
+            }
+            Some(hash.finalize().into())
+        }
         SceneGeom::Curve(curve) => {
             let mut pieces = Vec::new();
             curve_pieces(curve, &mut pieces, 0)?;
