@@ -213,6 +213,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Rebuild selected curves with a point count and degree. Add 1 to preserve end tangents on open curves.",
     },
     CommandSpec {
+        name: "FitCrv",
+        component: "refit_curve",
+        example: "FitCrv 0.01 3",
+        help: "Refit selected curves using a sampled tolerance and optional degree. Add copy to keep the originals visible.",
+    },
+    CommandSpec {
         name: "SubCrv",
         component: "subcurve",
         example: "SubCrv 0.2 0.8",
@@ -2182,7 +2188,7 @@ fn execute_with_context(
     let mut curve_boolean_mode = 0;
     let keep_input_visible = matches!(
         spec.name,
-        "Rotate3D" | "Mirror" | "Scale" | "SetPt" | "ReducePolyline" | "InsertKnot"
+        "Rotate3D" | "Mirror" | "Scale" | "SetPt" | "ReducePolyline" | "InsertKnot" | "FitCrv"
     ) && args
         .last()
         .is_some_and(|value| value.eq_ignore_ascii_case("copy"));
@@ -2536,6 +2542,7 @@ fn execute_with_context(
         "Rotate3D" => arity(&[7])?,
         "SubCrv" => arity(&[2])?,
         "Rebuild" => arity(&[2, 3])?,
+        "FitCrv" => arity(&[1, 2])?,
         "MeshTrimPlane" => arity(&[6, 7])?,
         "MeshSplitPlane" => arity(&[6])?,
         "MeshBooleanSplit" => arity(&[0, 1])?,
@@ -2996,6 +3003,7 @@ fn execute_with_context(
             | "CloseCrv"
             | "ReducePolyline"
             | "InsertKnot"
+            | "FitCrv"
             | "Mirror"
             | "Flip"
             | "CullDegenerateMeshFaces"
@@ -3403,6 +3411,12 @@ fn execute_with_context(
             "InsertKnot" => {
                 recipe.number(id, 1, nums[0], "knot parameter");
             }
+            "FitCrv" => {
+                recipe.number(id, 1, nums[0], "fit tolerance");
+                if let Some(&degree) = nums.get(1) {
+                    recipe.number(id, 2, degree, "degree");
+                }
+            }
             "CloseCrv" => {
                 if let Some(&tolerance) = nums.first() {
                     recipe.number(id, 1, tolerance, "closing tolerance");
@@ -3742,6 +3756,7 @@ fn execute_with_context(
         "CloseCrv",
         "ReducePolyline",
         "InsertKnot",
+        "FitCrv",
         "Mirror",
         "ProjectToCPlane",
         "Reverse",
@@ -4179,6 +4194,30 @@ mod tests {
         assert!(d.graph.nodes[&source].preview());
         let copied = d.graph.clone();
         assert!(execute(&mut d, &input, "InsertKnot 1").is_err());
+        assert_eq!(d.graph, copied);
+    }
+
+    #[test]
+    fn fit_curve_command_preserves_closed_shape_and_copy_visibility() {
+        let mut d = doc();
+        let input = run(&mut d, &BTreeSet::new(), "Circle 5");
+        let source = *input.first().unwrap();
+        let before = d.graph.clone();
+        let output = run(&mut d, &input, "FitCrv 0.02 3");
+        let fitted = first(&mut d, &output).as_curve().unwrap();
+        let mantis_kernel::Curve::Nurbs(spline) = fitted.as_ref() else {
+            panic!("expected fitted NURBS");
+        };
+        assert!(fitted.is_closed());
+        assert_eq!(spline.degree, 3);
+        assert!(!d.graph.nodes[&source].preview());
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, before);
+
+        run(&mut d, &input, "FitCrv 0.02 3 copy");
+        assert!(d.graph.nodes[&source].preview());
+        let copied = d.graph.clone();
+        assert!(execute(&mut d, &input, "FitCrv 0 3").is_err());
         assert_eq!(d.graph, copied);
     }
 

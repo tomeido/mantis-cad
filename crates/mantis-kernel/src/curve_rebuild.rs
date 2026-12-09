@@ -41,6 +41,37 @@ fn solve(mut gram: Vec<Vec<f64>>, mut coordinates: Vec<Vec3>) -> Result<Vec<Vec3
 }
 
 impl Curve {
+    /// Refit with the requested degree and check the deviation on an independent sample grid.
+    pub fn refit(&self, tolerance: f64, degree: usize) -> Result<(Curve, f64), String> {
+        if !tolerance.is_finite() || tolerance <= 0.0 || !(1..=MAX_DEGREE).contains(&degree) {
+            return Err("FitCrv needs a positive tolerance and a degree from 1 to 11.".into());
+        }
+        const SAMPLE_COUNT: usize = 512;
+        let mut count = degree + 1;
+        loop {
+            let (curve, mut deviation) = self.rebuild(count, degree, false)?;
+            if deviation <= tolerance {
+                for sample in 0..SAMPLE_COUNT {
+                    let t = (sample as f64 + 0.5) / SAMPLE_COUNT as f64;
+                    let separation = self.point_at(t).distance(curve.point_at(t));
+                    if !separation.is_finite() {
+                        return Err("FitCrv exceeded the numeric range.".into());
+                    }
+                    deviation = deviation.max(separation);
+                }
+                if deviation <= tolerance {
+                    return Ok((curve, deviation));
+                }
+            }
+            if count == MAX_POINTS {
+                return Err(
+                    "FitCrv could not reach the tolerance with up to 100 control points.".into(),
+                );
+            }
+            count = (count + count.div_ceil(2)).min(MAX_POINTS);
+        }
+    }
+
     /// Fit a uniform, nonrational NURBS curve with the requested number of
     /// distinct control points and degree. Return the largest observed
     /// separation at matched parameters on an independent sample grid.
@@ -171,6 +202,36 @@ mod tests {
         assert_eq!(result.point_at(0.0), source.point_at(0.0));
         assert_eq!(result.point_at(1.0), source.point_at(1.0));
         assert!(deviation < 1e-7, "{deviation}");
+    }
+
+    #[test]
+    fn tolerance_curve_fit_preserves_closure_and_checked_deviation() {
+        let circle = Curve::Circle {
+            plane: Plane::world_xy(),
+            radius: 5.0,
+        };
+        let (fitted, deviation) = circle.refit(0.02, 3).unwrap();
+        assert!(fitted.is_closed());
+        let Curve::Nurbs(spline) = &fitted else {
+            panic!("expected fitted NURBS");
+        };
+        assert_eq!(spline.degree, 3);
+        assert!(spline.weights.iter().all(|&weight| weight == 1.0));
+        assert!(deviation < 0.02);
+        for i in 0..=1000 {
+            let t = i as f64 * 0.001;
+            assert!(circle.point_at(t).distance(fitted.point_at(t)) < 0.02);
+        }
+        assert!(circle.refit(0.0, 3).is_err());
+
+        let start = Vec3::new(1.0, 2.0, 3.0);
+        let end = Vec3::new(3.0, 6.0, 0.0);
+        let line = Curve::Line { a: start, b: end };
+        let (fitted, deviation) = line.refit(1e-8, 3).unwrap();
+        assert!(!fitted.is_closed());
+        assert_eq!(fitted.point_at(0.0), start);
+        assert_eq!(fitted.point_at(1.0), end);
+        assert!(deviation < 1e-8);
     }
 
     #[test]

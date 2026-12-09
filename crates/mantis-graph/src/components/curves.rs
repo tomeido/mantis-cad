@@ -417,6 +417,37 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         Arc::new(FnComponent {
+            type_name: "refit_curve",
+            label: "Refit Curve",
+            category: "Curve",
+            inputs: || {
+                vec![
+                    PortSpec::item("curve", ValueKind::Curve),
+                    PortSpec::item_default("tolerance", ValueKind::Number, Value::Number(0.01)),
+                    PortSpec::item_default("degree", ValueKind::Number, Value::Number(3.0)),
+                ]
+            },
+            outputs: || {
+                vec![
+                    PortSpec::item("curve", ValueKind::Curve),
+                    PortSpec::item("sampled deviation", ValueKind::Number),
+                ]
+            },
+            eval: |inputs, _| {
+                let source = util::curve(inputs, 0, "curve")?;
+                let tolerance = util::positive(inputs, 1, "tolerance")?;
+                let degree = util::finite(inputs, 2, "degree")?;
+                if degree.fract() != 0.0 || !(1.0..=11.0).contains(&degree) {
+                    return Err("FitCrv degree must be a whole number from 1 to 11.".into());
+                }
+                let (curve, deviation) = source.refit(tolerance, degree as usize)?;
+                Ok(vec![
+                    Value::Curve(Arc::new(curve)),
+                    Value::Number(deviation),
+                ])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "curve_radius",
             label: "Curve Radius",
             category: "Curve",
