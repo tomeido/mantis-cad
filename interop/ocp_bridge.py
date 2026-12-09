@@ -1044,6 +1044,13 @@ def elevate_curve_degree(inputs, parameters, warnings):
     return {"objects": output, "warnings": warnings}
 
 
+def nearest_interior_knot(knots, start, end, normalized):
+    parameter = start + normalized * (end - start)
+    nearest = min(((abs(value - parameter), index) for index, value in enumerate(knots, 1)
+                   if start < value < end), default=None)
+    return nearest[1] if nearest is not None else None
+
+
 def remove_curve_knot(inputs, parameters, warnings):
     from rhino_bridge import curve_to_rhino
 
@@ -1063,16 +1070,37 @@ def remove_curve_knot(inputs, parameters, warnings):
         curve_to_rhino(curve)
         spline = nurbs_from_curve_data(curve["Nurbs"])
         start, end = spline.FirstParameter(), spline.LastParameter()
-        parameter = start + normalized * (end - start)
-        candidates = [i for i in range(1, spline.NbKnots() + 1) if start < spline.Knot(i) < end]
-        if not candidates:
+        knot = nearest_interior_knot(spline.Knots(), start, end, normalized)
+        if knot is None:
             raise BridgeError(f"{name}: the curve has no interior knots")
-        knot = min(candidates, key=lambda i: abs(spline.Knot(i) - parameter))
         if not spline.RemoveKnot(knot, spline.Multiplicity(knot) - 1, tolerance):
             raise BridgeError(f"{name}: the nearest knot cannot be removed within the requested tolerance")
         output.append({"name": name, "layer": record.get("layer") or "MantisCAD BRep",
                        "geometry": {"kind": "curve", "curve": nurbs_curve_data(spline)}})
     return {"objects": output, "warnings": warnings}
+
+
+def remove_surface_knots(inputs, parameters, warnings, document):
+    face, surface = standalone_nurbs_face(inputs, warnings, document, "Remove Surface Knots")
+    direction = parameters.get("iso_direction", "both")
+    if direction not in ("u", "v", "both"):
+        raise BridgeError("Knot direction must be U, V, or both")
+    tolerance = number(parameters.get("tolerance", 1e-5), "knot removal tolerance", positive=True)
+    u0, u1, v0, v1 = surface.Bounds()
+    axes = (("u", u0, u1, surface.UKnots, surface.UMultiplicity, surface.RemoveUKnot),
+            ("v", v0, v1, surface.VKnots, surface.VMultiplicity, surface.RemoveVKnot))
+    for axis, start, end, knots, multiplicity, remove in axes:
+        if direction not in (axis, "both"):
+            continue
+        normalized = number(parameters.get(axis, .5), f"normalized {axis.upper()} knot parameter")
+        if not 0 < normalized < 1:
+            raise BridgeError(f"The {axis.upper()} knot parameter must be strictly between 0 and 1")
+        knot = nearest_interior_knot(knots(), start, end, normalized)
+        if knot is None:
+            raise BridgeError(f"The surface has no interior {axis.upper()} knots")
+        if not remove(knot, multiplicity(knot) - 1, tolerance):
+            raise BridgeError(f"The nearest {axis.upper()} knot cannot be removed within the requested tolerance")
+    return refined_nurbs_result(face, surface, inputs[0], parameters, warnings)
 
 
 def extract_isocurves(inputs, parameters, warnings, document):
@@ -2478,6 +2506,8 @@ def brep(request):
         return elevate_curve_degree(inputs, parameters, warnings)
     elif operation == "remove_curve_knot":
         return remove_curve_knot(inputs, parameters, warnings)
+    elif operation == "remove_surface_knots":
+        return remove_surface_knots(inputs, parameters, warnings, request.get("document"))
     elif operation == "untrim_holes":
         return untrim_face_holes(inputs, parameters, warnings, request.get("document"))
     elif operation == "extract_surfaces":

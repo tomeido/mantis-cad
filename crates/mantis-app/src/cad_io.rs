@@ -151,7 +151,7 @@ pub struct CadIo {
     surface_degree: [u32; 2],
     curve_degree: u32,
     curve_knot_parameter: f64,
-    curve_knot_tolerance: f64,
+    knot_tolerance: f64,
     refine_copy: bool,
     untrim_holes: String,
     untrim_keep_curves: bool,
@@ -244,7 +244,7 @@ impl Default for CadIo {
             surface_degree: [0; 2],
             curve_degree: 3,
             curve_knot_parameter: 0.5,
-            curve_knot_tolerance: 0.00001,
+            knot_tolerance: 0.00001,
             refine_copy: false,
             untrim_holes: String::new(),
             untrim_keep_curves: false,
@@ -360,7 +360,7 @@ impl CadIo {
                             ("cone", "B-rep Cone"), ("torus", "B-rep Torus"), ("transform_brep", "Transform B-reps"),
                             ("measure_brep", "Measure B-reps"), ("insert_surface_knots", "Insert Surface Knots"),
                             ("elevate_surface_degree", "Increase Surface Degree"), ("elevate_curve_degree", "Increase Curve Degree"),
-                            ("remove_curve_knot", "Remove Curve Knot")];
+                            ("remove_curve_knot", "Remove Curve Knot"), ("remove_surface_knots", "Remove Surface Knots")];
                         const SWEEP_TRANSITIONS: &[(&str, &str)] = &[
                             ("miter", "Miter"), ("round", "Round"), ("transformed", "Transformed")
                         ];
@@ -642,7 +642,7 @@ impl CadIo {
                                     .speed(0.00001).range(0.0000001..=1e6));
                             });
                         }
-                        if matches!(operation, "extract_isocurves" | "insert_surface_knots") {
+                        if matches!(operation, "extract_isocurves" | "insert_surface_knots" | "remove_surface_knots") {
                             egui::ComboBox::from_id_salt("brep_iso_direction")
                                 .selected_text(ISO_DIRECTIONS[self.iso_direction].1)
                                 .show_ui(ui, |ui| {
@@ -650,7 +650,7 @@ impl CadIo {
                                         ui.selectable_value(&mut self.iso_direction, index, *label);
                                     }
                                 });
-                            let (u_direction, v_direction) = if operation == "insert_surface_knots" { (0, 1) } else { (1, 0) };
+                            let (u_direction, v_direction) = if operation == "extract_isocurves" { (1, 0) } else { (0, 1) };
                             for (direction, label, parameter) in [(v_direction, "Normalized V", &mut self.iso_v),
                                 (u_direction, "Normalized U", &mut self.iso_u)] {
                                 if self.iso_direction == direction || self.iso_direction == 2 {
@@ -689,9 +689,15 @@ impl CadIo {
                             });
                             ui.horizontal(|ui| {
                                 ui.label("Tolerance (mm)");
-                                ui.add(egui::DragValue::new(&mut self.curve_knot_tolerance).range(0.0000001..=1e6).speed(0.00001));
+                                ui.add(egui::DragValue::new(&mut self.knot_tolerance).range(0.0000001..=1e6).speed(0.00001));
                             });
                             ui.checkbox(&mut self.refine_copy, "Keep original visible");
+                        }
+                        if operation == "remove_surface_knots" {
+                            ui.horizontal(|ui| {
+                                ui.label("Tolerance (mm)");
+                                ui.add(egui::DragValue::new(&mut self.knot_tolerance).range(0.0000001..=1e6).speed(0.00001));
+                            });
                         }
                         if operation == "untrim_holes" {
                             ui.label("Hole indices (0-based, empty for all)");
@@ -718,6 +724,7 @@ impl CadIo {
                             "elevate_surface_degree" => "Select a standalone NURBS face. Enter 0 to keep the degree in that direction.",
                             "elevate_curve_degree" => "Select curves to increase their degree while keeping their shape.",
                             "remove_curve_knot" => "Select NURBS curves. The closest interior knot is removed if the curve stays within tolerance.",
+                            "remove_surface_knots" => "Select a standalone NURBS face. The closest interior knots are removed within tolerance.",
                             "untrim_holes" => "Select one B-rep to create a face with selected holes removed.",
                             "extract_surfaces" => "Select one B-rep. Turning off Copy faces separates the faces from the original.",
                             "pipe_curves" => "Select one or more rail curves to create pipes.",
@@ -827,7 +834,9 @@ impl CadIo {
                                         parameters["degree"] = json!(self.curve_degree);
                                     } else if operation == "remove_curve_knot" {
                                         parameters["knot_parameter"] = json!(self.curve_knot_parameter);
-                                        parameters["tolerance"] = json!(self.curve_knot_tolerance);
+                                        parameters["tolerance"] = json!(self.knot_tolerance);
+                                    } else if operation == "remove_surface_knots" {
+                                        parameters["tolerance"] = json!(self.knot_tolerance);
                                     }
                                     let request = json!({"operation":operation,"objects":objects,"document":document,"parameters":parameters});
                                     let hide_input = match operation {
@@ -842,7 +851,7 @@ impl CadIo {
                                         "extract_surfaces" => !self.extract_copy,
                                         "transform_brep" => !self.transform_copy,
                                         "insert_surface_knots" | "elevate_surface_degree" | "elevate_curve_degree"
-                                            | "remove_curve_knot" => !self.refine_copy,
+                                            | "remove_curve_knot" | "remove_surface_knots" => !self.refine_copy,
                                         "duplicate_edges" | "duplicate_borders" | "project_to_brep" | "split_surface_curves"
                                             | "make_brep_drawing" | "section_brep" | "contour_brep" | "planar_srf"
                                             | "intersect_objects" | "pull_to_brep" | "extract_isocurves" | "untrim_holes"
