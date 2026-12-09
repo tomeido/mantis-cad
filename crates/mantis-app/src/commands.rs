@@ -3868,6 +3868,35 @@ mod tests {
     }
 
     #[test]
+    fn fill_mesh_hole_can_close_the_last_boundary_without_a_guide() {
+        let mut d = doc();
+        let profile = run(&mut d, &BTreeSet::new(), "Line 3 0 0 3 0 5");
+        let cylinder = run(&mut d, &profile, "Revolve 360");
+        let original = d.graph.clone();
+        let error = execute(&mut d, &cylinder, "FillMeshHole")
+            .err()
+            .expect("two open boundaries require a guide point");
+        assert!(error.contains("multiple holes"));
+        assert_eq!(d.graph, original);
+
+        let partial = run(&mut d, &cylinder, "FillMeshHole 3 0 5");
+        let Value::Mesh(open) = first(&mut d, &partial) else {
+            panic!("expected a partially filled mesh")
+        };
+        assert!(
+            mantis_kernel::solid::check_mesh(&open, 1e-7)
+                .unwrap()
+                .boundary_edges
+                > 0
+        );
+        let closed = run(&mut d, &partial, "FillMeshHole");
+        let Value::Mesh(closed) = first(&mut d, &closed) else {
+            panic!("expected a closed mesh")
+        };
+        mantis_kernel::solid::validate_closed(&closed, 1e-7).unwrap();
+    }
+
+    #[test]
     fn extract_points_keeps_the_source_and_undoes_as_one_edit() {
         let mut d = doc();
         let mesh = run(&mut d, &BTreeSet::new(), "Box 2 3 4");
