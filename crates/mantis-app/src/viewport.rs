@@ -426,7 +426,7 @@ impl SceneGeom {
         match self {
             Self::Mesh(mesh) => mesh.bbox(),
             Self::Curve(curve) => curve.bbox(),
-            Self::Point(point) => BBox::from_points([*point]),
+            Self::Point(point) => BBox::from_points([point]),
         }
     }
 }
