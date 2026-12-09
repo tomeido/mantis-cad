@@ -7,6 +7,7 @@ from itertools import pairwise
 import math
 
 from OCP.BRep import BRep_Builder, BRep_Tool
+from OCP.BRepAdaptor import BRepAdaptor_Curve
 from OCP.BRepAlgoAPI import (BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse,
                             BRepAlgoAPI_Splitter)
 from OCP.BRepBuilderAPI import (BRepBuilderAPI_FindPlane, BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace,
@@ -30,8 +31,9 @@ from OCP.BRepTools import BRepTools
 from OCP.BRepBndLib import BRepBndLib
 from OCP.Bnd import Bnd_Box
 from OCP.GProp import GProp_GProps
-from OCP.Geom import Geom_BSplineCurve, Geom_BSplineSurface
-from OCP.GeomAbs import GeomAbs_Arc, GeomAbs_Intersection
+from OCP.Geom import Geom_BSplineCurve, Geom_BSplineSurface, Geom_TrimmedCurve
+from OCP.GeomAbs import GeomAbs_Arc, GeomAbs_Intersection, GeomAbs_Line, GeomAbs_OffsetCurve
+from OCP.GeomConvert import GeomConvert
 from OCP.IFSelect import IFSelect_RetDone
 from OCP.ShapeAnalysis import ShapeAnalysis_FreeBounds
 from OCP.STEPControl import STEPControl_AsIs, STEPControl_Reader, STEPControl_Writer
@@ -357,6 +359,68 @@ def unique_edges(shape):
     mapped = TopTools_IndexedMapOfShape()
     TopExp.MapShapes_s(shape, TopAbs_EDGE, mapped)
     return [TopoDS.Edge_s(mapped.FindKey(i)) for i in range(1, mapped.Extent() + 1)]
+
+
+def duplicate_edge_curve(edge):
+    first, last = BRep_Tool.Range_s(edge)
+    native = BRep_Tool.Curve_s(edge, first, last)
+    if native is None:
+        raise BridgeError("The selected edge has no exact supported 3D curve")
+    adaptor = BRepAdaptor_Curve(edge)
+    reverse = edge.Orientation() == TopAbs_REVERSED
+    curve_type = adaptor.GetType()
+
+    def point_data(point):
+        return {"x": point.X(), "y": point.Y(), "z": point.Z()}
+
+    if curve_type == GeomAbs_Line:
+        a, b = (last, first) if reverse else (first, last)
+        return {"Line": {"a": point_data(adaptor.Value(a)), "b": point_data(adaptor.Value(b))}}
+    if curve_type == GeomAbs_OffsetCurve:
+        raise BridgeError("The selected edge has no exact supported 3D curve")
+    trimmed = Geom_TrimmedCurve(native, first, last, True, False)
+    try:
+        spline = GeomConvert.CurveToBSplineCurve_s(trimmed)
+    except RuntimeError as error:
+        raise BridgeError("The selected edge cannot be represented exactly as a NURBS curve") from error
+    if spline.IsPeriodic():
+        spline.SetNotPeriodic()
+    if reverse:
+        spline.Reverse()
+    indices = range(1, spline.NbPoles() + 1)
+    if not 2 <= len(indices) <= 100000:
+        raise BridgeError("The edge exceeds the NURBS control-point limit")
+    start, end = spline.FirstParameter(), spline.LastParameter()
+    return {"Nurbs": {"degree": spline.Degree(),
+                       "control_points": [point_data(spline.Pole(i)) for i in indices],
+                       "weights": [spline.Weight(i) for i in indices],
+                       "knots": [(knot - start) / (end - start) for knot in spline.KnotSequence()]}}
+
+
+def duplicate_edges(inputs, parameters, warnings, document):
+    if len(inputs) != 1:
+        raise BridgeError("Duplicate B-rep edges requires one object")
+    shape = shape_from_record(inputs[0], warnings, document)
+    edges = unique_edges(shape)
+    indices = parameters.get("edges")
+    if indices is None or indices == []:
+        indices = list(range(len(edges)))
+    if not isinstance(indices, list) or not indices or len(indices) > 10000:
+        raise BridgeError("Select 1–10000 B-rep edges")
+    if any(type(index) is not int or not 0 <= index < len(edges) for index in indices):
+        raise BridgeError("Duplicate edge index is outside the B-rep")
+    objects = []
+    for index in dict.fromkeys(indices):
+        edge = edges[index]
+        if BRep_Tool.Degenerated_s(edge):
+            warnings.append(f"Edge {index} is a degenerate boundary without a curve")
+            continue
+        curve = duplicate_edge_curve(edge)
+        objects.append({"name": f"B-rep edge {index}", "layer": "MantisCAD BRep",
+                        "geometry": {"kind": "curve", "curve": curve}})
+    if not objects:
+        raise BridgeError("The selected edges have no curves to duplicate")
+    return {"objects": objects, "warnings": warnings}
 
 
 def shape_record(shape, name, deflection=0.05):
@@ -922,6 +986,8 @@ def brep(request):
         shape = sweep_one_rail(inputs, parameters, warnings, request.get("document"))
     elif operation == "cap_planar_holes":
         return cap_planar_holes(inputs, parameters, warnings, request.get("document"))
+    elif operation == "duplicate_edges":
+        return duplicate_edges(inputs, parameters, warnings, request.get("document"))
     elif operation in ("trim", "split_plane"):
         if len(inputs) != 1:
             raise BridgeError("Plane trim requires one object" if operation == "trim" else "Plane split requires one closed solid")
