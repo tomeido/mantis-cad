@@ -1114,7 +1114,11 @@ impl CadIo {
                                             parameters["degrees"] = json!(self.grid_degrees);
                                         }
                                     }
-                                    let request = json!({"operation":operation,"objects":objects,"document":document,"parameters":parameters});
+                                    let request_operation = match operation {
+                                        "edit_surface_control_point" if self.surface_control_use_uvn => "edit_surface_control_point_uvn",
+                                        _ => operation,
+                                    };
+                                    let request = json!({"operation":request_operation,"objects":objects,"document":document,"parameters":parameters});
                                     let hide_input = match operation {
                                         "offset" => !self.offset_keep_input,
                                         "split_solid" => !self.split_keep_input,

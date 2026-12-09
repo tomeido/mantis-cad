@@ -3260,7 +3260,7 @@ def brep(request):
         return extract_isocurves(inputs, parameters, warnings, request.get("document"))
     elif operation == "extract_surface_control_points":
         return extract_surface_control_points(inputs, warnings, request.get("document"))
-    elif operation == "edit_surface_control_point":
+    elif operation in ("edit_surface_control_point", "edit_surface_control_point_uvn"):
         return edit_surface_control_point(inputs, parameters, warnings, request.get("document"))
     elif operation == "match_surface_boundary":
         return match_surface_boundary(inputs, parameters, warnings, request.get("document"))
