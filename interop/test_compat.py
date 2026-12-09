@@ -1007,6 +1007,38 @@ class CompatibilityTests(unittest.TestCase):
                    c.GetBoundingBox().Min.Y, c.GetBoundingBox().Max.Y) for c in edges]
         self.assertCountEqual(limits, [(-2, 2, 0, 0), (-2, 2, 4, 4), (-2, -2, 0, 4), (2, 2, 0, 4)])
 
+    def test_brep_section_joins_edges_and_returns_tangent_points(self):
+        request = {"operation": "section_brep", "objects": [self.box()],
+                   "parameters": {"origin": p(0, 0, 1)}}
+        result = ocp.brep(request)
+        outline, = result["objects"]
+        curve = outline["geometry"]["curve"]["PolyCurve"]
+        self.assertTrue(curve["closed"])
+        self.assertEqual(len(curve["segments"]), 4)
+        self.assertTrue(all(point["z"] == 1 for segment in curve["segments"]
+                            for point in segment["Line"].values()))
+        sphere, = ocp.brep({"operation": "sphere", "parameters": {"radius": 2}})["objects"]
+        point, = ocp.brep(dict(request, objects=[sphere], parameters={"origin": p(0, 0, 2)}))["objects"]
+        self.assertEqual(point["geometry"]["kind"], "point")
+        self.assertLess(math.dist(common.xyz(point["geometry"]["point"]), (0, 0, 2)), 1e-12)
+        with self.assertRaisesRegex(common.BridgeError, "did not intersect"):
+            ocp.brep(dict(request, parameters={"origin": p(0, 0, 5)}))
+
+    def test_brep_contour_preserves_circles_and_plane_spacing(self):
+        cylinder, = ocp.brep({"operation": "cylinder", "parameters": {"radius": 2, "height": 4}})["objects"]
+        request = {"operation": "contour_brep", "objects": [cylinder],
+                   "parameters": {"origin": p(0, 0, .5), "spacing": 1}}
+        result = ocp.brep(request)
+        curves = [bridge.curve_to_rhino(record["geometry"]["curve"]) for record in result["objects"]]
+        self.assertEqual([curve.PointAtStart.Z for curve in curves], [.5, 1.5, 2.5, 3.5])
+        for curve in curves:
+            self.assertTrue(curve.IsClosed)
+            mid = curve.PointAt((curve.Domain.T0 + curve.Domain.T1) / 2)
+            self.assertAlmostEqual(math.hypot(mid.X, mid.Y), 2)
+            self.assertAlmostEqual(mid.Z, curve.PointAtStart.Z)
+        with self.assertRaisesRegex(common.BridgeError, "limit of 64 planes"):
+            ocp.brep(dict(request, parameters={"spacing": .01}))
+
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
         bridge.export_3dm({"path": str(path), "objects": [self.box()]})

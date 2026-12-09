@@ -198,6 +198,10 @@ Series 개수, Divide Curve 분할 수, NURBS 차수, List Item 인덱스에 실
   윤곽을 세계 XY 평면의 편집 가능한 곡선으로 만듭니다. 숨은 선은 별도
   레이어에 표시할 수 있으며 접선 모서리를 포함하는 옵션도 있습니다.
   [Rhino Make2D 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/make2d.htm)
+- **B-rep Section**은 지정한 평면과 만나는 단면 곡선과 접점을 만듭니다.
+  **B-rep Contour**는 같은 평면을 법선 방향으로 일정한 간격만큼 이동하며
+  단면을 연속해서 만듭니다.
+  [Rhino Contour·Section 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/section.htm)
 - **Fillet edges:** 반지름과 0부터 시작하는 모서리 번호를 입력합니다.
 - **Chamfer edges**는 지정한 모서리의 양쪽 면을 같은 거리만큼 깎습니다.
   거리 단위는 mm이며 모서리 번호를 비워 두면 전체에 적용합니다.
