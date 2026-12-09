@@ -419,16 +419,24 @@ def rectangular_uv_bounds(face):
     return bounds if len(sides) == 4 else None
 
 
-def rhino_native_nurbs_face(face):
-    import rhino3dm as rhino
-
+def rectangular_nurbs_surface(face):
+    surface = BRep_Tool.Surface_s(face)
+    if not isinstance(surface, Geom_BSplineSurface) or surface.IsUPeriodic() or surface.IsVPeriodic():
+        return None
     bounds = rectangular_uv_bounds(face)
     if bounds is None:
         return None
-    source = BRep_Tool.Surface_s(face).Copy()
-    if source.IsUPeriodic() or source.IsVPeriodic():
+    surface = surface.Copy()
+    surface.Segment(*bounds)
+    return surface
+
+
+def rhino_native_nurbs_face(face):
+    import rhino3dm as rhino
+
+    source = rectangular_nurbs_surface(face)
+    if source is None:
         return None
-    source.Segment(*bounds)
     nu, nv = source.NbUPoles(), source.NbVPoles()
     if nu * nv > MAX_VERTICES:
         return None
@@ -914,6 +922,47 @@ def indexed_face(record, parameters, warnings, document, operation):
     if type(index) is not int or not 0 <= index < len(faces):
         raise BridgeError(f"{operation} face index must identify one of the target's {len(faces)} faces")
     return TopoDS.Face_s(faces[index])
+
+
+def insert_surface_knots(inputs, parameters, warnings, document):
+    if len(inputs) != 1:
+        raise BridgeError("Insert Surface Knots requires one NURBS surface")
+    parts = list(shape_parts(shape_from_record(inputs[0], warnings, document)))
+    if len(parts) != 1 or parts[0].ShapeType() != TopAbs_FACE:
+        raise BridgeError("Insert Surface Knots requires a standalone NURBS face")
+    face = TopoDS.Face_s(parts[0])
+    surface = rectangular_nurbs_surface(face)
+    if surface is None:
+        raise BridgeError("Insert Surface Knots requires a nonperiodic NURBS face with four complete UV sides")
+    direction = parameters.get("iso_direction", "both")
+    if direction not in ("u", "v", "both"):
+        raise BridgeError("Knot direction must be U, V, or both")
+    nu, nv = surface.NbUPoles(), surface.NbVPoles()
+    if (nu + (direction != "v")) * (nv + (direction != "u")) > MAX_VERTICES:
+        raise BridgeError("The refined surface would exceed the control-point limit")
+    u0, u1, v0, v1 = surface.Bounds()
+    for axis, first, last, insert, count in (("u", u0, u1, surface.InsertUKnot, surface.NbUPoles),
+                                            ("v", v0, v1, surface.InsertVKnot, surface.NbVPoles)):
+        if direction not in (axis, "both"):
+            continue
+        normalized = number(parameters.get(axis, .5), f"normalized {axis.upper()} parameter")
+        parameter = first + normalized * (last - first)
+        if not 0 < normalized < 1 or not first < parameter < last:
+            raise BridgeError(f"The {axis.upper()} knot must be strictly inside the normalized domain")
+        previous = count()
+        insert(parameter, 1, 0.0, True)
+        if count() != previous + 1:
+            raise BridgeError(f"The {axis.upper()} knot is already at its maximum multiplicity")
+    builder = BRepBuilderAPI_MakeFace(surface, Precision.Confusion_s())
+    if not builder.IsDone():
+        raise BridgeError("OpenCascade could not rebuild the refined surface")
+    result = builder.Face()
+    if face.Orientation() == TopAbs_REVERSED:
+        result.Reverse()
+    result = valid(result)
+    record = shape_record(result, inputs[0].get("name") or "Refined NURBS surface", parameters.get("deflection", 0.05))
+    record["layer"] = inputs[0].get("layer") or record["layer"]
+    return {"objects": [record], "warnings": warnings, "metrics": metrics(result)}
 
 
 def extract_isocurves(inputs, parameters, warnings, document):
@@ -2311,6 +2360,8 @@ def brep(request):
         return pull_to_brep(inputs, parameters, warnings, request.get("document"))
     elif operation == "extract_isocurves":
         return extract_isocurves(inputs, parameters, warnings, request.get("document"))
+    elif operation == "insert_surface_knots":
+        return insert_surface_knots(inputs, parameters, warnings, request.get("document"))
     elif operation == "untrim_holes":
         return untrim_face_holes(inputs, parameters, warnings, request.get("document"))
     elif operation == "extract_surfaces":
