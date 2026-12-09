@@ -17,7 +17,7 @@ from OCP.BRepGProp import BRepGProp
 from OCP.BRepLib import BRepLib
 from OCP.BRepMesh import BRepMesh_IncrementalMesh
 from OCP.BRepOffset import BRepOffset_Skin
-from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeOffsetShape
+from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeOffsetShape, BRepOffsetAPI_MakeThickSolid
 from OCP.BRepPrimAPI import (BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder,
                             BRepPrimAPI_MakeHalfSpace, BRepPrimAPI_MakeSphere)
 from OCP.BRepTools import BRepTools
@@ -307,6 +307,49 @@ def shape_record(shape, name, deflection=0.05):
             "source": {"format": "ocp-brep", "data": source}}
 
 
+def offset_surface(record, parameters, warnings, document):
+    distance = number(parameters.get("distance", 1), "offset distance")
+    tolerance = number(parameters.get("tolerance", 1e-5), "offset tolerance", positive=True)
+    if abs(distance) <= tolerance:
+        raise BridgeError("Offset distance must be greater than the tolerance in either direction")
+    joins = {"sharp": GeomAbs_Intersection, "round": GeomAbs_Arc}
+    corner = parameters.get("corner", "sharp")
+    if not isinstance(corner, str) or corner not in joins:
+        raise BridgeError("Offset corner must be sharp or round")
+    solid = parameters.get("solid", False)
+    if type(solid) is not bool:
+        raise BridgeError("Create solid must be a boolean")
+    source = shape_from_record(record, warnings, document)
+    if next(explore(source, TopAbs_FACE), None) is None:
+        raise BridgeError("Select a B-rep with at least one face")
+
+    if solid and next(explore(source, TopAbs_SOLID), None) is None:
+        thickener = BRepOffsetAPI_MakeThickSolid()
+        thickener.MakeThickSolidBySimple(source, distance)
+        if not thickener.IsDone() or thickener.Shape().ShapeType() != TopAbs_SOLID:
+            raise BridgeError("OpenCascade could not close the thickened surface. Try a smaller distance")
+        result = TopoDS.Solid_s(thickener.Shape())
+        if not BRepLib.OrientClosedSolid_s(result):
+            raise BridgeError("The thickened surface does not enclose a solid")
+        return result
+
+    algorithm = BRepOffsetAPI_MakeOffsetShape()
+    algorithm.PerformByJoin(source, distance, tolerance, BRepOffset_Skin, False, False, joins[corner], True)
+    if not algorithm.IsDone():
+        raise BridgeError("OpenCascade surface offset failed. Try a smaller distance or the other corner option")
+    offset = algorithm.Shape()
+    if not solid:
+        return offset
+
+    outer, inner = (offset, source) if distance > 0 else (source, offset)
+    difference = BRepAlgoAPI_Cut(outer, inner)
+    difference.SetRunParallel(False)
+    difference.Build()
+    if not difference.IsDone() or next(explore(difference.Shape(), TopAbs_SOLID), None) is None:
+        raise BridgeError("OpenCascade could not form a solid between the original and offset shells")
+    return difference.Shape()
+
+
 def brep(request):
     operation = request.get("operation")
     parameters = request.get("parameters") or {}
@@ -357,22 +400,7 @@ def brep(request):
     elif operation == "offset":
         if len(inputs) != 1:
             raise BridgeError("Surface offset requires one B-rep object")
-        distance = number(parameters.get("distance", 1), "offset distance")
-        tolerance = number(parameters.get("tolerance", 1e-5), "offset tolerance", positive=True)
-        if abs(distance) <= tolerance:
-            raise BridgeError("Offset distance must be greater than the tolerance in either direction")
-        joins = {"sharp": GeomAbs_Intersection, "round": GeomAbs_Arc}
-        corner = parameters.get("corner", "sharp")
-        if not isinstance(corner, str) or corner not in joins:
-            raise BridgeError("Offset corner must be sharp or round")
-        source = shape_from_record(inputs[0], warnings, request.get("document"))
-        if next(explore(source, TopAbs_FACE), None) is None:
-            raise BridgeError("Select a B-rep with at least one face")
-        algorithm = BRepOffsetAPI_MakeOffsetShape()
-        algorithm.PerformByJoin(source, distance, tolerance, BRepOffset_Skin, False, False, joins[corner], True)
-        if not algorithm.IsDone():
-            raise BridgeError("OpenCascade surface offset failed. Try a smaller distance or the other corner option")
-        shape = algorithm.Shape()
+        shape = offset_surface(inputs[0], parameters, warnings, request.get("document"))
     elif operation in ("fillet", "chamfer"):
         if len(inputs) != 1:
             raise BridgeError(f"Edge {operation} requires one object")

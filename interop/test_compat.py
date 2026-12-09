@@ -393,6 +393,28 @@ class CompatibilityTests(unittest.TestCase):
         with self.assertRaisesRegex(common.BridgeError, "greater than the tolerance"):
             ocp.brep(dict(request, parameters={"distance": 0.0}))
 
+    def test_surface_offset_can_create_a_solid_on_either_side(self):
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+        from OCP.gp import gp_Dir, gp_Pln, gp_Pnt
+
+        face = BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), 0, 2, 0, 3).Face()
+        surface = ocp.shape_record(face, "Plate face")
+        for distance in (2, -1):
+            result = ocp.brep({"operation": "offset", "objects": [surface],
+                               "parameters": {"distance": distance, "solid": True}})
+            self.assertAlmostEqual(result["metrics"]["volume"], 6 * abs(distance))
+            self.assertEqual(result["metrics"]["faces"], 6)
+            vertices = result["objects"][0]["geometry"]["mesh"]["positions"]
+            self.assertAlmostEqual(min(vertex["z"] for vertex in vertices), min(0, distance))
+            self.assertAlmostEqual(max(vertex["z"] for vertex in vertices), max(0, distance))
+
+        box = self.box()
+        for distance, expected in ((0.5, 36.0), (-0.25, 10.875)):
+            result = ocp.brep({"operation": "offset", "objects": [box],
+                               "parameters": {"distance": distance, "solid": True}})
+            self.assertAlmostEqual(result["metrics"]["volume"], expected)
+            self.assertEqual(result["metrics"]["faces"], 12)
+
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
         bridge.export_3dm({"path": str(path), "objects": [self.box()]})

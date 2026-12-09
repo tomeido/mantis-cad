@@ -79,6 +79,7 @@ pub struct CadIo {
     offset_distance: f64,
     offset_tolerance: f64,
     offset_round: bool,
+    offset_solid: bool,
     offset_keep_input: bool,
     height: f64,
     keep_positive: bool,
@@ -105,6 +106,7 @@ impl Default for CadIo {
             offset_distance: 1.,
             offset_tolerance: 0.00001,
             offset_round: false,
+            offset_solid: false,
             offset_keep_input: true,
             height: 10.,
             keep_positive: false,
@@ -217,6 +219,7 @@ impl CadIo {
                                 ui.add(egui::DragValue::new(&mut self.offset_tolerance).speed(0.00001).range(0.000001..=1e6));
                             });
                             ui.checkbox(&mut self.offset_round, "Round outside corners");
+                            ui.checkbox(&mut self.offset_solid, "Create solid");
                             ui.checkbox(&mut self.offset_keep_input, "Keep input visible");
                         }
                         if operation == "cylinder" {
@@ -253,6 +256,7 @@ impl CadIo {
                                         "size":xyz(self.size), "direction":xyz(self.normal), "normal":xyz(self.normal),
                                         "radius":self.radius, "distance":distance, "height":self.height,
                                         "tolerance":self.offset_tolerance, "corner":if self.offset_round {"round"} else {"sharp"},
+                                        "solid":self.offset_solid,
                                         "keep":if self.keep_positive {"positive"} else {"negative"}, "edges":edges});
                                     let request = json!({"operation":operation,"objects":objects,"document":document,"parameters":parameters});
                                     let hide_input = self.operation >= 3 && (operation != "offset" || !self.offset_keep_input);
