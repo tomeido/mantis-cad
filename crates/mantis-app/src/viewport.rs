@@ -427,6 +427,14 @@ pub struct SceneItem {
     locked: bool,
 }
 
+fn visible_selection(items: &[SceneItem], nodes: &BTreeSet<NodeId>) -> BTreeSet<NodeId> {
+    items
+        .iter()
+        .filter(|item| !item.locked && nodes.contains(&item.node))
+        .map(|item| item.node)
+        .collect()
+}
+
 fn selection_bounds(items: &[SceneItem], selection: &BTreeSet<NodeId>) -> BBox {
     items
         .iter()
@@ -1574,6 +1582,10 @@ impl ViewportPanel {
         };
         self.rebuild_scene(doc, &selection);
         Ok((selection, message))
+    }
+
+    pub(crate) fn visible_selection(&self, nodes: &BTreeSet<NodeId>) -> BTreeSet<NodeId> {
+        visible_selection(&self.scene, nodes)
     }
 
     pub fn select_objects(

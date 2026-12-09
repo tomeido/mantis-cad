@@ -1,4 +1,4 @@
-use super::{SceneItem, ViewportPanel};
+use super::{visible_selection, SceneItem, ViewportPanel};
 use mantis_graph::NodeId;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,12 +27,7 @@ fn check_name(name: &str) -> Result<(), String> {
 
 impl NamedSelection {
     fn visible_members(&self, scene: &[SceneItem]) -> BTreeSet<NodeId> {
-        scene
-            .iter()
-            .filter(|item| !item.locked)
-            .map(|item| item.node)
-            .filter(|node| self.nodes.contains(node))
-            .collect()
+        visible_selection(scene, &self.nodes)
     }
 }
 
@@ -144,13 +139,7 @@ impl ViewportPanel {
             (_, Some(set)) => set.name.clone(),
             (_, None) => return Err(missing()),
         };
-        let mut nodes: BTreeSet<_> = self
-            .scene
-            .iter()
-            .filter(|item| !item.locked)
-            .map(|item| item.node)
-            .filter(|node| selection.contains(node))
-            .collect();
+        let mut nodes = visible_selection(&self.scene, selection);
         if nodes.is_empty() {
             return Err("Select visible objects before saving a selection.".into());
         }

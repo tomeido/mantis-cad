@@ -78,6 +78,23 @@ struct SaveStamp {
     view: ViewMetadataV1,
 }
 
+#[derive(Default)]
+struct SelectionHistory {
+    current: BTreeSet<NodeId>,
+    previous: BTreeSet<NodeId>,
+}
+
+impl SelectionHistory {
+    fn record(&mut self, selection: &BTreeSet<NodeId>) {
+        if self.current != *selection {
+            let prior = std::mem::replace(&mut self.current, selection.clone());
+            if !prior.is_empty() {
+                self.previous = prior;
+            }
+        }
+    }
+}
+
 pub struct MantisApp {
     doc: Document,
     editor: NodeEditor,
@@ -120,6 +137,7 @@ pub struct MantisApp {
     toasts: Vec<Toast>,
     log: Vec<String>,
     last_selection: BTreeSet<NodeId>,
+    selection_history: SelectionHistory,
     show_chain: bool,
     quiet_flow: bool,
     now: f64,
@@ -238,6 +256,7 @@ impl MantisApp {
             toasts: Vec::new(),
             log: Vec::new(),
             last_selection: BTreeSet::new(),
+            selection_history: SelectionHistory::default(),
             show_chain: true,
             quiet_flow: false,
             now: 0.0,
@@ -346,6 +365,7 @@ impl MantisApp {
         self.viewport.named_selections = snapshot.view.named_selections;
         self.viewport.clear_edge_overlay();
         self.last_selection.clear();
+        self.selection_history = SelectionHistory::default();
         self.sync = sync;
         self.sync.public_key = self.doc.identity.public_hex();
         self.sync.local_chain_format = self.doc.chain.format_version().unwrap_or(1);
@@ -570,6 +590,7 @@ impl MantisApp {
         self.viewport.named_selections = snapshot.view.named_selections;
         self.viewport.clear_edge_overlay();
         self.last_selection.clear();
+        self.selection_history = SelectionHistory::default();
         if let Some(remote) = snapshot.remote {
             self.remote_attached = true;
             self.remote_connection_confirmed = remote.connection_confirmed;
@@ -619,6 +640,7 @@ impl MantisApp {
         self.workspace_name = nonempty_name(name);
         self.editor.selection.clear();
         self.last_selection.clear();
+        self.selection_history = SelectionHistory::default();
         self.viewport.camera = Default::default();
         self.viewport.construction_planes.clear();
         self.viewport.clear_construction_plane_history();
@@ -2283,10 +2305,14 @@ impl eframe::App for MantisApp {
         }
 
         self.dialogs(ctx, &mut errors);
+        if !pointer_down {
+            self.selection_history.record(&self.editor.selection);
+        }
         if let Some(result) = self.commands.ui(
             ctx,
             &mut self.doc,
             &self.editor.selection,
+            &self.selection_history.previous,
             &mut self.viewport,
         ) {
             self.editor.selection = result.selection;
@@ -2307,6 +2333,9 @@ impl eframe::App for MantisApp {
             self.editor.selection = selection;
             self.editor.focus_selection(&self.doc);
             ctx.request_repaint();
+        }
+        if !pointer_down {
+            self.selection_history.record(&self.editor.selection);
         }
         self.autosave(ctx);
         self.show_toasts(ctx);
@@ -2435,6 +2464,23 @@ fn generated_backup_matches(dialog: &KeyBackupDialog, public_key: &str) -> bool 
 mod tests {
     use super::*;
     use mantis_graph::{GraphOp, ParamValue};
+
+    #[test]
+    fn previous_selection_survives_deselection_and_updates_when_groups_change() {
+        let mut history = SelectionHistory::default();
+        let first = BTreeSet::from([NodeId(1), NodeId(2)]);
+        let second = BTreeSet::from([NodeId(3)]);
+        history.record(&first);
+        assert!(history.previous.is_empty());
+        history.record(&second);
+        assert_eq!(history.previous, first);
+        history.record(&BTreeSet::new());
+        assert_eq!(history.previous, second);
+        history.record(&BTreeSet::new());
+        assert_eq!(history.previous, second);
+        history.record(&first);
+        assert_eq!(history.previous, second);
+    }
 
     fn memory_app() -> MantisApp {
         let mut app =

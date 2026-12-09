@@ -685,6 +685,7 @@ const VIEW_COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec { name: "SelAll", component: "", example: "SelAll", help: "Select all visible geometry." },
     CommandSpec { name: "SelNone", component: "", example: "SelNone", help: "Clear the selection." },
+    CommandSpec { name: "SelPrev", component: "", example: "SelPrev", help: "Restore the previous selection. Use DeselectOthersBeforeSelect=No to add it to the current selection." },
     CommandSpec { name: "Invert", component: "", example: "Invert", help: "Select visible geometry outside the current selection." },
     CommandSpec { name: "SelCrv", component: "", example: "SelCrv", help: "Select all visible curves." },
     CommandSpec { name: "SelOpenCrv", component: "", example: "SelOpenCrv", help: "Select visible open curves." },
@@ -801,6 +802,7 @@ impl CommandPalette {
         ctx: &egui::Context,
         doc: &mut Document,
         selection: &BTreeSet<NodeId>,
+        previous_selection: &BTreeSet<NodeId>,
         viewport: &mut crate::viewport::ViewportPanel,
     ) -> Option<CommandResult> {
         if let Some(report) = &self.mesh_report {
@@ -1047,6 +1049,9 @@ impl CommandPalette {
                     viewport
                         .change_object_visibility(doc, selection, spec.name, &options)
                         .map(|(selection, message)| CommandResult { selection, message })
+                }
+                Ok((spec, options)) if spec.name == "SelPrev" => {
+                    restore_previous_selection(viewport, selection, previous_selection, &options)
                 }
                 Ok((spec, options))
                     if matches!(
@@ -1330,6 +1335,29 @@ pub fn download_text(payload: &str, filename: &str) -> Result<(), String> {
     anchor.click();
     anchor.remove();
     Ok(())
+}
+
+fn restore_previous_selection(
+    viewport: &crate::viewport::ViewportPanel,
+    current: &BTreeSet<NodeId>,
+    previous: &BTreeSet<NodeId>,
+    options: &[&str],
+) -> Result<CommandResult, String> {
+    let keep_current = match options {
+        [] => false,
+        [value] if value.eq_ignore_ascii_case("DeselectOthersBeforeSelect=Yes") => false,
+        [value] if value.eq_ignore_ascii_case("DeselectOthersBeforeSelect=No") => true,
+        _ => return Err("Use SelPrev or SelPrev DeselectOthersBeforeSelect=Yes or =No.".into()),
+    };
+    let mut selection = viewport.visible_selection(previous);
+    if selection.is_empty() {
+        return Err("No visible, unlocked objects from the previous selection.".into());
+    }
+    if keep_current {
+        selection.extend(current);
+    }
+    let message = format!("Selected {} object(s).", selection.len());
+    Ok(CommandResult { selection, message })
 }
 
 fn normalize(text: &str) -> String {
@@ -3543,6 +3571,48 @@ mod tests {
             .change_object_visibility(&d, &other, "Unisolate", &[])
             .unwrap();
         assert_eq!(viewport.select_objects(&all, "SelAll", &[]).unwrap(), all);
+    }
+
+    #[test]
+    fn previous_selection_skips_hidden_locked_and_missing_objects() {
+        let mut d = doc();
+        let visible = run(&mut d, &BTreeSet::new(), "Point 1 0 0");
+        let hidden = run(&mut d, &BTreeSet::new(), "Point 2 0 0");
+        let locked = run(&mut d, &BTreeSet::new(), "Point 3 0 0");
+        let current = run(&mut d, &BTreeSet::new(), "Point 4 0 0");
+        let mut viewport = crate::viewport::ViewportPanel::new();
+        d.evaluate();
+        viewport
+            .change_object_visibility(&d, &hidden, "Hide", &[])
+            .unwrap();
+        viewport
+            .object_lock_command(&mut d, &locked, "Lock", &[])
+            .unwrap();
+        d.evaluate();
+        viewport.rebuild_scene(&d, &current);
+        let previous = BTreeSet::from_iter(
+            visible
+                .iter()
+                .chain(&hidden)
+                .chain(&locked)
+                .copied()
+                .chain([NodeId(0)]),
+        );
+        assert_eq!(
+            restore_previous_selection(&viewport, &current, &previous, &[])
+                .unwrap()
+                .selection,
+            visible
+        );
+        let (_, options) = parse("-SelPrev DeselectOthersBeforeSelect=No").unwrap();
+        assert_eq!(
+            restore_previous_selection(&viewport, &current, &previous, &options)
+                .unwrap()
+                .selection,
+            visible.union(&current).copied().collect()
+        );
+        assert!(restore_previous_selection(&viewport, &current, &hidden, &[]).is_err());
+        assert!(restore_previous_selection(&viewport, &current, &previous, &["invalid"]).is_err());
     }
 
     #[test]
