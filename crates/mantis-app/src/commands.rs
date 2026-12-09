@@ -1152,6 +1152,16 @@ impl CommandPalette {
                         }
                     })
                 }
+                Ok((spec, options)) if matches!(spec.name, "SelDup" | "SelDupAll") => {
+                    if options.is_empty() {
+                        let selection =
+                            viewport.select_duplicate_objects(doc, spec.name == "SelDupAll");
+                        let message = format!("Selected {} object(s).", selection.len());
+                        Ok(CommandResult { selection, message })
+                    } else {
+                        Err(format!("{} takes no arguments.", spec.name))
+                    }
+                }
                 Ok(_) => {
                     let layer = viewport.active_layer(&doc.graph);
                     execute_with_context(
@@ -1163,16 +1173,6 @@ impl CommandPalette {
                         Some(viewport.construction_plane()),
                         layer,
                     )
-                }
-                Ok((spec, options)) if matches!(spec.name, "SelDup" | "SelDupAll") => {
-                    if options.is_empty() {
-                        let selection =
-                            viewport.select_duplicate_objects(doc, spec.name == "SelDupAll");
-                        let message = format!("Selected {} object(s).", selection.len());
-                        Ok(CommandResult { selection, message })
-                    } else {
-                        Err(format!("{} takes no arguments.", spec.name))
-                    }
                 }
                 Err(error) => Err(error),
             };
