@@ -826,6 +826,21 @@ class CompatibilityTests(unittest.TestCase):
         self.assertEqual(len(result["warnings"]), 2)
         self.assertTrue(all("degenerate boundary" in warning for warning in result["warnings"]))
 
+    def test_duplicate_brep_full_rim_extrudes_to_the_expected_cylinder(self):
+        cylinder = ocp.brep({"operation": "cylinder", "parameters": {"radius": 2, "height": 3}})
+        edges = ocp.brep({"operation": "duplicate_edges", "objects": cylinder["objects"]})
+        rims = [edge for edge in edges["objects"] if "Nurbs" in edge["geometry"]["curve"]]
+        self.assertEqual(len(rims), 2)
+        destination = self.root / "cylinder-rims.3dm"
+        bridge.export_3dm({"path": str(destination), "objects": rims})
+        restored = bridge.import_3dm({"path": str(destination)})
+        for rim in restored["objects"]:
+            result = ocp.brep({"operation": "extrude_curve", "objects": [rim],
+                               "parameters": {"distance": 2, "solid": True},
+                               "document": restored["document"]})
+            self.assertAlmostEqual(result["metrics"]["volume"], 8 * math.pi, delta=1e-6)
+            self.assertAlmostEqual(result["metrics"]["area"], 16 * math.pi, delta=1e-5)
+
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
         bridge.export_3dm({"path": str(path), "objects": [self.box()]})

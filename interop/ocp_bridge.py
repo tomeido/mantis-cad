@@ -7,12 +7,12 @@ from itertools import pairwise
 import math
 
 from OCP.BRep import BRep_Builder, BRep_Tool
-from OCP.BRepAdaptor import BRepAdaptor_Curve
+from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
 from OCP.BRepAlgoAPI import (BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse,
                             BRepAlgoAPI_Splitter)
 from OCP.BRepBuilderAPI import (BRepBuilderAPI_FindPlane, BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace,
                                BRepBuilderAPI_MakePolygon, BRepBuilderAPI_MakeSolid,
-                               BRepBuilderAPI_MakeVertex, BRepBuilderAPI_MakeWire,
+                               BRepBuilderAPI_MakeVertex, BRepBuilderAPI_MakeWire, BRepBuilderAPI_NurbsConvert,
                                BRepBuilderAPI_RightCorner, BRepBuilderAPI_RoundCorner,
                                BRepBuilderAPI_Sewing, BRepBuilderAPI_Transform,
                                BRepBuilderAPI_Transformed)
@@ -32,7 +32,8 @@ from OCP.BRepBndLib import BRepBndLib
 from OCP.Bnd import Bnd_Box
 from OCP.GProp import GProp_GProps
 from OCP.Geom import Geom_BSplineCurve, Geom_BSplineSurface, Geom_TrimmedCurve
-from OCP.GeomAbs import GeomAbs_Arc, GeomAbs_Intersection, GeomAbs_Line, GeomAbs_OffsetCurve
+from OCP.GeomAbs import (GeomAbs_Arc, GeomAbs_BSplineCurve, GeomAbs_Intersection, GeomAbs_Line,
+                         GeomAbs_OffsetCurve, GeomAbs_SurfaceOfExtrusion)
 from OCP.GeomConvert import GeomConvert
 from OCP.IFSelect import IFSelect_RetDone
 from OCP.ShapeAnalysis import ShapeAnalysis_FreeBounds
@@ -349,8 +350,11 @@ def tessellate(shape, deflection=0.05):
 
 def metrics(shape):
     volume = GProp_GProps()
-    # Adaptive integration measures closed rational surfaces without preview tessellation.
-    BRepGProp.VolumeProperties_s(shape, volume, 1e-8, True, False)
+    # Integrate knot spans explicitly for closed solids with rational surfaces.
+    error = BRepGProp.VolumePropertiesGK_s(shape, volume, 1e-10, True, True, False, False, False)
+    if error < 0:
+        volume = GProp_GProps()
+        BRepGProp.VolumeProperties_s(shape, volume, 1e-8, True, False)
     return {"volume": volume.Mass(), "area": surface_area(shape), "valid": True,
             "faces": len(list(explore(shape, TopAbs_FACE))), "edges": len(unique_edges(shape))}
 
@@ -605,7 +609,16 @@ def join_open_surfaces(inputs, parameters, warnings, document):
 
 def surface_area(shape):
     props = GProp_GProps()
-    BRepGProp.SurfaceProperties_s(shape, props, 1e-9, False)
+    faces = []
+    for face in explore(shape, TopAbs_FACE):
+        surface = BRepAdaptor_Surface(TopoDS.Face_s(face))
+        if (surface.GetType() == GeomAbs_SurfaceOfExtrusion and
+                surface.BasisCurve().GetType() == GeomAbs_BSplineCurve):
+            # The equivalent bounded spline exposes the extrusion's knot spans to the integrator.
+            face = BRepBuilderAPI_NurbsConvert(face, True).Shape()
+        faces.append(face)
+    if faces:
+        BRepGProp.SurfaceProperties_s(compound(faces), props, 1e-9, False)
     return props.Mass()
 
 
