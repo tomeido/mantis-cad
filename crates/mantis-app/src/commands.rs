@@ -686,6 +686,8 @@ const VIEW_COMMANDS: &[CommandSpec] = &[
     CommandSpec { name: "SelAll", component: "", example: "SelAll", help: "Select all visible geometry." },
     CommandSpec { name: "SelNone", component: "", example: "SelNone", help: "Clear the selection." },
     CommandSpec { name: "SelPrev", component: "", example: "SelPrev", help: "Restore the previous selection. Use DeselectOthersBeforeSelect=No to add it to the current selection." },
+    CommandSpec { name: "SelLayer", component: "", example: "SelLayer Fixtures", help: "Select visible objects by layer name. Use SelLayer Pick to click an object on the layer." },
+    CommandSpec { name: "SelLayerNumber", component: "", example: "SelLayerNumber 0", help: "Select visible objects by the layer order shown by Layer list. The default layer is 0." },
     CommandSpec { name: "Invert", component: "", example: "Invert", help: "Select visible geometry outside the current selection." },
     CommandSpec { name: "SelCrv", component: "", example: "SelCrv", help: "Select all visible curves." },
     CommandSpec { name: "SelOpenCrv", component: "", example: "SelOpenCrv", help: "Select visible open curves." },
@@ -934,6 +936,11 @@ impl CommandPalette {
                 Ok((spec, options)) if spec.name == "Layer" => viewport
                     .layer_command(doc, selection, &options)
                     .map(|(selection, message)| CommandResult { selection, message }),
+                Ok((spec, options)) if matches!(spec.name, "SelLayer" | "SelLayerNumber") => {
+                    viewport
+                        .select_layer_command(doc, selection, spec.name, &options)
+                        .map(|(selection, message)| CommandResult { selection, message })
+                }
                 Ok((spec, options)) if spec.name == "ChangeLayer" => viewport
                     .change_layer(doc, selection, &options.join(" "))
                     .map(|(selection, message)| CommandResult { selection, message }),
@@ -4758,6 +4765,39 @@ mod tests {
                 .0,
             both
         );
+        let before_selection = d.graph.clone();
+        for (command, args) in [
+            ("SelLayer", &["fixtures"][..]),
+            ("SelLayerNumber", &["1"][..]),
+        ] {
+            assert_eq!(
+                viewport
+                    .select_layer_command(&mut d, &empty, command, args)
+                    .unwrap()
+                    .0,
+                both
+            );
+        }
+        assert!(viewport
+            .select_layer_command(&mut d, &empty, "SelLayerNumber", &["0"])
+            .unwrap()
+            .0
+            .is_empty());
+        assert!(viewport
+            .select_layer_command(&mut d, &empty, "SelLayerNumber", &["2"])
+            .is_err());
+        d.evaluate();
+        viewport.rebuild_scene(&d, &empty);
+        assert!(viewport
+            .select_layer_command(&mut d, &empty, "SelLayer", &["Pick"])
+            .unwrap()
+            .0
+            .is_empty());
+        assert_eq!(
+            viewport.select_picked_layer(d.display_graph(), original),
+            Some(both.clone())
+        );
+        assert_eq!(d.graph, before_selection);
         assert!(viewport
             .layer_command(&mut d, &both, &["delete", "Fixtures"])
             .is_err());

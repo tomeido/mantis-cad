@@ -1423,6 +1423,7 @@ pub struct ViewportPanel {
     pub maximized: bool,
     zoom_window: Option<ZoomWindow>,
     construction_plane_face: Option<NodeId>,
+    layer_pick: bool,
     stripe_density: f32,
     last_aspect: f64,
     scene: Vec<SceneItem>,
@@ -1451,6 +1452,7 @@ impl ViewportPanel {
             maximized: false,
             zoom_window: None,
             construction_plane_face: None,
+            layer_pick: false,
             stripe_density: 14.0,
             last_aspect: 1.0,
             scene: Vec::new(),
@@ -2040,6 +2042,9 @@ impl ViewportPanel {
         let mut drawing_settings = self.drawing_settings;
         drawing_settings.object_snaps_disabled ^= modifiers.alt;
         let zooming = self.zoom_window.is_some();
+        if zooming || self.drawing.tool != Tool::Select {
+            self.layer_pick = false;
+        }
         if zooming
             || self.drawing.tool != Tool::Select
             || self
@@ -2050,6 +2055,7 @@ impl ViewportPanel {
         }
         let can_cancel = zooming
             || self.construction_plane_face.is_some()
+            || self.layer_pick
             || (self.drawing.tool != Tool::Select
                 && ui.ctx().memory(|memory| memory.focused().is_none()));
         if can_cancel
@@ -2059,12 +2065,15 @@ impl ViewportPanel {
                 self.zoom_window = None;
             } else if self.construction_plane_face.is_some() {
                 self.construction_plane_face = None;
+            } else if self.layer_pick {
+                self.layer_pick = false;
             } else {
                 self.drawing.cancel();
             }
         }
         let face_selection = self.construction_plane_face;
-        if self.zoom_window.is_some() || face_selection.is_some() {
+        let picking_layer = self.layer_pick;
+        if self.zoom_window.is_some() || face_selection.is_some() || picking_layer {
             response = response.on_hover_cursor(egui::CursorIcon::Crosshair);
         }
         let zoom_overlay = self.drag_zoom_window(ui, &response, rect);
@@ -2073,6 +2082,7 @@ impl ViewportPanel {
         let transform_frame = (editable
             && !zooming
             && face_selection.is_none()
+            && !picking_layer
             && !drawing
             && self.drawing_settings.show_move_handles
             && !self.selection_bbox.is_empty())
@@ -2126,6 +2136,19 @@ impl ViewportPanel {
                         event = Some(ViewportEvent::InvalidDraw(
                             "Click a visible face of the selected mesh.",
                         ));
+                    }
+                } else if picking_layer {
+                    if let Some(selected) = pick_scene(
+                        &self.scene,
+                        &self.camera,
+                        rect,
+                        pointer,
+                        self.surface_display,
+                    )
+                    .and_then(|node| self.select_picked_layer(graph, node))
+                    {
+                        event = Some(ViewportEvent::RestoreSelection(selected));
+                        self.layer_pick = false;
                     }
                 } else if drawing {
                     event = match self.drawing.candidate(
@@ -2186,7 +2209,9 @@ impl ViewportPanel {
             }
             let fit_key = ui.input(|i| i.key_pressed(egui::Key::F))
                 && ui.ctx().memory(|m| m.focused().is_none());
-            if (!drawing && face_selection.is_none() && response.double_clicked()) || fit_key {
+            if (!drawing && face_selection.is_none() && !picking_layer && response.double_clicked())
+                || fit_key
+            {
                 let bbox = self.stats.bbox;
                 self.camera.zoom_to_fit(&bbox, self.last_aspect);
             }
@@ -2271,6 +2296,8 @@ impl ViewportPanel {
                 "Drag a rectangle to zoom · Esc cancel"
             } else if self.construction_plane_face.is_some() {
                 CPLANE_FACE_HINT
+            } else if self.layer_pick {
+                layers::PICK_LAYER_HINT
             } else if self.drawing.tool != Tool::Select {
                 if response.hovered() && self.drawing.intersection_search_pending(drawing_settings) {
                     "Finding curve intersections · Esc cancel"
@@ -2325,6 +2352,7 @@ impl ViewportPanel {
     pub fn cancel_drawing(&mut self) {
         self.zoom_window = None;
         self.construction_plane_face = None;
+        self.layer_pick = false;
         self.drawing.cancel();
         self.transform_handles.cancel();
     }

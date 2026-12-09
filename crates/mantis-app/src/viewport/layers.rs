@@ -1,4 +1,4 @@
-use super::{collect_scene, ViewportPanel};
+use super::{collect_scene, SceneItem, ViewportPanel};
 use crate::state::Document;
 use crate::util::new_node_id;
 use mantis_graph::{Graph, GraphOp, Node, NodeId, ParamValue, Value};
@@ -9,6 +9,7 @@ pub(crate) const LAYER_MEMBERSHIP: &str = "__layer";
 const LAYER_HIDDEN: &str = "__layer_hidden";
 const LAYER_COLOR: &str = "__layer_color";
 pub(crate) const DEFAULT_LAYER: &str = "Default";
+pub(super) const PICK_LAYER_HINT: &str = "Click an object on the layer to select · Esc cancel";
 const LAYER_HELP: &str =
     "Use Layer add, current, show, hide, select, color, rename, or delete with a name.";
 
@@ -29,6 +30,20 @@ pub(crate) fn membership(graph: &Graph, node: &Node) -> Option<NodeId> {
     let id = NodeId::from_hex(id)?;
     graph.nodes.get(&id).filter(|layer| is_definition(layer))?;
     Some(id)
+}
+
+fn layer_members(graph: &Graph, scene: &[SceneItem], layer: Option<NodeId>) -> BTreeSet<NodeId> {
+    scene
+        .iter()
+        .filter(|item| !item.locked)
+        .map(|item| item.node)
+        .filter(|node| {
+            graph
+                .nodes
+                .get(node)
+                .is_some_and(|node| membership(graph, node) == layer)
+        })
+        .collect()
 }
 
 pub(crate) fn visible(graph: &Graph, layer: NodeId) -> bool {
@@ -157,6 +172,72 @@ pub(crate) fn contains_geometry(value: &Value, depth: usize) -> bool {
 }
 
 impl ViewportPanel {
+    pub(crate) fn select_layer_command(
+        &mut self,
+        doc: &mut Document,
+        selection: &BTreeSet<NodeId>,
+        command: &str,
+        args: &[&str],
+    ) -> Result<(BTreeSet<NodeId>, String), String> {
+        let graph = doc.display_graph();
+        let (layer, label) = if command == "SelLayerNumber" {
+            let [number] = args else {
+                return Err("Use SelLayerNumber with a layer number from Layer list.".into());
+            };
+            let number = number
+                .parse::<usize>()
+                .map_err(|_| "Use a non-negative layer number.")?;
+            if number == 0 {
+                (None, DEFAULT_LAYER.to_owned())
+            } else {
+                let (id, label) = entries(graph)
+                    .into_iter()
+                    .nth(number - 1)
+                    .ok_or_else(|| format!("Layer number {number} was not found."))?;
+                (Some(id), label)
+            }
+        } else if args.is_empty() || matches!(args, [option] if option.eq_ignore_ascii_case("Pick"))
+        {
+            if !self.scene.iter().any(|item| !item.locked) {
+                return Err("Show an unlocked object before picking a layer.".into());
+            }
+            self.cancel_drawing();
+            self.layer_pick = true;
+            return Ok((selection.clone(), PICK_LAYER_HINT.into()));
+        } else {
+            let label = args.join(" ");
+            (lookup(graph, &label)?, label)
+        };
+        self.layer_pick = false;
+        Ok(self.select_visible_layer(doc, layer, &label))
+    }
+
+    pub(crate) fn select_picked_layer(
+        &self,
+        graph: &Graph,
+        node: NodeId,
+    ) -> Option<BTreeSet<NodeId>> {
+        let layer = membership(graph, graph.nodes.get(&node)?);
+        Some(layer_members(graph, &self.scene, layer))
+    }
+
+    fn select_visible_layer(
+        &self,
+        doc: &mut Document,
+        layer: Option<NodeId>,
+        label: &str,
+    ) -> (BTreeSet<NodeId>, String) {
+        doc.evaluate();
+        let graph = doc.display_graph();
+        let scene = collect_scene(graph, &doc.last_eval, &self.object_visibility);
+        let selection = layer_members(graph, &scene, layer);
+        let message = format!(
+            "Selected {} visible object(s) on ‘{label}’.",
+            selection.len()
+        );
+        (selection, message)
+    }
+
     pub(crate) fn active_layer(&self, graph: &Graph) -> Option<NodeId> {
         self.current_layer
             .filter(|id| graph.nodes.get(id).is_some_and(is_definition) && visible(graph, *id))
@@ -311,20 +392,7 @@ impl ViewportPanel {
             }
             "select" => {
                 let layer = lookup(doc.display_graph(), &requested)?;
-                doc.evaluate();
-                let graph = doc.display_graph();
-                let selected: BTreeSet<_> =
-                    collect_scene(graph, &doc.last_eval, &self.object_visibility)
-                        .into_iter()
-                        .filter(|item| !item.locked)
-                        .map(|item| item.node)
-                        .filter(|node| membership(graph, &graph.nodes[node]) == layer)
-                        .collect();
-                let count = selected.len();
-                return Ok((
-                    selected,
-                    format!("Selected {count} visible object(s) on ‘{requested}’."),
-                ));
+                return Ok(self.select_visible_layer(doc, layer, &requested));
             }
             "color" => {
                 let (value, name) = words
