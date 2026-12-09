@@ -485,6 +485,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Extract curve control points or mesh vertices as points. Coincident positions from each object are emitted once.",
     },
     CommandSpec {
+        name: "ExtractControlPolygon",
+        component: "extract_control_polygon",
+        example: "ExtractControlPolygon",
+        help: "Connect the control points of selected curves with open or closed polylines.",
+    },
+    CommandSpec {
         name: "CurvatureComb",
         component: "curve_comb",
         example: "CurvatureComb 32 1",
@@ -3247,6 +3253,23 @@ mod tests {
         assert_eq!(points.len(), 8);
         assert!(d.graph.nodes[mesh.first().unwrap()].preview());
         assert!(d.graph.nodes[results.first().unwrap()].preview());
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, original);
+    }
+
+    #[test]
+    fn extract_control_polygon_keeps_the_source_and_creates_a_closed_polyline() {
+        let mut d = doc();
+        let circle = run(&mut d, &BTreeSet::new(), "Circle 2");
+        let original = d.graph.clone();
+        let results = run(&mut d, &circle, "ExtractControlPolygon");
+        let polygon = first(&mut d, &results).as_curve().unwrap();
+        let mantis_kernel::Curve::Polyline { points, closed } = polygon.as_ref() else {
+            panic!("expected a control polygon");
+        };
+        assert!(*closed);
+        assert_eq!(points.len(), 8);
+        assert!(d.graph.nodes[circle.first().unwrap()].preview());
         d.undo_pending().unwrap();
         assert_eq!(d.graph, original);
     }

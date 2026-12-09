@@ -438,6 +438,17 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         Arc::new(FnComponent {
+            type_name: "extract_control_polygon",
+            label: "Extract Control Polygon",
+            category: "Curve",
+            inputs: || vec![PortSpec::item("curve", ValueKind::Curve)],
+            outputs: || vec![PortSpec::item("polygon", ValueKind::Curve)],
+            eval: |inputs, _| {
+                let curve = util::curve(inputs, 0, "curve")?;
+                Ok(vec![Value::Curve(Arc::new(curve.control_polygon()?))])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "end_points",
             label: "End Points",
             category: "Curve",
