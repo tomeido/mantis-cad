@@ -1025,28 +1025,103 @@ def insert_boundary_knots(curve, insert, tolerance):
         insert(knots, multiplicities, tolerance, False)
 
 
+def boundary_pole_index(surface, side, index, inward=0):
+    if side == "u_min":
+        return 1 + inward, index
+    if side == "u_max":
+        return surface.NbUPoles() - inward, index
+    if side == "v_min":
+        return index, 1 + inward
+    return index, surface.NbVPoles() - inward
+
+
+def boundary_derivative_interval(surface, side):
+    if side.startswith("u"):
+        knot, count, degree = surface.UKnot, surface.NbUKnots(), surface.UDegree()
+    else:
+        knot, count, degree = surface.VKnot, surface.NbVKnots(), surface.VDegree()
+    end = 1 if side.endswith("min") else count - 1
+    return (knot(end + 1) - knot(end)) / degree
+
+
+def rescaled_boundary_knots(curve, first, last):
+    minimum, maximum = curve.FirstParameter(), curve.LastParameter()
+    if first >= last or minimum >= maximum:
+        raise BridgeError("Both boundaries must have nonempty parameter ranges")
+    knots = TColStd_Array1OfReal(1, curve.NbKnots())
+    for i in range(1, curve.NbKnots() + 1):
+        fraction = (curve.Knot(i) - minimum) / (maximum - minimum)
+        knots.SetValue(i, first + fraction * (last - first))
+    return knots
+
+
+def compatible_boundary_knots(first, second, tolerance):
+    return (first.NbPoles() == second.NbPoles() and first.NbKnots() == second.NbKnots()
+            and all(abs(first.Knot(i) - second.Knot(i)) <= tolerance and first.Multiplicity(i) == second.Multiplicity(i)
+                    for i in range(1, first.NbKnots() + 1)))
+
+
+def match_surface_tangency(moving, moving_side, reference, reference_side, guide, flip, tolerance, strength):
+    along_u = reference_side.startswith("v")
+    if flip:
+        (reference.UReverse if along_u else reference.VReverse)()
+    edge = surface_boundary_curve(reference, reference_side)
+    if (guide.NbPoles() * (reference.NbVPoles() if along_u else reference.NbUPoles())) > MAX_VERTICES:
+        raise BridgeError("The tangent match would exceed the control-point limit")
+    knots = rescaled_boundary_knots(edge, guide.FirstParameter(), guide.LastParameter())
+    (reference.SetUKnots if along_u else reference.SetVKnots)(knots)
+    degree = guide.Degree()
+    reference.IncreaseDegree(degree if along_u else reference.UDegree(),
+                             reference.VDegree() if along_u else degree)
+    insert_boundary_knots(guide, reference.InsertUKnots if along_u else reference.InsertVKnots, tolerance)
+    if not compatible_boundary_knots(surface_boundary_curve(reference, reference_side), guide, tolerance):
+        raise BridgeError("The tangent reference could not be refined to the matched boundary knots")
+
+    transverse_u = moving_side.startswith("u")
+    transverse_count = moving.NbUPoles() if transverse_u else moving.NbVPoles()
+    if transverse_count == 2:
+        if 3 * guide.NbPoles() > MAX_VERTICES:
+            raise BridgeError("The tangent match would exceed the control-point limit")
+        moving.IncreaseDegree(2 if transverse_u else moving.UDegree(), moving.VDegree() if transverse_u else 2)
+    moving_interval = boundary_derivative_interval(moving, moving_side)
+    reference_interval = boundary_derivative_interval(reference, reference_side)
+    factor = strength * moving_interval / reference_interval
+    for i in range(1, guide.NbPoles() + 1):
+        boundary = boundary_pole_index(reference, reference_side, i)
+        adjacent = boundary_pole_index(reference, reference_side, i, inward=1)
+        weight = guide.Weight(i)
+        w0, w1 = reference.Weight(*boundary), reference.Weight(*adjacent)
+        w = weight - factor * (w1 - w0)
+        if not math.isfinite(w) or w <= 0:
+            raise BridgeError("The tangent match needs a smaller tangent scale to preserve positive NURBS weights")
+        p0, p1, seam = reference.Pole(*boundary), reference.Pole(*adjacent), guide.Pole(i)
+        coords = [(weight * component - factor * (w1 * next_value - w0 * edge_value)) / w
+                  for component, edge_value, next_value in zip(seam.Coord(), p0.Coord(), p1.Coord())]
+        if not all(math.isfinite(coordinate) for coordinate in coords):
+            raise BridgeError("The tangent scale produced a nonfinite control point")
+        point = gp_Pnt(*coords)
+        moving.SetPole(*boundary_pole_index(moving, moving_side, i, inward=1), point, w)
+
+
 def match_surface_boundary(inputs, parameters, warnings, document):
     if len(inputs) != 2:
         raise BridgeError("Match Surface Boundary needs a moving face and a reference face")
     face, moving = standalone_nurbs_face(inputs[:1], warnings, document, "Match Surface Boundary")
     _, reference = standalone_nurbs_face(inputs[1:], warnings, document, "Match Surface Boundary")
     moving_side = parameters.get("moving_side", "u_max")
+    reference_side = parameters.get("reference_side", "u_min")
+    continuity = parameters.get("continuity", "position")
+    if continuity not in ("position", "tangency"):
+        raise BridgeError("Choose position or tangency continuity")
     edge = surface_boundary_curve(moving, moving_side)
-    guide = surface_boundary_curve(reference, parameters.get("reference_side", "u_min"))
+    guide = surface_boundary_curve(reference, reference_side)
     flip = parameters.get("reverse_reference", False)
     if type(flip) is not bool:
         raise BridgeError("Reverse reference must be true or false")
     if flip:
         guide.Reverse()
     first, last = edge.FirstParameter(), edge.LastParameter()
-    guide_start, guide_end = guide.FirstParameter(), guide.LastParameter()
-    if first >= last or guide_start >= guide_end:
-        raise BridgeError("Both boundaries must have nonempty parameter ranges")
-    mapped_knots = TColStd_Array1OfReal(1, guide.NbKnots())
-    for i in range(1, guide.NbKnots() + 1):
-        fraction = (guide.Knot(i) - guide_start) / (guide_end - guide_start)
-        mapped_knots.SetValue(i, first + fraction * (last - first))
-    guide.SetKnots(mapped_knots)
+    guide.SetKnots(rescaled_boundary_knots(guide, first, last))
 
     along_u = moving_side.startswith("v")
     degree = max(edge.Degree(), guide.Degree())
@@ -1061,14 +1136,13 @@ def match_surface_boundary(inputs, parameters, warnings, document):
     insert_boundary_knots(guide, moving.InsertUKnots if along_u else moving.InsertVKnots, tolerance)
     edge = surface_boundary_curve(moving, moving_side)
     insert_boundary_knots(edge, guide.InsertKnots, tolerance)
-    if (edge.NbPoles() != guide.NbPoles() or edge.NbKnots() != guide.NbKnots()
-            or any(abs(edge.Knot(i) - guide.Knot(i)) > tolerance or edge.Multiplicity(i) != guide.Multiplicity(i)
-                   for i in range(1, edge.NbKnots() + 1))):
+    if not compatible_boundary_knots(edge, guide, tolerance):
         raise BridgeError("The surface boundaries could not be refined to compatible knots")
-    fixed = 1 if moving_side.endswith("min") else crossing_count
     for i in range(1, guide.NbPoles() + 1):
-        u, v = (i, fixed) if along_u else (fixed, i)
-        moving.SetPole(u, v, guide.Pole(i), guide.Weight(i))
+        moving.SetPole(*boundary_pole_index(moving, moving_side, i), guide.Pole(i), guide.Weight(i))
+    if continuity == "tangency":
+        strength = number(parameters.get("tangent_scale", 1.), "tangent scale", positive=True)
+        match_surface_tangency(moving, moving_side, reference, reference_side, guide, flip, tolerance, strength)
     return refined_nurbs_result(face, moving, inputs[0], parameters, warnings)
 
 
