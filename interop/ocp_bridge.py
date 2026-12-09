@@ -339,6 +339,54 @@ def rhino_analytic_caps(faces, surfaces, side, axis, ends, solid):
     return 0 in capped, 1 in capped
 
 
+def rhino_rectangular_solid(shape, faces):
+    import rhino3dm as rhino
+
+    edges = unique_edges(shape)
+    if len(edges) != 12 or any(BRepAdaptor_Curve(edge).GetType() != GeomAbs_Line for edge in edges):
+        return None
+    if any(len(unique_edges(face)) != 4 or len(list(explore(face, TopAbs_WIRE))) != 1 for face in faces):
+        return None
+    vertices = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(shape, TopAbs_VERTEX, vertices)
+    if vertices.Extent() != 8:
+        return None
+    origin_vertex = vertices.FindKey(1)
+    origin = BRep_Tool.Pnt_s(TopoDS.Vertex_s(origin_vertex))
+    directions = []
+    for edge in edges:
+        first, last = TopExp.FirstVertex_s(edge), TopExp.LastVertex_s(edge)
+        if first.IsSame(origin_vertex):
+            directions.append(gp_Vec(origin, BRep_Tool.Pnt_s(last)))
+        elif last.IsSame(origin_vertex):
+            directions.append(gp_Vec(origin, BRep_Tool.Pnt_s(first)))
+    if len(directions) != 3 or min(vector.Magnitude() for vector in directions) <= Precision.Confusion_s():
+        return None
+    if directions[0].Crossed(directions[1]).Dot(directions[2]) < 0:
+        directions[1], directions[2] = directions[2], directions[1]
+    sizes = tuple(vector.Magnitude() for vector in directions)
+    axes = [vector.Normalized() for vector in directions]
+    if any(abs(a.Dot(b)) > 1e-8 for a, b in combinations(axes, 2)):
+        return None
+
+    corners = set()
+    for index in range(1, vertices.Extent() + 1):
+        point = BRep_Tool.Pnt_s(TopoDS.Vertex_s(vertices.FindKey(index)))
+        delta = gp_Vec(origin, point)
+        coordinates = [delta.Dot(axis) / size for axis, size in zip(axes, sizes)]
+        corner = tuple(round(value) for value in coordinates)
+        if any(bit not in (0, 1) or abs(value - bit) > 1e-8 for value, bit in zip(coordinates, corner)):
+            return None
+        corners.add(corner)
+    if len(corners) != 8:
+        return None
+    box = rhino.Brep.CreateFromBoundingBox(rhino.BoundingBox(rhino.Point3d(0, 0, 0), rhino.Point3d(*sizes)))
+    x_axis, y_axis = [rhino.Vector3d(axis.X(), axis.Y(), axis.Z()) for axis in axes[:2]]
+    placement = rhino.Plane(rhino.Point3d(origin.X(), origin.Y(), origin.Z()), x_axis, y_axis)
+    transform = rhino.Transform.PlaneToPlane(rhino.Plane.WorldXY(), placement)
+    return box if box.Transform(transform) else None
+
+
 def rhino_analytic_brep(shape):
     """Export complete analytic faces whose topology can be represented exactly in Rhino."""
     import rhino3dm as rhino
@@ -358,11 +406,15 @@ def rhino_analytic_brep(shape):
     if len(parts) != 1 or parts[0].ShapeType() not in (TopAbs_FACE, TopAbs_SHELL, TopAbs_SOLID):
         return None
     faces = [TopoDS.Face_s(face) for face in explore(shape, TopAbs_FACE)]
-    if not 1 <= len(faces) <= 3:
+    if not 1 <= len(faces) <= 6:
         return None
     surfaces = [BRepAdaptor_Surface(face) for face in faces]
     kinds = [surface.GetType() for surface in surfaces]
     solid = parts[0].ShapeType() == TopAbs_SOLID
+    if solid and kinds == [GeomAbs_Plane] * 6:
+        return rhino_rectangular_solid(shape, faces)
+    if len(faces) > 3:
+        return None
     if solid and kinds == [GeomAbs_Sphere]:
         sphere = surfaces[0].Sphere()
         if math.isclose(surface_area(shape), 4 * math.pi * sphere.Radius() ** 2, rel_tol=1e-8):
