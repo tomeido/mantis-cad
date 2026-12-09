@@ -166,12 +166,8 @@ pub(super) fn perpendicular_to_curve(
     if normal == Vec3::ZERO || !normal.is_finite() {
         return Err("The curve needs a tangent at the chosen parameter.".into());
     }
-    let x_axis = [current.x_axis, current.y_axis]
-        .into_iter()
-        .map(|axis| axis - normal * axis.dot(normal))
-        .find(|axis| axis.length_sq() > 1e-16)
-        .ok_or("The selected curve cannot orient the construction plane.")?
-        .normalized();
+    let x_axis = projected_axis(normal, [current.x_axis, current.y_axis])
+        .ok_or("The selected curve cannot orient the construction plane.")?;
     let plane = Plane {
         origin: curve.point_at(parameter),
         x_axis,
@@ -179,6 +175,14 @@ pub(super) fn perpendicular_to_curve(
     };
     validate_construction_plane(&plane)?;
     Ok(plane)
+}
+
+fn projected_axis(normal: Vec3, guides: [Vec3; 2]) -> Option<Vec3> {
+    guides
+        .into_iter()
+        .map(|axis| axis - normal * axis.dot(normal))
+        .find(|axis| axis.length_sq() > 1e-16)
+        .map(Vec3::normalized)
 }
 
 pub(super) fn aligned_to_circular_curve(curve: &Curve) -> Result<Plane, String> {
@@ -245,6 +249,41 @@ fn coordinates(values: &[&str]) -> Result<Vec3, String> {
     ))
 }
 
+fn axis_plane(mode: &str, points: &[&str], current: Plane) -> Result<Plane, String> {
+    if points.len() != 6 {
+        return Err("Use CPlane XAxis, ZAxis, or Vertical with origin and direction points x1 y1 z1 x2 y2 z2.".into());
+    }
+    let origin = coordinates(&points[..3])?;
+    let endpoint = coordinates(&points[3..])?;
+    let direction = (endpoint - origin).normalized();
+    if direction == Vec3::ZERO {
+        return Err("The construction plane direction needs two distinct points.".into());
+    }
+    let (x_axis, y_axis) = match mode {
+        "xaxis" => (
+            direction,
+            projected_axis(direction, [current.y_axis, current.normal()])
+                .ok_or("The chosen direction cannot orient the construction plane.")?,
+        ),
+        "zaxis" => {
+            let x_axis = projected_axis(direction, [current.x_axis, current.y_axis])
+                .ok_or("The chosen direction cannot orient the construction plane.")?;
+            (x_axis, direction.cross(x_axis))
+        }
+        _ => {
+            let up = current.normal();
+            let x_axis = projected_axis(up, [direction, Vec3::ZERO])
+                .ok_or("Choose a direction along the current construction plane for Vertical.")?;
+            (x_axis, up)
+        }
+    };
+    Ok(Plane {
+        origin,
+        x_axis,
+        y_axis,
+    })
+}
+
 fn rotated_plane(options: &[&str], current: Plane) -> Result<Plane, String> {
     const USAGE: &str = "Use CPlane Rotate degrees with optional axis points x1 y1 z1 x2 y2 z2.";
     let [degrees, points @ ..] = options else {
@@ -282,6 +321,13 @@ pub(super) fn from_command(
     let plane = match args.split_first() {
         Some((mode, [])) if mode.eq_ignore_ascii_case("reset") => return Ok(None),
         Some((mode, args)) if mode.eq_ignore_ascii_case("rotate") => rotated_plane(args, current)?,
+        Some((mode, args))
+            if ["xaxis", "zaxis", "vertical"]
+                .iter()
+                .any(|axis| mode.eq_ignore_ascii_case(axis)) =>
+        {
+            axis_plane(&mode.to_ascii_lowercase(), args, current)?
+        }
         Some((mode, [])) if mode.eq_ignore_ascii_case("view") => Plane {
             origin: current.origin,
             x_axis: camera.right(),
@@ -327,7 +373,7 @@ pub(super) fn from_command(
         }
         _ => {
             return Err(
-                "Use CPlane 3Point, Origin, View, World, Elevation, Through, Rotate, Reset, Undo, or Redo."
+                "Use CPlane 3Point, XAxis, ZAxis, Vertical, Curve, Object, Origin, View, World, Elevation, Through, Rotate, Reset, Undo, or Redo."
                     .into(),
             )
         }
@@ -402,6 +448,44 @@ mod tests {
         assert_eq!(viewport.construction_plane(), second);
         viewport.set_construction_plane(&["Undo"]).unwrap();
         assert_eq!(viewport.construction_plane(), first);
+    }
+
+    #[test]
+    fn axis_construction_planes_use_the_requested_direction_and_current_axes() {
+        let mut viewport = ViewportPanel::new();
+        let camera = viewport.camera;
+        viewport
+            .set_construction_plane(&["ZAxis", "2", "3", "4", "3", "3", "4"])
+            .unwrap();
+        let z_axis_plane = viewport.construction_plane();
+        assert_eq!(z_axis_plane.origin, Vec3::new(2.0, 3.0, 4.0));
+        assert_eq!(z_axis_plane.x_axis, Vec3::Y);
+        assert_eq!(z_axis_plane.y_axis, Vec3::Z);
+        assert_eq!(z_axis_plane.normal(), Vec3::X);
+        viewport
+            .set_construction_plane(&["XAxis", "0", "0", "0", "0", "0", "1"])
+            .unwrap();
+        let x_axis_plane = viewport.construction_plane();
+        assert_eq!(x_axis_plane.x_axis, Vec3::Z);
+        assert_eq!(x_axis_plane.y_axis, Vec3::X);
+        assert!(viewport
+            .set_construction_plane(&["Vertical", "0", "0", "0", "0", "1", "0"])
+            .is_err());
+        assert!(viewport
+            .set_construction_plane(&["ZAxis", "0", "0", "0", "0", "0", "0"])
+            .is_err());
+        assert_eq!(viewport.construction_plane(), x_axis_plane);
+        viewport
+            .set_construction_plane(&["Vertical", "0", "0", "2", "3", "1", "2"])
+            .unwrap();
+        let vertical = viewport.construction_plane();
+        assert_eq!(vertical.origin, Vec3::Z * 2.0);
+        assert_eq!(vertical.x_axis, Vec3::X);
+        assert_eq!(vertical.y_axis, Vec3::Y);
+        assert_eq!(vertical.normal().dot(x_axis_plane.normal()), 0.0);
+        assert_eq!(viewport.camera, camera);
+        viewport.set_construction_plane(&["Undo"]).unwrap();
+        assert_eq!(viewport.construction_plane(), x_axis_plane);
     }
 
     #[test]
