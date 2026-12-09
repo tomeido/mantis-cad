@@ -1,5 +1,5 @@
 //! Portable workspace files share one parser across paste, native and browser I/O.
-use crate::commands::MeshImportFormat;
+use crate::commands::GeometryImportFormat;
 use crate::workspace::{ViewMetadataV1, WorkspaceSnapshotV1, WORKSPACE_FORMAT_VERSION};
 use std::sync::{mpsc, Arc};
 
@@ -81,8 +81,8 @@ pub struct WorkspaceFiles {
 
 pub enum LocalFileKind {
     Workspace,
-    Mesh {
-        format: MeshImportFormat,
+    Geometry {
+        format: GeometryImportFormat,
         workspace_id: String,
     },
 }
@@ -91,14 +91,18 @@ impl LocalFileKind {
     fn limit(&self) -> usize {
         match self {
             Self::Workspace => MAX_WORKSPACE_BYTES,
-            Self::Mesh { format, .. } => format.size_limit(),
+            Self::Geometry { format, .. } => format.size_limit(),
         }
     }
 
     fn size_error(&self) -> String {
         match self {
             Self::Workspace => "Workspace files must be smaller than 64 MiB.".into(),
-            Self::Mesh { format, .. } => format!("{} file exceeds 64 MiB.", format.label()),
+            Self::Geometry { format, .. } => format!(
+                "{} file exceeds {} MiB.",
+                format.label(),
+                format.size_limit() / (1024 * 1024)
+            ),
         }
     }
 }
@@ -153,9 +157,9 @@ impl WorkspaceFiles {
                 .add_filter("Mantis workspace", &["mantis"])
                 .add_filter("Mantis chain JSON", &["json"])
                 .add_filter("All files", &["*"]),
-            LocalFileKind::Mesh { format, .. } => rfd::FileDialog::new()
-                .set_title(format!("Import {} mesh", format.label()))
-                .add_filter(format!("{} mesh", format.label()), &[format.extension()]),
+            LocalFileKind::Geometry { format, .. } => rfd::FileDialog::new()
+                .set_title(format!("Import {}", format.file_label()))
+                .add_filter(format.file_label(), &[format.extension()]),
         };
         if let Some(path) = dialog.pick_file() {
             let _ = self.sender.send(LocalFile::read(&path, kind));
@@ -179,14 +183,18 @@ impl WorkspaceFiles {
         input.set_type("file");
         input.set_accept(match kind {
             LocalFileKind::Workspace => ".mantis,.json,application/json",
-            LocalFileKind::Mesh {
-                format: MeshImportFormat::Stl,
+            LocalFileKind::Geometry {
+                format: GeometryImportFormat::Stl,
                 ..
             } => ".stl,model/stl",
-            LocalFileKind::Mesh {
-                format: MeshImportFormat::Obj,
+            LocalFileKind::Geometry {
+                format: GeometryImportFormat::Obj,
                 ..
             } => ".obj,model/obj",
+            LocalFileKind::Geometry {
+                format: GeometryImportFormat::Dxf,
+                ..
+            } => ".dxf,image/vnd.dxf",
         });
         input
             .set_attribute("hidden", "")
