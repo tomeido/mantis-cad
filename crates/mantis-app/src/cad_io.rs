@@ -272,7 +272,7 @@ impl CadIo {
                             ("project_to_brep", "Project onto B-reps"), ("split_surface_curves", "Split surface with curves"),
                             ("make_brep_drawing", "B-rep Make2D"),
                             ("section_brep", "B-rep Section"), ("contour_brep", "B-rep Contour"),
-                            ("sweep_two", "B-rep Sweep 2 Rails")];
+                            ("sweep_two", "B-rep Sweep 2 Rails"), ("planar_srf", "B-rep Planar Surface")];
                         const SWEEP_TRANSITIONS: &[(&str, &str)] = &[
                             ("miter", "Miter"), ("round", "Round"), ("transformed", "Transformed")
                         ];
@@ -457,6 +457,7 @@ impl CadIo {
                             "split_surface_curves" => "Select one open B-rep and the cutting curves.",
                             "make_brep_drawing" => "Creates editable drawing curves on the world XY plane.",
                             "section_brep" | "contour_brep" => "Creates curves and points where the planes intersect the selected B-reps.",
+                            "planar_srf" => "Select closed curves in one plane. Inner boundaries form holes.",
                             _ => "Creates an independent result with an exact B-rep and a mesh preview. Mesh inputs become faceted B-reps.",
                         });
                         if ui.add_enabled(doc.editable(), egui::Button::new("Run B-rep operation")).clicked() {
@@ -486,6 +487,7 @@ impl CadIo {
                                         "loft" => self.loft_tolerance,
                                         "sweep_one" | "sweep_two" => self.sweep_tolerance,
                                         "cap_planar_holes" => self.cap_tolerance,
+                                        "planar_srf" => 0.0000001,
                                         _ => 0.00001,
                                     };
                                     let create_solid = match operation {
@@ -538,7 +540,7 @@ impl CadIo {
                                         "sweep_one" | "sweep_two" => !self.sweep_keep_input,
                                         "cap_planar_holes" => !self.cap_keep_input,
                                         "duplicate_edges" | "duplicate_borders" | "project_to_brep" | "split_surface_curves"
-                                            | "make_brep_drawing" | "section_brep" | "contour_brep" => false,
+                                            | "make_brep_drawing" | "section_brep" | "contour_brep" | "planar_srf" => false,
                                         _ => self.operation >= 3,
                                     };
                                     let hide = if !hide_input { Vec::new() } else if operation == "cap_planar_holes" {

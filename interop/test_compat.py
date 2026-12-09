@@ -1088,6 +1088,49 @@ class CompatibilityTests(unittest.TestCase):
         with self.assertRaisesRegex(common.BridgeError, "must touch both rails"):
             ocp.brep(dict(request, objects=[first_rail, second_rail, far]))
 
+    def test_brep_planar_surfaces_preserve_nested_circular_boundaries_through_step(self):
+        def circle(radius):
+            plane = {"origin": p(4, 5, 6), "x_axis": p(0, 1, 0), "y_axis": p(0, 0, 1)}
+            return {"geometry": {"kind": "curve", "curve": {"Circle": {
+                "radius": radius, "plane": plane}}}}
+
+        request = {"operation": "planar_srf", "objects": [circle(2), circle(3), circle(1)]}
+        result = ocp.brep(request)
+        self.assertEqual(len(result["objects"]), 2)
+        self.assertEqual(result["metrics"]["faces"], 2)
+        self.assertAlmostEqual(result["metrics"]["area"], 6 * math.pi, places=6)
+        borders = ocp.brep({"operation": "duplicate_borders", "objects": result["objects"]})
+        self.assertEqual(len(borders["objects"]), 3)
+        for record in borders["objects"]:
+            curve = bridge.curve_to_rhino(record["geometry"]["curve"])
+            self.assertTrue(curve.IsClosed)
+            for fraction in (0.0, 0.3, 0.6):
+                position = curve.PointAt(curve.Domain.T0 + fraction * (curve.Domain.T1 - curve.Domain.T0))
+                self.assertAlmostEqual(position.X, 4)
+                radius = math.hypot(position.Y - 5, position.Z - 6)
+                self.assertAlmostEqual(radius, round(radius))
+        path = self.root / "nested-planar-surfaces.step"
+        ocp.export_step({"path": str(path), "objects": result["objects"]})
+        self.assertAlmostEqual(ocp.import_step({"path": str(path)})["metrics"]["area"],
+                               6 * math.pi, places=6)
+
+    def test_brep_planar_surfaces_keep_partial_overlaps_separate_and_reject_invalid_planes(self):
+        def rectangle(x, z=0):
+            return {"geometry": {"kind": "curve", "curve": {"Polyline": {
+                "closed": True, "points": [p(x, 0, z), p(x + 2, 0, z), p(x + 2, 2, z), p(x, 2, z)]}}}}
+
+        request = {"operation": "planar_srf", "objects": [rectangle(0), rectangle(1)]}
+        result = ocp.brep(request)
+        self.assertEqual(result["metrics"]["faces"], 2)
+        self.assertAlmostEqual(result["metrics"]["area"], 8)
+        with self.assertRaisesRegex(common.BridgeError, "same plane"):
+            ocp.brep(dict(request, objects=[rectangle(0), rectangle(1, 1)]))
+        bow_tie = rectangle(0)
+        points = bow_tie["geometry"]["curve"]["Polyline"]["points"]
+        points[1], points[2] = points[2], points[1]
+        with self.assertRaisesRegex(common.BridgeError, "non-self-intersecting"):
+            ocp.brep(dict(request, objects=[bow_tie]))
+
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
         bridge.export_3dm({"path": str(path), "objects": [self.box()]})
