@@ -219,7 +219,7 @@ pub fn split_disjoint_mesh(mesh: &Mesh, tolerance: f64) -> Result<Vec<Mesh>, Str
         .collect())
 }
 
-fn mesh_from_faces(mesh: &Mesh, triangles: Vec<[u32; 3]>, keep_normals: bool) -> Mesh {
+pub(super) fn mesh_from_faces(mesh: &Mesh, triangles: Vec<[u32; 3]>, keep_normals: bool) -> Mesh {
     let mut part = Mesh::new();
     let mut vertices = BTreeMap::new();
     for triangle in triangles {

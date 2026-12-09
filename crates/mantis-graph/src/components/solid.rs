@@ -95,6 +95,47 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         Arc::new(FnComponent {
+            type_name: "reduce_mesh",
+            label: "Reduce Mesh",
+            category: "Surface",
+            inputs: || {
+                vec![
+                    PortSpec::item("mesh", ValueKind::Mesh),
+                    PortSpec::item("amount", ValueKind::Number),
+                    PortSpec::item_default("by_percent", ValueKind::Bool, Value::Bool(false)),
+                    PortSpec::item_default("planar_only", ValueKind::Bool, Value::Bool(false)),
+                ]
+            },
+            outputs: mesh_output,
+            eval: |inputs, _| {
+                let mesh = util::mesh(inputs, 0, "mesh")?;
+                let amount = util::finite(inputs, 1, "reduction amount")?;
+                let by_percent = util::boolean(inputs, 2, "reduce by percent")?;
+                let planar_only = util::boolean(inputs, 3, "planar only")?;
+                let target = if by_percent {
+                    if !(0.0 < amount && amount < 100.0) {
+                        return Err(
+                            "Reduction percentage must be greater than 0 and less than 100.".into(),
+                        );
+                    }
+                    let count = mesh.triangle_count() as f64;
+                    (count * (1.0 - amount / 100.0)).ceil().max(1.0) as usize
+                } else {
+                    if !(1.0..=mesh.triangle_count() as f64).contains(&amount)
+                        || amount.fract() != 0.0
+                    {
+                        return Err("Target triangle count must be a positive whole number within the current mesh size.".into());
+                    }
+                    amount as usize
+                };
+                Ok(vec![Value::Mesh(Arc::new(solid::reduce_mesh(
+                    &mesh,
+                    target,
+                    planar_only,
+                )?))])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "cull_degenerate_mesh_faces",
             label: "Cull Degenerate Mesh Faces",
             category: "Surface",

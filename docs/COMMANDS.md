@@ -45,6 +45,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 메시 모서리 분리 | `Unweld 45`, `Unweld 45 ModifyNormals=No` | 면 방향 차이가 지정 각도 이상인 모서리에서 꼭짓점을 나누고 기존 위치를 보존 |
 | 모서리 강조 | `ShowEdges Naked`, `ShowEdgesOff` | 선택 메시의 열린 모서리를 뷰포트에 강조하거나 해제 |
 | 모서리 확대 | `ZoomNaked All`, `ZoomNonManifold Next` | 전체 또는 한 모서리에 맞춰 확대하고 앞뒤 모서리로 이동 |
+| 메시 면 수 줄이기 | `ReduceMesh 200`, `ReduceMesh 50%` | 삼각형 수를 줄이고 열린 경계와 원본 작업 기록 보존 |
 | 메시 법선 | `RebuildMeshNormals`, `UnifyMeshNormals` | 꼭짓점 법선을 다시 계산하거나 연결된 면의 방향을 정리 |
 | 방향 반전 | `Flip` | 곡선 방향 또는 메시 면과 꼭짓점 법선을 반전 |
 | 곡선 재구성 | `Rebuild 12 3` | 제어점 12개와 차수 3의 NURBS 곡선으로 근사 |
@@ -216,6 +217,12 @@ XZ, YZ, XY에 해당하는 평면을 사용합니다.
 기본값은 분리된 면의 방향에 맞게 법선을 다시 계산합니다.
 `ModifyNormals=No`를 지정하면 원래의 부드러운 음영을 유지합니다.
 [Rhino Unweld 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/weld.htm#Unweld)
+
+`ReduceMesh 200`은 목표 삼각형 수를 지정합니다. `ReduceMesh 50%`는 선택한
+메시마다 현재 삼각형 수를 절반으로 줄이도록 계산합니다.
+`PlanarOnly=Yes`를 붙이면 같은 평면의 면만 단순화합니다. 열린 경계 꼭짓점은
+고정되고, 면을 뒤집거나 인접 관계를 바꾸지 않고 더 줄일 수 없으면 먼저 멈춥니다.
+[Rhino ReduceMesh 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/reducemesh.htm)
 
 `FillMeshHoles`는 닫힌 경계 고리를 삼각형으로 메우며 원본 노드를
 작업 기록에 보존합니다. 공차를 생략하면 모델 단위로 0.0000001을 사용합니다.

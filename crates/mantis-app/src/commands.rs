@@ -131,6 +131,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Split vertices along creases at or above the specified angle. ModifyNormals=No preserves smooth shading.",
     },
     CommandSpec {
+        name: "ReduceMesh",
+        component: "reduce_mesh",
+        example: "ReduceMesh 50%",
+        help: "Reduce triangles by a target count or percentage. PlanarOnly=Yes limits changes to coplanar faces.",
+    },
+    CommandSpec {
         name: "RebuildMeshNormals",
         component: "rebuild_mesh_normals",
         example: "RebuildMeshNormals",
@@ -1834,6 +1840,22 @@ fn execute_with_context(
     } else {
         None
     };
+    let mut reduce_percent = false;
+    let mut reduce_planar = false;
+    if spec.name == "ReduceMesh" {
+        if args.len() == 2 {
+            let setting = args.pop().unwrap();
+            if setting.eq_ignore_ascii_case("PlanarOnly=Yes") {
+                reduce_planar = true;
+            } else if !setting.eq_ignore_ascii_case("PlanarOnly=No") {
+                return Err("Use PlanarOnly=Yes or PlanarOnly=No.".into());
+            }
+        }
+        if let Some(amount) = args.first().and_then(|value| value.strip_suffix('%')) {
+            args[0] = amount;
+            reduce_percent = true;
+        }
+    }
     let extracting_nonmanifold = spec.name == "ExtractNonManifoldMeshEdges";
     let (minimum_faces, hanging_only) = if extracting_nonmanifold {
         let options = nonmanifold_face_options(&args)?;
@@ -2201,7 +2223,7 @@ fn execute_with_context(
         "Pull" => arity(&[0, 1])?,
         "UnifyMeshNormals" => arity(&[0, 1])?,
         "Weld" => arity(&[1, 2])?,
-        "Unweld" => arity(&[1])?,
+        "Unweld" | "ReduceMesh" => arity(&[1])?,
         "OffsetMesh" => arity(&[1, 2, 3])?,
         "PlanarSrf" => arity(&[0, 1])?,
         "Cap" | "FillMeshHoles" => arity(&[0, 1])?,
@@ -2631,6 +2653,7 @@ fn execute_with_context(
             | "ExtractNonManifoldMeshEdges"
             | "Weld"
             | "Unweld"
+            | "ReduceMesh"
             | "FillMeshHoles"
             | "FillMeshHole"
     );
@@ -3046,6 +3069,16 @@ fn execute_with_context(
                     recipe.wire(toggle, id, 2);
                 }
             }
+            "ReduceMesh" => {
+                recipe.number(id, 1, nums[0], "reduction amount");
+                for (port, enabled) in [(2, reduce_percent), (3, reduce_planar)] {
+                    if enabled {
+                        let option = recipe.add("bool_toggle");
+                        recipe.param(option, "value", ParamValue::Bool(true));
+                        recipe.wire(option, id, port);
+                    }
+                }
+            }
             "SubCrv" => {
                 recipe.number(id, 1, nums[0], "start parameter");
                 recipe.number(id, 2, nums[1], "end parameter");
@@ -3344,6 +3377,7 @@ fn execute_with_context(
         "ExtractNonManifoldMeshEdges",
         "Weld",
         "Unweld",
+        "ReduceMesh",
         "UnifyMeshNormals",
         "RebuildMeshNormals",
         "Explode",
@@ -5445,6 +5479,7 @@ mod tests {
                 | "CullDegenerateMeshFaces"
                 | "Weld"
                 | "Unweld" => run(&mut d, &BTreeSet::new(), "Box 10 10 10"),
+                "ReduceMesh" => run(&mut d, &BTreeSet::new(), "Sphere 5"),
                 "Area" | "Volume" | "Section" | "Contour" | "ExtractWireframe" => {
                     run(&mut d, &BTreeSet::new(), "Box 1 2 3")
                 }
