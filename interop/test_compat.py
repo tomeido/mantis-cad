@@ -480,6 +480,38 @@ class CompatibilityTests(unittest.TestCase):
             with self.subTest(x=x), self.assertRaisesRegex(common.BridgeError, "did not divide"):
                 ocp.brep(dict(request, objects=[target, cutter]))
 
+    def test_join_surfaces_keeps_separate_parts_and_respects_tolerance(self):
+        plane = ocp.gp_Pln(ocp.gp_Pnt(0, 0, 0), ocp.gp_Dir(0, 0, 1))
+        inputs = []
+        for x in (0, 2.0002, 7):
+            face = ocp.BRepBuilderAPI_MakeFace(plane, x, x + 2, 0, 2).Face()
+            inputs.append(ocp.shape_record(face, "Planar face"))
+        request = {"operation": "join_surfaces", "objects": inputs}
+        with self.assertRaisesRegex(common.BridgeError, "No boundary edges joined"):
+            ocp.brep(request)
+        result = ocp.brep(dict(request, parameters={"tolerance": 0.001}))
+        parts = [ocp.shape_from_record(item, []) for item in result["objects"]]
+        self.assertCountEqual([shape.ShapeType() for shape in parts],
+                              [ocp.TopAbs_FACE, ocp.TopAbs_SHELL])
+        self.assertEqual(result["metrics"]["faces"], 3)
+        self.assertAlmostEqual(result["metrics"]["area"], 12, delta=0.001)
+        with self.assertRaisesRegex(common.BridgeError, "No boundary edges joined"):
+            ocp.brep(dict(request, objects=result["objects"]))
+
+    def test_join_surfaces_builds_a_closed_solid_and_round_trips_step(self):
+        box = ocp.shape_from_record(self.box(), [])
+        faces = [ocp.shape_record(face, "Box face") for face in ocp.explore(box, ocp.TopAbs_FACE)]
+        result = ocp.brep({"operation": "join_surfaces", "objects": faces})
+        self.assertEqual(len(result["objects"]), 1)
+        solid = ocp.shape_from_record(result["objects"][0], [])
+        self.assertEqual(solid.ShapeType(), ocp.TopAbs_SOLID)
+        self.assertEqual(result["metrics"]["faces"], 6)
+        self.assertAlmostEqual(result["metrics"]["volume"], 24)
+        path = self.root / "joined.step"
+        ocp.export_step({"path": str(path), "objects": result["objects"]})
+        imported = ocp.import_step({"path": str(path)})
+        self.assertAlmostEqual(imported["metrics"]["volume"], 24, places=6)
+
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
         bridge.export_3dm({"path": str(path), "objects": [self.box()]})
