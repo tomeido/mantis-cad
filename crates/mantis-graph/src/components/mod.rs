@@ -153,6 +153,12 @@ impl Component for FnComponent {
                     None,
                     "Preserved source CAD document metadata as JSON",
                 ),
+                ParamSpec::new(
+                    "__group_definition",
+                    ParamKind::Bool,
+                    Some(ParamValue::Bool(false)),
+                    "Identify this panel as a model group definition",
+                ),
             ],
             "imported_geometry" => vec![
                 ParamSpec::new(
@@ -173,7 +179,28 @@ impl Component for FnComponent {
                     None,
                     "Node id of the panel preserving shared source CAD document metadata",
                 ),
+                ParamSpec::new(
+                    "__cad_source_layer",
+                    ParamKind::Text,
+                    None,
+                    "Original CAD layer assignment for lossless export",
+                ),
             ],
+            "model_layer" => vec![
+                ParamSpec::new(
+                    "__layer_hidden",
+                    ParamKind::Bool,
+                    Some(ParamValue::Bool(false)),
+                    "Hide model objects assigned to this layer",
+                ),
+                ParamSpec::new("__layer_color", ParamKind::Text, None, "Model layer color"),
+            ],
+            "block_instance" => vec![ParamSpec::new(
+                "__block_exploded",
+                ParamKind::Bool,
+                Some(ParamValue::Bool(false)),
+                "Keep the evaluated input while excluding the exploded placement from instance counts",
+            )],
             "constant_list" => vec![ParamSpec::new(
                 "values",
                 ParamKind::Text,
