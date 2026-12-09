@@ -34,7 +34,7 @@ from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_REVERSED, TopAbs_SHELL, 
 from OCP.TopExp import TopExp, TopExp_Explorer
 from OCP.TopLoc import TopLoc_Location
 from OCP.TopoDS import TopoDS, TopoDS_Compound, TopoDS_Shape
-from OCP.TopTools import TopTools_FormatVersion_VERSION_3, TopTools_IndexedMapOfShape
+from OCP.TopTools import TopTools_FormatVersion_VERSION_3, TopTools_IndexedMapOfShape, TopTools_ListOfShape
 from OCP.gp import gp_Ax2, gp_Dir, gp_Pln, gp_Pnt, gp_Trsf
 
 from common import (BridgeError, MAX_TRIANGLES, MAX_VERTICES, atomic_export,
@@ -350,6 +350,39 @@ def offset_surface(record, parameters, warnings, document):
     return difference.Shape()
 
 
+def shell_solid(record, parameters, warnings, document):
+    thickness = number(parameters.get("thickness", 1), "shell thickness", positive=True)
+    tolerance = number(parameters.get("tolerance", 1e-5), "shell tolerance", positive=True)
+    if thickness <= tolerance:
+        raise BridgeError("Shell thickness must be greater than the tolerance")
+    indices = parameters.get("faces")
+    if not isinstance(indices, list) or not indices or len(indices) > 10000:
+        raise BridgeError("Shell needs at least one face index to remove")
+    source = shape_from_record(record, warnings, document)
+    solids = list(explore(source, TopAbs_SOLID))
+    if len(solids) != 1:
+        raise BridgeError("Shell needs one closed solid")
+    solid = TopoDS.Solid_s(solids[0])
+    faces = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(solid, TopAbs_FACE, faces)
+    if sum(1 for _ in explore(source, TopAbs_FACE)) != faces.Extent():
+        raise BridgeError("Shell needs one closed solid without attached surfaces")
+    if any(type(index) is not int or not 0 <= index < faces.Extent() for index in indices):
+        raise BridgeError("Shell face index is outside the B-rep")
+    distinct = set(indices)
+    if len(distinct) == faces.Extent():
+        raise BridgeError("Leave at least one face in the shell")
+    openings = TopTools_ListOfShape()
+    for index in sorted(distinct):
+        openings.Append(faces.FindKey(index + 1))
+    algorithm = BRepOffsetAPI_MakeThickSolid()
+    algorithm.MakeThickSolidByJoin(solid, openings, -thickness, tolerance, BRepOffset_Skin,
+                                  False, False, GeomAbs_Intersection, True)
+    if not algorithm.IsDone() or next(explore(algorithm.Shape(), TopAbs_SOLID), None) is None:
+        raise BridgeError("OpenCascade could not form a shell. Try a smaller thickness or fewer openings")
+    return algorithm.Shape()
+
+
 def brep(request):
     operation = request.get("operation")
     parameters = request.get("parameters") or {}
@@ -401,6 +434,10 @@ def brep(request):
         if len(inputs) != 1:
             raise BridgeError("Surface offset requires one B-rep object")
         shape = offset_surface(inputs[0], parameters, warnings, request.get("document"))
+    elif operation == "shell":
+        if len(inputs) != 1:
+            raise BridgeError("Shell needs one closed solid")
+        shape = shell_solid(inputs[0], parameters, warnings, request.get("document"))
     elif operation in ("fillet", "chamfer"):
         if len(inputs) != 1:
             raise BridgeError(f"Edge {operation} requires one object")
