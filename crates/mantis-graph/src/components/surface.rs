@@ -3,7 +3,7 @@
 use super::{util, FnComponent};
 use crate::component::{Component, PortSpec};
 use crate::value::{Value, ValueKind};
-use mantis_kernel::edge_surface::edge_surface;
+use mantis_kernel::edge_surface::{corner_surface, edge_surface};
 use mantis_kernel::sweep::{sweep_one, sweep_two};
 use mantis_kernel::{ops, Mesh, Plane, Vec3};
 use std::sync::Arc;
@@ -94,6 +94,25 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
                 let segs = util::segments(inputs, 1, "segments", 3)?;
                 let m = ops::loft(&sections, segs)?;
                 Ok(vec![Value::Mesh(Arc::new(m))])
+            },
+        }),
+        Arc::new(FnComponent {
+            type_name: "surface_from_corners",
+            label: "Surface from Corners",
+            category: "Surface",
+            inputs: || {
+                vec![
+                    PortSpec::list("corners", ValueKind::Vector),
+                    segments_default(16.0),
+                ]
+            },
+            outputs: mesh_out,
+            eval: |inputs, _| {
+                let corners = util::vectors(inputs, 0, "corners")?;
+                let segments = util::count(inputs, 1, "segments", 128)?;
+                Ok(vec![Value::Mesh(Arc::new(corner_surface(
+                    &corners, segments,
+                )?))])
             },
         }),
         Arc::new(FnComponent {

@@ -1,6 +1,6 @@
 //! A triangulated Coons patch bounded by two, three, or four curves.
 
-use crate::{Curve, Mesh, Vec3};
+use crate::{curve::curve_intersections, ops::planar_surface, Curve, Mesh, Vec3};
 
 #[derive(Clone, Copy)]
 struct Edge<'a> {
@@ -177,6 +177,51 @@ pub fn edge_surface(curves: &[&Curve], segments: usize, tolerance: f64) -> Resul
     Ok(mesh)
 }
 
+/// Tessellate a planar polygon or a bilinear patch defined by ordered boundary corners.
+pub fn corner_surface(corners: &[Vec3], segments: usize) -> Result<Mesh, String> {
+    let tolerance = 1e-7;
+    if !(3..=4).contains(&corners.len()) || corners.iter().any(|point| !point.is_finite()) {
+        return Err("SrfPt requires three or four finite corner points.".into());
+    }
+    if !(2..=128).contains(&segments) {
+        return Err("Corner surface segments must be from 2 to 128.".into());
+    }
+    for (index, point) in corners.iter().enumerate() {
+        if corners[index + 1..]
+            .iter()
+            .any(|other| point.distance(*other) <= tolerance)
+        {
+            return Err("The surface corners must be distinct.".into());
+        }
+    }
+    let polygon = Curve::Polyline {
+        points: corners.to_vec(),
+        closed: true,
+    };
+    let [a, b, c, d] = corners else {
+        return planar_surface(&polygon, segments);
+    };
+    let edges = [
+        Curve::Line { a: *a, b: *b },
+        Curve::Line { a: *b, b: *c },
+        Curve::Line { a: *c, b: *d },
+        Curve::Line { a: *d, b: *a },
+    ];
+    for (first, second) in [(0, 2), (1, 3)] {
+        if !curve_intersections(&edges[first], &edges[second], tolerance)?.is_empty() {
+            return Err(
+                "The surface corners must follow a boundary without crossing edges.".into(),
+            );
+        }
+    }
+    let normal = (*b - *a).cross(*c - *a);
+    if normal.dot(*d - *a).abs() <= tolerance * normal.length() {
+        planar_surface(&polygon, segments)
+    } else {
+        edge_surface(&edges.each_ref(), segments, tolerance)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -221,6 +266,26 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn corners_make_a_planar_triangle_or_bilinear_patch() {
+        let base = [
+            Vec3::ZERO,
+            Vec3::new(4.0, 0.0, 0.0),
+            Vec3::new(0.0, 2.0, 0.0),
+        ];
+        let triangle = corner_surface(&base, 8).unwrap();
+        assert_eq!(triangle.indices.len(), 1);
+        assert!((triangle.area() - 4.0).abs() < 1e-12);
+
+        let warped =
+            corner_surface(&[base[0], base[1], Vec3::new(4.0, 2.0, 2.0), base[2]], 8).unwrap();
+        assert!(warped.positions[40].distance(Vec3::new(2.0, 1.0, 0.5)) < 1e-12);
+        let crossing = [base[0], Vec3::new(4.0, 2.0, 0.0), base[1], base[2]];
+        assert!(corner_surface(&crossing, 8)
+            .unwrap_err()
+            .contains("crossing edges"));
     }
 
     #[test]
