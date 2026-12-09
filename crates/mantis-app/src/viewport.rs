@@ -1634,6 +1634,9 @@ impl ViewportPanel {
         if !options.is_empty() {
             return Err(format!("{command} takes no arguments."));
         }
+        if command == "SelBadObjects" {
+            return self.select_invalid_geometry();
+        }
         if matches!(command, "SelOpenMesh" | "SelClosedMesh" | "SelNonManifold") {
             let mut matching = BTreeSet::new();
             for item in self.scene.iter().filter(|item| !item.locked) {
@@ -1694,6 +1697,23 @@ impl ViewportPanel {
                 (!bbox.is_empty() && bbox.diagonal() < limit).then_some(node)
             })
             .collect()
+    }
+
+    fn select_invalid_geometry(&self) -> Result<BTreeSet<NodeId>, String> {
+        let mut matching = BTreeSet::new();
+        for item in self.scene.iter().filter(|item| !item.locked) {
+            let invalid = match &item.geom {
+                SceneGeom::Point(point) => !point.is_finite(),
+                SceneGeom::Curve(curve) => !curve.has_valid_structure(),
+                SceneGeom::Mesh(mesh) => mantis_kernel::solid::check_mesh_topology(mesh, 1e-7)
+                    .map_err(|error| format!("SelBadObjects: {error}"))?
+                    .has_integrity_issues(),
+            };
+            if invalid {
+                matching.insert(item.node);
+            }
+        }
+        Ok(matching)
     }
 
     fn select_short_curves(&self, limit: f64) -> BTreeSet<NodeId> {
@@ -3304,6 +3324,42 @@ mod tests {
                 .is_err());
         }
         assert!(viewport.select_objects(&empty, "SelShortCrv", &[]).is_err());
+    }
+
+    #[test]
+    fn invalid_geometry_selection_keeps_healthy_open_meshes_and_skips_locked_objects() {
+        let mut viewport = ViewportPanel::new();
+        let open = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
+            indices: vec![[0, 1, 2]],
+            ..Mesh::default()
+        };
+        let mut duplicate = open.clone();
+        duplicate.indices.push([2, 1, 0]);
+        let collapsed = SceneGeom::Curve(Arc::new(Curve::Line {
+            a: Vec3::ZERO,
+            b: Vec3::ZERO,
+        }));
+        viewport.scene = [
+            (1, SceneGeom::Mesh(Arc::new(open)), false),
+            (2, SceneGeom::Mesh(Arc::new(duplicate)), false),
+            (3, collapsed.clone(), false),
+            (4, collapsed, true),
+            (5, SceneGeom::Point(Vec3::ZERO), false),
+        ]
+        .into_iter()
+        .map(|(node, geom, locked)| SceneItem {
+            node: NodeId(node),
+            geom,
+            locked,
+        })
+        .collect();
+        assert_eq!(
+            viewport
+                .select_objects(&BTreeSet::new(), "SelBadObjects", &[])
+                .unwrap(),
+            BTreeSet::from([NodeId(2), NodeId(3)])
+        );
     }
 
     #[test]

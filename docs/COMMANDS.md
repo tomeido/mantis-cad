@@ -90,6 +90,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 연결 곡선 선택 | `SelChain`, `SelChain ChainContinuity=Tangency` | 열린 곡선 하나에서 시작해 끝점끼리 맞닿는 곡선을 따라 선택 |
 | 레이어별 선택 | `SelLayer Fixtures`, `SelLayer Pick`, `SelLayerNumber 0` | 레이어 이름, 뷰포트에서 클릭한 객체 또는 `Layer list` 순서로 레이어를 지정해 표시된 객체 선택. 기본 레이어는 번호 0 |
 | 메시 상태별 선택 | `SelOpenMesh`, `SelClosedMesh`, `SelNonManifold` | 보이는 메시 중 열린 경계가 있는 메시, 모서리가 닫힌 메시, 세 면 이상이 만나는 모서리가 있는 메시를 선택 |
+| 문제가 있는 형상 선택 | `SelBadObjects` | 잘못된 점·곡선 데이터, 길이가 0인 곡선, 면·모서리·법선에 결함이 있는 메시를 선택 |
 | 이름 있는 선택 | `NamedSelections save Fixture curves` | 표시된 선택 객체를 저장하고 다시 선택 |
 | 이름 있는 뷰 | `NamedView save Detail` | 카메라의 시점·확대 상태와 작업 평면을 저장 |
 | 이름 있는 작업 평면 | `NamedCPlane save Fixture side` | 작업 평면을 저장하고 원하는 뷰에서 복원 |
@@ -178,6 +179,10 @@ XZ, YZ, XY에 해당하는 평면을 사용합니다.
 개인 노드는 조건에 맞는 형상이 하나라도 있으면 선택됩니다. `Invert`는 표시된 객체 중
 현재 선택에 포함되지 않은 객체를 선택하고, `SelNone`은 선택을 비웁니다.
 [Rhino 선택 명령 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/selection_commands.htm)
+
+`SelBadObjects`는 표시된 형상에서 잘못된 정의와 메시 결함을 검사합니다.
+예를 들어 같은 위치를 잇는 선, 잘못된 NURBS 매듭, 중복 면, 비다양체 모서리를
+선택합니다. 정상적인 열린 메시도 모델에 함께 둘 수 있습니다.
 
 `SelLast`는 가져온 객체나 여러 객체를 만든 한 번의 작업을 함께 선택합니다.
 변경된 입력에 연결된 형상도 포함하며, 숨겨졌거나 잠긴 객체는 선택에서 제외합니다.

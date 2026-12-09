@@ -217,16 +217,7 @@ impl<'a> Prepared<'a> {
                         "curve quality: NURBS limit is 16384 control points and degree 25".into(),
                     );
                 }
-                if count < 2
-                    || n.degree == 0
-                    || n.degree >= count
-                    || n.knots.len() != count + n.degree + 1
-                    || n.weights.len() != count
-                    || !n.control_points.iter().all(|p| p.is_finite())
-                    || !n.weights.iter().all(|w| w.is_finite() && *w > 0.0)
-                    || !n.knots.iter().all(|k| k.is_finite())
-                    || !n.knots.windows(2).all(|pair| pair[0] <= pair[1])
-                {
+                if !n.has_valid_data() {
                     return Err(
                         "curve quality: malformed NURBS control points, weights or knots".into(),
                     );
