@@ -1,6 +1,6 @@
 //! A triangulated Coons patch bounded by two, three, or four curves.
 
-use crate::{curve::curve_intersections, ops::planar_surface, Curve, Mesh, Vec3};
+use crate::{curve::curve_intersections, ops::planar_surface, Curve, Mesh, NurbsCurve, Vec3};
 
 #[derive(Clone, Copy)]
 struct Edge<'a> {
@@ -158,10 +158,27 @@ pub fn edge_surface(curves: &[&Curve], segments: usize, tolerance: f64) -> Resul
             mesh.positions.push(point);
         }
     }
-    for j in 0..n {
-        for i in 0..n {
-            let k = j * (n + 1) + i;
-            let [a, b, c, d] = [k, k + 1, k + n + 2, k + n + 1].map(|index| grid[index]);
+    mesh_grid(
+        mesh,
+        &grid,
+        n,
+        tolerance,
+        "The selected edges enclose no surface area.",
+    )
+}
+
+fn mesh_grid(
+    mut mesh: Mesh,
+    indices: &[u32],
+    segments: usize,
+    tolerance: f64,
+    empty_error: &str,
+) -> Result<Mesh, String> {
+    let width = segments + 1;
+    for j in 0..segments {
+        for i in 0..segments {
+            let k = j * width + i;
+            let [a, b, c, d] = [k, k + 1, k + width + 1, k + width].map(|index| indices[index]);
             for triangle in [[a, b, c], [a, c, d]] {
                 let [a, b, c] = triangle.map(|index| mesh.positions[index as usize]);
                 if (b - a).cross(c - a).length() > tolerance * tolerance {
@@ -171,10 +188,68 @@ pub fn edge_surface(curves: &[&Curve], segments: usize, tolerance: f64) -> Resul
         }
     }
     if mesh.indices.is_empty() {
-        return Err("The selected edges enclose no surface area.".into());
+        return Err(empty_error.into());
     }
     mesh.recompute_normals();
     Ok(mesh)
+}
+
+/// Tessellate a nonrational tensor-product B-spline. U runs across each control row.
+pub fn control_point_grid(
+    points: &[Vec3],
+    counts: [usize; 2],
+    degrees: [usize; 2],
+    segments: usize,
+) -> Result<Mesh, String> {
+    const TOLERANCE: f64 = 1e-7;
+    if counts.iter().any(|count| !(2..=100).contains(count)) {
+        return Err("A control grid requires 2 to 100 points along each direction.".into());
+    }
+    let [nu, nv] = counts;
+    if points.len() != nu * nv || points.iter().any(|point| !point.is_finite()) {
+        return Err(format!(
+            "The {nu} by {nv} grid requires {} finite control points.",
+            nu * nv
+        ));
+    }
+    if degrees
+        .into_iter()
+        .zip(counts)
+        .any(|(degree, count)| !(1..=11).contains(&degree) || degree >= count)
+    {
+        return Err("Each degree must be from 1 to 11 and below its control point count.".into());
+    }
+    if !(2..=128).contains(&segments) {
+        return Err("Surface segments must be from 2 to 128.".into());
+    }
+
+    let rows = points
+        .chunks_exact(nu)
+        .map(|row| NurbsCurve::from_points(row, degrees[0], false).ok_or("Invalid control row."))
+        .collect::<Result<Vec<_>, _>>()?;
+    let width = segments + 1;
+    let mut mesh = Mesh::new();
+    mesh.positions.resize(width * width, Vec3::ZERO);
+    for column in 0..width {
+        let u = column as f64 / segments as f64;
+        let controls: Vec<_> = rows.iter().map(|row| row.point_at(u)).collect();
+        let curve = NurbsCurve::from_points(&controls, degrees[1], false)
+            .ok_or("Invalid control column.")?;
+        for row in 0..width {
+            mesh.positions[row * width + column] = curve.point_at(row as f64 / segments as f64);
+        }
+    }
+    if mesh.positions.iter().any(|point| !point.is_finite()) {
+        return Err("Surface sampling produced non-finite coordinates.".into());
+    }
+    let indices: Vec<_> = (0..mesh.positions.len() as u32).collect();
+    mesh_grid(
+        mesh,
+        &indices,
+        segments,
+        TOLERANCE,
+        "The control grid encloses no surface area.",
+    )
 }
 
 /// Tessellate a planar polygon or a bilinear patch defined by ordered boundary corners.
@@ -228,6 +303,26 @@ mod tests {
 
     fn line(a: Vec3, b: Vec3) -> Curve {
         Curve::Line { a, b }
+    }
+
+    #[test]
+    fn control_point_grid_samples_the_tensor_product_and_rejects_invalid_grids() {
+        let points = [
+            Vec3::ZERO,
+            Vec3::new(2.0, 0.0, 2.0),
+            Vec3::new(4.0, 0.0, 0.0),
+            Vec3::new(0.0, 2.0, 0.0),
+            Vec3::new(2.0, 2.0, 4.0),
+            Vec3::new(4.0, 2.0, 0.0),
+        ];
+        let mesh = control_point_grid(&points, [3, 2], [2, 1], 4).unwrap();
+        assert_eq!(mesh.positions.len(), 25);
+        assert_eq!(mesh.indices.len(), 32);
+        assert!(mesh.positions[12].distance(Vec3::new(2.0, 1.0, 1.5)) < 1e-12);
+        assert!(mesh.positions[22].distance(Vec3::new(2.0, 2.0, 2.0)) < 1e-12);
+        assert!(control_point_grid(&points[..5], [3, 2], [2, 1], 4).is_err());
+        assert!(control_point_grid(&points, [3, 2], [3, 1], 4).is_err());
+        assert!(control_point_grid(&[Vec3::ZERO; 6], [3, 2], [2, 1], 4).is_err());
     }
 
     #[test]

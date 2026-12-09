@@ -369,6 +369,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Create a surface from three or four corners in boundary order. Enter XYZ coordinates or select point nodes in graph order.",
     },
     CommandSpec {
+        name: "SrfControlPtGrid",
+        component: "surface_control_grid",
+        example: "SrfControlPtGrid 3 2 2 1",
+        help: "Enter U and V point counts, then U and V degrees. Select the control points in graph rows or append their XYZ coordinates.",
+    },
+    CommandSpec {
         name: "EdgeSrf",
         component: "edge_surface",
         example: "EdgeSrf 32",
@@ -1661,6 +1667,20 @@ impl Recipe {
         }
         self.wire(id, to, port);
     }
+    fn coordinate_points(&mut self, coordinates: &[f64]) -> NodeId {
+        let points: Vec<_> = coordinates
+            .chunks_exact(3)
+            .map(|coordinates| {
+                let point = self.add("point_xyz");
+                self.param(point, "__preview", ParamValue::Bool(false));
+                for (i, (&value, axis)) in coordinates.iter().zip(["x", "y", "z"]).enumerate() {
+                    self.number(point, i as u16, value, axis);
+                }
+                point
+            })
+            .collect();
+        self.merge(&points)
+    }
     fn merge(&mut self, ids: &[NodeId]) -> NodeId {
         let mut source = ids[0];
         for id in &ids[1..] {
@@ -2475,6 +2495,29 @@ fn execute_with_context(
             })
             .collect::<Result<Vec<_>, _>>()?
     };
+    let control_grid = spec.name == "SrfControlPtGrid";
+    if control_grid {
+        let [nu, nv, du, dv, coordinates @ ..] = nums.as_slice() else {
+            return Err("Enter U and V point counts, followed by U and V degrees.".into());
+        };
+        if [nu, nv]
+            .into_iter()
+            .any(|n| !(2.0..=100.0).contains(n) || n.fract() != 0.0)
+            || [du, dv]
+                .into_iter()
+                .zip([nu, nv])
+                .any(|(d, n)| !(1.0..=11.0).contains(d) || d.fract() != 0.0 || d >= n)
+        {
+            return Err("Use whole point counts from 2 to 100 and degrees from 1 to 11 below their point counts.".into());
+        }
+        let point_count = (*nu * *nv) as usize;
+        if !coordinates.is_empty() && (coordinates.len() != 3 * point_count || point_count > 256) {
+            return Err(
+                "Enter exactly one XYZ triple per control point, with at most 256 typed points."
+                    .into(),
+            );
+        }
+    }
     match spec.name {
         "Point" | "Box" | "Arc" | "Move" | "Copy" | "Series" | "Range" => arity(&[3])?,
         "Line" => arity(&[6])?,
@@ -2664,7 +2707,8 @@ fn execute_with_context(
         "Random",
     ]
     .contains(&spec.name)
-        || (matches!(spec.name, "Distance" | "SrfPt") && !nums.is_empty());
+        || (matches!(spec.name, "Distance" | "SrfPt") && !nums.is_empty())
+        || (control_grid && nums.len() > 4);
     let mut selected = ordered_selection(doc, selection);
     if !creation {
         if selected.is_empty() {
@@ -2900,7 +2944,7 @@ fn execute_with_context(
         vec![Some(target)]
     } else if binary {
         vec![Some(selected[0])]
-    } else if matches!(spec.name, "Loft" | "EdgeSrf" | "SrfPt")
+    } else if matches!(spec.name, "Loft" | "EdgeSrf" | "SrfPt" | "SrfControlPtGrid")
         || curve_edit
         || planar_regions
         || mesh_join
@@ -3042,6 +3086,16 @@ fn execute_with_context(
                 }
                 if let Some(&tolerance) = nums.get(1) {
                     recipe.number(id, 2, tolerance, "edge tolerance");
+                }
+            }
+            "SrfControlPtGrid" => {
+                let labels = ["U point count", "V point count", "U degree", "V degree"];
+                for (i, (&value, label)) in nums[..4].iter().zip(labels).enumerate() {
+                    recipe.number(id, i as u16 + 1, value, label);
+                }
+                if creation {
+                    let controls = recipe.coordinate_points(&nums[4..]);
+                    recipe.wire(controls, id, 0);
                 }
             }
             "ExtractWireframe" if !args.is_empty() => {
@@ -3222,16 +3276,7 @@ fn execute_with_context(
                 recipe.vector(id, 1, &nums[3..], "end");
             }
             "Polyline" | "Curve" | "InterpCrv" | "SrfPt" if creation => {
-                let mut points = Vec::new();
-                for xyz in nums.chunks(3) {
-                    let p = recipe.add("point_xyz");
-                    recipe.param(p, "__preview", ParamValue::Bool(false));
-                    for (i, n) in xyz.iter().enumerate() {
-                        recipe.number(p, i as u16, *n, ["x", "y", "z"][i]);
-                    }
-                    points.push(p);
-                }
-                let merged = recipe.merge(&points);
+                let merged = recipe.coordinate_points(&nums);
                 recipe.wire(merged, id, 0);
                 if closed_polyline || interpolation_closed {
                     let closed = recipe.add("bool_toggle");
@@ -4052,6 +4097,38 @@ mod tests {
         d.undo_pending().unwrap();
         assert_eq!(d.graph, before);
         assert!(execute(&mut d, &empty, "SrfPt 0 0 0 4 2 0 4 0 0 0 2 0").is_err());
+        assert_eq!(d.graph, before);
+    }
+
+    #[test]
+    fn control_grid_command_accepts_coordinates_and_an_ordered_point_selection() {
+        let mut d = doc();
+        let empty = BTreeSet::new();
+        let original = d.graph.clone();
+        let output = run(
+            &mut d,
+            &empty,
+            "SrfControlPtGrid 3 2 2 1 0 0 0 2 0 2 4 0 0 0 2 0 2 2 4 4 2 0",
+        );
+        assert_eq!(
+            first(&mut d, &output).as_mesh().unwrap().positions[144].z,
+            1.5
+        );
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, original);
+
+        let points = ["Point 0 0 0", "Point 4 0 0", "Point 0 2 0", "Point 4 2 0"]
+            .into_iter()
+            .flat_map(|text| run(&mut d, &empty, text))
+            .collect();
+        let before = d.graph.clone();
+        let selected = run(&mut d, &points, "SrfControlPtGrid 2 2 1 1");
+        assert!((first(&mut d, &selected).as_mesh().unwrap().area() - 8.0).abs() < 1e-10);
+        assert!(points.iter().all(|point| d.graph.nodes[point].preview()));
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, before);
+        assert!(execute(&mut d, &points, "SrfControlPtGrid 3 2 2 1").is_err());
+        assert!(execute(&mut d, &empty, "SrfControlPtGrid 2 2 1 1 0 0 0").is_err());
         assert_eq!(d.graph, before);
     }
 
