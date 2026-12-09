@@ -1989,6 +1989,48 @@ class CompatibilityTests(unittest.TestCase):
         with self.assertRaisesRegex(common.BridgeError, "strictly inside"):
             ocp.brep(dict(request, parameters={"iso_direction": "u", "u": 1}))
 
+    def test_extend_nurbs_surface_keeps_original_region_and_exports_editable_3dm(self):
+        def make_surface(bulge):
+            points = [{"geometry": {"kind": "point", "point": p(x, y, z)}}
+                      for y in (0, 2) for x, z in ((0, 0), (2, bulge), (4, 0))]
+            return ocp.brep({"operation": "surface_control_point_grid", "objects": points,
+                             "parameters": {"counts": [3, 2], "degrees": [2, 1]}})["objects"]
+
+        request = {"operation": "extend_nurbs_surface"}
+        planar = ocp.brep(dict(request, objects=make_surface(0),
+                               parameters={"surface_extend_side": "u_min", "distance": .5}))
+        self.assertAlmostEqual(planar["metrics"]["area"], 9.)
+        face, source = ocp.standalone_nurbs_face(make_surface(2), [], None, "Extension fixture")
+        face.Reverse()
+        record = ocp.shape_record(face, "Curved sheet")
+        record["layer"] = "Design"
+        result = ocp.brep(dict(request, objects=[record],
+                               parameters={"surface_extend_side": "v_max", "distance": .5}))
+        extended, = result["objects"]
+        self.assertEqual((extended["name"], extended["layer"]), ("Curved sheet", "Design"))
+        path = self.root / "extended-surface.3dm"
+        bridge.export_3dm({"path": str(path), "objects": [extended]})
+        patch = rhino.File3dm.Read(str(path)).Objects[0].Geometry
+        self.assertIsInstance(patch, rhino.Brep)
+        saved = patch.Faces[0]
+        self.assertTrue(saved.OrientationIsReversed)
+        self.assertEqual((saved.Domain(0).T0, saved.Domain(0).T1, saved.Domain(1).T0, saved.Domain(1).T1),
+                         (0, 1, 0, 1.25))
+        for u in (.1, .55, .9):
+            for v in (0., .6, 1.):
+                self.assertLess(saved.PointAt(u, v).DistanceTo(rhino.Point3d(*source.Value(u, v).Coord())), 1e-12)
+        self.assertAlmostEqual(saved.PointAt(.5, 1.25).DistanceTo(saved.PointAt(.5, 1.)), .5)
+        with self.assertRaisesRegex(common.BridgeError, "extension distance"):
+            ocp.brep(dict(request, objects=[record], parameters={"distance": 0}))
+
+        annulus = self.quarter_annulus_surface()
+        rational, = ocp.brep(dict(request, objects=[annulus],
+                                  parameters={"surface_extend_side": "u_max", "distance": .1}))["objects"]
+        path = self.root / "extended-rational-surface.3dm"
+        bridge.export_3dm({"path": str(path), "objects": [rational]})
+        saved_rational = rhino.File3dm.Read(str(path)).Objects[0].Geometry.Faces[0].ToNurbsSurface()
+        self.assertTrue(saved_rational.IsRational)
+
     def test_surface_through_point_grid_interpolates_every_input_sample(self):
         coordinates = [p(x, y, x*x/4 + y*y/3) for y in (0, 1, 3) for x in (0, 2, 5)]
         points = [{"geometry": {"kind": "point", "point": coordinate}} for coordinate in coordinates]
