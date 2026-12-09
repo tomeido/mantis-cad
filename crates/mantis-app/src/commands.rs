@@ -1588,6 +1588,40 @@ pub fn visible_mesh_stl(
     }
 }
 
+pub fn visible_dxf(
+    doc: &mut Document,
+    visibility: &crate::viewport::ObjectVisibility,
+) -> Result<(String, usize), String> {
+    use crate::viewport::{layers, SceneGeom};
+    use mantis_kernel::dxf::{self, DxfEntity, DxfGeometry};
+
+    doc.evaluate();
+    let graph = doc.display_graph();
+    let mut entities = Vec::new();
+    let mut omitted = 0;
+    for item in crate::viewport::collect_scene(graph, &doc.last_eval, visibility) {
+        let geometry = match item.geom {
+            SceneGeom::Curve(curve) => DxfGeometry::Curve((*curve).clone()),
+            SceneGeom::Point(point) => DxfGeometry::Point(point),
+            SceneGeom::Mesh(_) => {
+                omitted += 1;
+                continue;
+            }
+        };
+        let layer = graph
+            .nodes
+            .get(&item.node)
+            .and_then(|node| layers::membership(graph, node))
+            .and_then(|layer| graph.nodes.get(&layer))
+            .map_or_else(String::new, layers::name);
+        entities.push(DxfEntity { layer, geometry });
+    }
+    if entities.is_empty() {
+        return Err("DXF export needs a visible point or curve.".into());
+    }
+    Ok((dxf::write_ascii(&entities)?, omitted))
+}
+
 #[derive(Clone, Copy)]
 pub enum GeometryImportFormat {
     Stl,
@@ -4903,6 +4937,29 @@ mod tests {
         }
         d.undo_pending().unwrap();
         assert!(d.graph.nodes.is_empty());
+    }
+
+    #[test]
+    fn dxf_export_respects_visibility_without_editing_the_model() {
+        let mut d = doc();
+        let point = run(&mut d, &BTreeSet::new(), "Point 1 2 3");
+        run(&mut d, &BTreeSet::new(), "Box 1 1 1");
+        run(&mut d, &BTreeSet::new(), "Line 0 0 0 2 0 0");
+        d.evaluate();
+        let graph = d.graph.clone();
+        let mut viewport = crate::viewport::ViewportPanel::new();
+        viewport
+            .change_object_visibility(&d, &point, "Hide", &[])
+            .unwrap();
+        let (payload, omitted) = visible_dxf(&mut d, &viewport.object_visibility).unwrap();
+        assert_eq!(omitted, 1);
+        let drawing = mantis_kernel::dxf::read_ascii(payload.as_bytes()).unwrap();
+        assert_eq!(drawing.entities.len(), 1);
+        let mantis_kernel::dxf::DxfGeometry::Curve(curve) = &drawing.entities[0].geometry else {
+            panic!("expected a visible DXF curve");
+        };
+        assert!((curve.length() - 2.).abs() < 1e-12);
+        assert_eq!(d.graph, graph);
     }
 
     #[test]

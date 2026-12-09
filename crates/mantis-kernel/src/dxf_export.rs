@@ -1,0 +1,371 @@
+//! ASCII DXF export for model-space points and curves.
+
+use super::{object_plane, DxfEntity, DxfGeometry, MAX_DXF_BYTES, MAX_ENTITIES};
+use crate::{Curve, Vec3};
+use std::collections::{BTreeMap, BTreeSet};
+use std::f64::consts::TAU;
+use std::fmt::{Display, Write as _};
+
+/// Write points and curves in millimeters with their model layers.
+pub fn write_ascii(entities: &[DxfEntity]) -> Result<String, String> {
+    if entities.is_empty() || entities.len() > MAX_ENTITIES {
+        return Err("DXF export needs between 1 and 10,000 drawing objects.".into());
+    }
+    let layers = layer_names(entities);
+    let mut writer = Writer {
+        text: String::new(),
+        handle: 0x10000,
+    };
+    writer.group(0, "SECTION");
+    writer.group(2, "HEADER");
+    writer.group(9, "$ACADVER");
+    writer.group(1, "AC1021");
+    writer.group(9, "$INSUNITS");
+    writer.group(70, 4);
+    writer.group(0, "ENDSEC");
+    writer.group(0, "SECTION");
+    writer.group(2, "TABLES");
+    writer.group(0, "TABLE");
+    writer.group(2, "LAYER");
+    writer.group(5, "10");
+    writer.group(100, "AcDbSymbolTable");
+    let unique = layers
+        .values()
+        .map(String::as_str)
+        .chain(["0"])
+        .collect::<BTreeSet<_>>();
+    writer.group(70, unique.len());
+    for (i, layer) in unique.into_iter().enumerate() {
+        writer.group(0, "LAYER");
+        writer.group(5, format_args!("{:X}", 0x11 + i));
+        writer.group(330, "10");
+        writer.group(100, "AcDbSymbolTableRecord");
+        writer.group(100, "AcDbLayerTableRecord");
+        writer.group(2, layer);
+        writer.group(70, 0);
+        writer.group(62, 7);
+        writer.group(6, "Continuous");
+    }
+    writer.group(0, "ENDTAB");
+    writer.group(0, "ENDSEC");
+    writer.group(0, "SECTION");
+    writer.group(2, "ENTITIES");
+    for entity in entities {
+        let layer = &layers[&entity.layer];
+        match &entity.geometry {
+            DxfGeometry::Point(point) => {
+                writer.entity("POINT", layer, "AcDbPoint");
+                writer.point(10, *point)?;
+            }
+            DxfGeometry::Curve(curve) => writer.curve(layer, curve)?,
+        }
+        if writer.text.len() > MAX_DXF_BYTES {
+            return Err("DXF file exceeds 32 MiB.".into());
+        }
+    }
+    writer.group(0, "ENDSEC");
+    writer.group(0, "EOF");
+    Ok(writer.text)
+}
+
+fn layer_names(entities: &[DxfEntity]) -> BTreeMap<String, String> {
+    let mut used = BTreeSet::from(["0".to_string()]);
+    let mut result = BTreeMap::new();
+    for entity in entities {
+        result.entry(entity.layer.clone()).or_insert_with(|| {
+            let source = entity.layer.trim();
+            if source.is_empty() || source == "0" {
+                return "0".into();
+            }
+            let base: String = source
+                .chars()
+                .map(|ch| {
+                    if ch.is_control() || "<>/\\\":;?*|=,`".contains(ch) {
+                        '_'
+                    } else {
+                        ch
+                    }
+                })
+                .take(70)
+                .collect();
+            let mut name = base.clone();
+            let mut suffix = 2;
+            while !used.insert(name.to_lowercase()) {
+                name = format!("{base}_{suffix}");
+                suffix += 1;
+            }
+            name
+        });
+    }
+    result
+}
+
+struct Writer {
+    text: String,
+    handle: usize,
+}
+
+impl Writer {
+    fn group(&mut self, code: u16, value: impl Display) {
+        writeln!(self.text, "{code}\n{value}").unwrap();
+    }
+
+    fn point(&mut self, code: u16, point: Vec3) -> Result<(), String> {
+        if ![point.x, point.y, point.z]
+            .into_iter()
+            .all(|value| value.abs() <= 1e12)
+        {
+            return Err("An exported DXF point exceeds the supported coordinate range.".into());
+        }
+        self.group(code, point.x);
+        self.group(code + 10, point.y);
+        self.group(code + 20, point.z);
+        Ok(())
+    }
+
+    fn entity(&mut self, kind: &str, layer: &str, subclass: &str) {
+        self.group(0, kind);
+        let handle = self.handle;
+        self.group(5, format_args!("{handle:X}"));
+        self.handle += 1;
+        self.group(100, "AcDbEntity");
+        self.group(8, layer);
+        self.group(100, subclass);
+    }
+
+    fn curve(&mut self, layer: &str, curve: &Curve) -> Result<(), String> {
+        match curve {
+            Curve::Line { a, b } => {
+                if a == b {
+                    return Err("An exported DXF line has zero length.".into());
+                }
+                self.entity("LINE", layer, "AcDbLine");
+                self.point(10, *a)?;
+                self.point(11, *b)?;
+            }
+            Curve::Circle { plane, radius } => {
+                self.circular(layer, plane.origin, plane.normal(), *radius, None)?
+            }
+            Curve::Arc {
+                plane,
+                radius,
+                start_angle,
+                end_angle,
+            } => {
+                let sweep = end_angle - start_angle;
+                if !sweep.is_finite() || sweep == 0.0 || sweep.abs() > TAU {
+                    return Err("An exported DXF arc needs a sweep up to one revolution.".into());
+                }
+                let normal = plane.normal() * sweep.signum();
+                let points =
+                    (sweep.abs() < TAU).then(|| [curve.point_at(0.0), curve.point_at(1.0)]);
+                self.circular(layer, plane.origin, normal, *radius, points)?;
+            }
+            Curve::Polyline { points, closed } => self.polyline(layer, points, *closed)?,
+            Curve::PolyCurve(poly) => {
+                for segment in poly.segments() {
+                    self.curve(layer, segment)?;
+                }
+            }
+            Curve::Nurbs(spline) => {
+                if !spline.has_valid_data() {
+                    return Err(
+                        "Cannot export a DXF spline with invalid control points or knots.".into(),
+                    );
+                }
+                let rational = spline.weights.iter().any(|weight| *weight != 1.0);
+                self.entity("SPLINE", layer, "AcDbSpline");
+                self.group(
+                    70,
+                    u8::from(curve.is_closed()) | if rational { 4 } else { 0 },
+                );
+                self.group(71, spline.degree);
+                self.group(72, spline.knots.len());
+                self.group(73, spline.control_points.len());
+                self.group(74, 0);
+                for knot in &spline.knots {
+                    self.group(40, knot);
+                }
+                if rational {
+                    for weight in &spline.weights {
+                        self.group(41, weight);
+                    }
+                }
+                for point in &spline.control_points {
+                    self.point(10, *point)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn circular(
+        &mut self,
+        layer: &str,
+        center: Vec3,
+        normal: Vec3,
+        radius: f64,
+        arc: Option<[Vec3; 2]>,
+    ) -> Result<(), String> {
+        if !(0.0 < radius && radius <= 1e12) {
+            return Err("An exported DXF circle or arc has an invalid radius.".into());
+        }
+        let ocs = object_plane(normal)?;
+        self.entity(
+            if arc.is_some() { "ARC" } else { "CIRCLE" },
+            layer,
+            "AcDbCircle",
+        );
+        self.point(
+            10,
+            Vec3::new(
+                center.dot(ocs.x_axis),
+                center.dot(ocs.y_axis),
+                center.dot(ocs.normal()),
+            ),
+        )?;
+        self.group(40, radius);
+        self.point(210, ocs.normal())?;
+        if let Some([start, end]) = arc {
+            self.group(100, "AcDbArc");
+            let angle = |point: Vec3| {
+                let offset = point - center;
+                offset
+                    .dot(ocs.y_axis)
+                    .atan2(offset.dot(ocs.x_axis))
+                    .to_degrees()
+                    .rem_euclid(360.0)
+            };
+            self.group(50, angle(start));
+            self.group(51, angle(end));
+        }
+        Ok(())
+    }
+
+    fn polyline(&mut self, layer: &str, points: &[Vec3], closed: bool) -> Result<(), String> {
+        if !(2..=super::MAX_POLYLINE_VERTICES).contains(&points.len()) {
+            return Err("DXF export needs between 2 and 10,000 vertices per polyline.".into());
+        }
+        if points.iter().all(|point| point.z == points[0].z) {
+            self.entity("LWPOLYLINE", layer, "AcDbPolyline");
+            self.group(90, points.len());
+            self.group(70, u8::from(closed));
+            self.group(38, points[0].z);
+            for point in points {
+                if !point.is_finite()
+                    || [point.x, point.y, point.z]
+                        .into_iter()
+                        .any(|value| value.abs() > 1e12)
+                {
+                    return Err(
+                        "An exported DXF point exceeds the supported coordinate range.".into(),
+                    );
+                }
+                self.group(10, point.x);
+                self.group(20, point.y);
+            }
+        } else {
+            self.entity("POLYLINE", layer, "AcDb3dPolyline");
+            self.group(66, 1);
+            self.point(10, Vec3::ZERO)?;
+            self.group(70, 8 | u8::from(closed));
+            for point in points {
+                self.entity("VERTEX", layer, "AcDbVertex");
+                self.group(100, "AcDb3dPolylineVertex");
+                self.point(10, *point)?;
+                self.group(70, 32);
+            }
+            self.entity("SEQEND", layer, "AcDbSequenceEnd");
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{dxf::read_ascii, NurbsCurve, Plane};
+
+    #[test]
+    fn dxf_export_round_trips_reversed_tilted_arc_and_layers() {
+        let plane = Plane {
+            origin: Vec3::new(1.0, 2.0, 3.0),
+            x_axis: Vec3::X,
+            y_axis: Vec3::Z,
+        };
+        let arc = Curve::Arc {
+            plane,
+            radius: 3.0,
+            start_angle: 0.75,
+            end_angle: -1.6,
+        };
+        let points = vec![
+            Vec3::new(0., 0., 5.),
+            Vec3::new(2., 0., 5.),
+            Vec3::new(2., 3., 5.),
+        ];
+        let ring = Curve::Polyline {
+            points,
+            closed: true,
+        };
+        let drawing = write_ascii(&[
+            DxfEntity {
+                layer: "Cut|Fold".into(),
+                geometry: DxfGeometry::Curve(arc.clone()),
+            },
+            DxfEntity {
+                layer: "Cut:Fold".into(),
+                geometry: DxfGeometry::Curve(ring.clone()),
+            },
+            DxfEntity {
+                layer: String::new(),
+                geometry: DxfGeometry::Point(Vec3::Z),
+            },
+        ])
+        .unwrap();
+        assert!(drawing.contains("9\n$INSUNITS\n70\n4\n"));
+        let read = read_ascii(drawing.as_bytes()).unwrap();
+        assert_eq!(read.entities[0].layer, "Cut_Fold");
+        assert_eq!(read.entities[1].layer, "Cut_Fold_2");
+        assert_eq!(read.entities[2].layer, "0");
+        let DxfGeometry::Curve(imported_arc) = &read.entities[0].geometry else {
+            panic!("expected arc")
+        };
+        for t in [0.0, 0.25, 0.5, 1.0] {
+            assert!(arc.point_at(t).distance(imported_arc.point_at(t)) < 1e-12);
+        }
+        let DxfGeometry::Curve(imported_ring) = &read.entities[1].geometry else {
+            panic!("expected polyline")
+        };
+        assert_eq!(imported_ring, &ring);
+    }
+
+    #[test]
+    fn dxf_export_writes_spline_weights_and_spatial_polyline_vertices() {
+        let spline = Curve::Nurbs(NurbsCurve {
+            degree: 2,
+            control_points: vec![Vec3::X, Vec3::X + Vec3::Y, Vec3::Y],
+            weights: vec![1.0, 0.75, 1.0],
+            knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        });
+        let path = Curve::Polyline {
+            points: vec![Vec3::ZERO, Vec3::X, Vec3::Z],
+            closed: false,
+        };
+        let dxf = write_ascii(&[
+            DxfEntity {
+                layer: "Guide".into(),
+                geometry: DxfGeometry::Curve(spline),
+            },
+            DxfEntity {
+                layer: "Path".into(),
+                geometry: DxfGeometry::Curve(path),
+            },
+        ])
+        .unwrap();
+        assert!(dxf.contains("100\nAcDbSpline\n70\n4\n71\n2\n72\n6\n73\n3\n"));
+        assert!(dxf.contains("41\n1\n41\n0.75\n41\n1\n"));
+        assert!(dxf.contains("100\nAcDb3dPolyline\n66\n1\n10\n0\n20\n0\n30\n0\n70\n8\n"));
+        assert_eq!(dxf.matches("0\nVERTEX\n").count(), 3);
+    }
+}

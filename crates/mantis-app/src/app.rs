@@ -1354,6 +1354,10 @@ impl MantisApp {
                         self.save_workspace_file(errors);
                         ui.close_menu();
                     }
+                    if ui.button("Export DXF drawing…").clicked() {
+                        if let Err(error) = self.export_dxf() { errors.push(error); }
+                        ui.close_menu();
+                    }
                     ui.separator();
                     if ui.button("Copy / paste workspace JSON…").clicked() {
                         self.transfer_dialog.open = true;
@@ -1909,6 +1913,36 @@ impl MantisApp {
             Ok(None) => {}
             Err(error) => errors.push(error),
         }
+    }
+
+    fn export_dxf(&mut self) -> Result<(), String> {
+        let (payload, omitted) =
+            crate::commands::visible_dxf(&mut self.doc, &self.viewport.object_visibility)?;
+        let filename = "mantis-drawing.dxf";
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut status = {
+            let Some(path) = rfd::FileDialog::new()
+                .set_title("Export DXF drawing")
+                .add_filter("DXF drawing", &["dxf"])
+                .set_file_name(filename)
+                .save_file()
+            else {
+                return Ok(());
+            };
+            crate::cad_io::write_new(&path, payload.as_bytes())
+                .map_err(|error| format!("Cannot save {}: {error}", path.display()))?;
+            format!("Saved {}.", path.display())
+        };
+        #[cfg(target_arch = "wasm32")]
+        let mut status = {
+            crate::commands::download_text(&payload, filename)?;
+            format!("Downloading {filename}.")
+        };
+        if omitted > 0 {
+            status.push_str(&format!(" Skipped {omitted} visible mesh objects."));
+        }
+        self.toast(status, false);
+        Ok(())
     }
 
     fn import_local_file(&mut self, file: LocalFile) -> Result<(), String> {
