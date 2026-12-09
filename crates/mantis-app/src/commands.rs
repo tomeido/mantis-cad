@@ -2580,6 +2580,7 @@ fn execute_with_context(
         "Trim" => arity(&[1, 2])?,
         "Sweep1" | "Sweep2" | "EdgeSrf" => arity(&[0, 1, 2])?,
         "SrfPt" => arity(&[0, 9, 12])?,
+        "SrfControlPtGrid" | "SrfPtGrid" => {}
         "Project" => arity(&[0, 3, 4])?,
         "Pull" => arity(&[0, 1])?,
         "UnifyMeshNormals" => arity(&[0, 1])?,
@@ -4147,6 +4148,17 @@ mod tests {
         let mut d = doc();
         let empty = BTreeSet::new();
         let original = d.graph.clone();
+        let linear = run(
+            &mut d,
+            &empty,
+            "SrfControlPtGrid 3 2 1 1 0 0 0 2 0 2 4 0 0 0 2 0 2 2 4 4 2 0",
+        );
+        assert_eq!(
+            first(&mut d, &linear).as_mesh().unwrap().positions[144].z,
+            3.0
+        );
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, original);
         let output = run(
             &mut d,
             &empty,
