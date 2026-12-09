@@ -2108,6 +2108,46 @@ class CompatibilityTests(unittest.TestCase):
         saved_rational = rhino.File3dm.Read(str(path)).Objects[0].Geometry.Faces[0].ToNurbsSurface()
         self.assertTrue(saved_rational.IsRational)
 
+    def test_match_surface_boundary_refines_different_axes_and_preserves_exact_3dm(self):
+        def grid(coordinates, counts, degrees):
+            points = [{"geometry": {"kind": "point", "point": p(*xyz)}} for xyz in coordinates]
+            record, = ocp.brep({"operation": "surface_control_point_grid", "objects": points,
+                                "parameters": {"counts": counts, "degrees": degrees}})["objects"]
+            return record
+
+        source = grid([(x, y, 0) for y in (0, 1, 2) for x in (0, 3)], [2, 3], [1, 1])
+        moving_face, moving = ocp.standalone_nurbs_face([source], [], None, "Moving fixture")
+        moving_face.Reverse()
+        source = ocp.shape_record(moving_face, "Moving sheet")
+        source["layer"] = "Design"
+        vertices = [(4, 2, 0), (5, 1.5, 1), (4, .6, .6), (4, 0, 0)]
+        reference = grid([(x + d, y, z) for d in (0, 2) for x, y, z in vertices], [4, 2], [2, 1])
+        reference_face, guide = ocp.standalone_nurbs_face([reference], [], None, "Reference fixture")
+        guide.InsertUKnot(.28, 1, 0, False)
+        guide.SetPole(2, 1, guide.Pole(2, 1), .75)
+        reference = ocp.shape_record(ocp.refined_nurbs_face(reference_face, guide), "Reference sheet")
+        request = {"operation": "match_surface_boundary", "objects": [source, reference],
+                   "parameters": {"moving_side": "u_max", "reference_side": "v_min",
+                                  "reverse_reference": True}}
+        result = ocp.brep(request)
+        matched, = result["objects"]
+        self.assertEqual((matched["name"], matched["layer"]), ("Moving sheet", "Design"))
+        path = self.root / "matched-surface.3dm"
+        bridge.export_3dm({"path": str(path), "objects": [matched]})
+        patch = rhino.File3dm.Read(str(path)).Objects[0].Geometry.Faces[0]
+        self.assertTrue(patch.OrientationIsReversed)
+        self.assertTrue(patch.ToNurbsSurface().IsRational)
+        self.assertEqual((patch.Degree(0), patch.Degree(1)), (1, 2))
+        for i in range(21):
+            t = i / 20
+            boundary = rhino.Point3d(*guide.Value(1 - t, 0).Coord())
+            self.assertLess(patch.PointAt(1, t).DistanceTo(boundary), 1e-10)
+            opposite_edge = rhino.Point3d(*moving.Value(0, t).Coord())
+            self.assertLess(patch.PointAt(0, t).DistanceTo(opposite_edge), 1e-10)
+        invalid = dict(request["parameters"], moving_side="invalid")
+        with self.assertRaisesRegex(common.BridgeError, "Choose a U minimum"):
+            ocp.brep(dict(request, parameters=invalid))
+
     def test_fillet_adjacent_surfaces_creates_exact_rounded_patch_and_joined_step(self):
         def face(corners):
             points = [{"geometry": {"kind": "point", "point": p(*xyz)}} for xyz in corners]

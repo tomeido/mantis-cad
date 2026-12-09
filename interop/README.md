@@ -34,6 +34,7 @@ sh setup.sh --uninstall    # 설치한 모듈 제거
 - **Extract Surface Control Points**는 면의 제어점을 원래 좌표 단위의 개별 점으로 복제하고, 그래프에서 U 방향을 가로로 배치합니다. 결과에 U·V 점 개수와 차수가 표시됩니다.
 - **Edit Surface Control Point**는 U·V 번호로 지정한 제어점의 위치를 mm 단위로 이동하거나 가중치를 변경합니다. 면의 차수, 매듭, 나머지 제어점은 그대로 유지됩니다.
 - **Fillet Adjacent Surfaces**는 경계 하나를 공유하는 두 B-rep 면을 지정 반경의 접선 곡면으로 연결합니다. 입력을 잘라 하나의 셸로 결합하거나 필렛 면만 만들 수 있습니다.
+- **Match Surface Boundary**는 첫 번째 NURBS 면의 U 또는 V 경계 위치를 기준 면의 선택 경계에 맞춥니다. 차수와 매듭을 자동으로 맞추고, 필요한 경우 기준 경계의 진행 방향을 뒤집을 수 있습니다.
 - 같은 면에 **Increase Surface Degree**를 실행하면 형상과 매개변수화가 유지됩니다. U 또는 V 차수를 `0`으로 입력하면 해당 방향의 차수를 유지합니다.
 - **Refit Surface**는 같은 종류의 면에서 U·V 최대 차수와 mm 단위 허용오차 안에서 제어점 수를 줄입니다. 결과에 제어점 수 변화와 추정 편차가 표시됩니다.
 - **Increase Curve Degree**는 곡선의 형상을 유지하면서 차수를 높입니다. 기존 NURBS 곡선의 매개변수 범위도 유지됩니다.

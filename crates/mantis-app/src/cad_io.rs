@@ -164,6 +164,8 @@ pub struct CadIo {
     surface_control_offset: [f64; 3],
     surface_control_set_weight: bool,
     surface_control_weight: f64,
+    match_boundary_sides: [usize; 2],
+    match_reverse_reference: bool,
     grid_counts: [u32; 2],
     grid_degrees: [u32; 2],
     grid_keep_points: bool,
@@ -272,6 +274,8 @@ impl Default for CadIo {
             surface_control_offset: [0.; 3],
             surface_control_set_weight: false,
             surface_control_weight: 1.,
+            match_boundary_sides: [1, 0],
+            match_reverse_reference: false,
             grid_counts: [4; 2],
             grid_degrees: [3; 2],
             grid_keep_points: true,
@@ -397,7 +401,8 @@ impl CadIo {
                             ("surface_from_edge_curves", "Surface from Edge Curves"), ("refit_nurbs_surface", "Refit Surface"),
                             ("split_surface_at_isocurves", "Split at Isocurves"), ("refit_curves", "Refit Curves"),
                             ("extend_nurbs_surface", "Extend Surface"), ("extract_surface_control_points", "Extract Surface Control Points"),
-                            ("edit_surface_control_point", "Edit Surface Control Point")];
+                            ("edit_surface_control_point", "Edit Surface Control Point"),
+                            ("match_surface_boundary", "Match Surface Boundary")];
                         const SWEEP_TRANSITIONS: &[(&str, &str)] = &[
                             ("miter", "Miter"), ("round", "Round"), ("transformed", "Transformed")
                         ];
@@ -818,6 +823,21 @@ impl CadIo {
                             });
                             ui.checkbox(&mut self.refine_copy, "Keep original visible");
                         }
+                        if operation == "match_surface_boundary" {
+                            for (label, side) in ["Moving boundary", "Reference boundary"].into_iter().zip(&mut self.match_boundary_sides) {
+                                ui.horizontal(|ui| {
+                                    ui.label(label);
+                                    egui::ComboBox::from_id_salt(label).selected_text(SURFACE_SIDES[*side].1)
+                                        .show_ui(ui, |ui| {
+                                            for (index, (_, label)) in SURFACE_SIDES.iter().enumerate() {
+                                                ui.selectable_value(side, index, *label);
+                                            }
+                                        });
+                                });
+                            }
+                            ui.checkbox(&mut self.match_reverse_reference, "Reverse reference direction");
+                            ui.checkbox(&mut self.refine_copy, "Keep original visible");
+                        }
                         if matches!(operation, "surface_control_point_grid" | "surface_through_point_grid") {
                             for (axis, (count, degree)) in ["U points", "V points"].into_iter()
                                 .zip(self.grid_counts.iter_mut().zip(&mut self.grid_degrees)) {
@@ -857,6 +877,7 @@ impl CadIo {
                             "extract_isocurves" => "Select one B-rep. The curves follow the selected face's UV directions.",
                             "extract_surface_control_points" => "Select one standalone NURBS face to copy its control points in UV order.",
                             "edit_surface_control_point" => "Select one standalone NURBS face and specify the control point by its one-based U and V indices.",
+                            "match_surface_boundary" => "Select two standalone NURBS faces. The first face in graph order is adjusted to match the reference boundary's position.",
                             "insert_surface_knots" => "Select a standalone, nonperiodic NURBS face with four complete UV sides.",
                             "split_surface_at_isocurves" => "Select one standalone NURBS face. Choose the normalized U or V coordinates where the face will split.",
                             "extend_nurbs_surface" => "Select one standalone NURBS face. Choose the boundary to extend.",
@@ -882,7 +903,7 @@ impl CadIo {
                         if ui.add_enabled(can_run, egui::Button::new("Run B-rep operation")).clicked() {
                             let mut owners = Vec::new();
                             let records = if primitive { Ok((Vec::new(), None)) }
-                                else if operation == "cap_planar_holes" {
+                                else if matches!(operation, "cap_planar_holes" | "match_surface_boundary") {
                                     collect_geometry_records(doc, Some(selection), None, Some(&mut owners))
                                         .map(|(objects, document, _)| (objects, document))
                                 }
@@ -1003,6 +1024,10 @@ impl CadIo {
                                         if self.surface_control_set_weight {
                                             parameters["weight"] = json!(self.surface_control_weight);
                                         }
+                                    } else if operation == "match_surface_boundary" {
+                                        parameters["moving_side"] = json!(SURFACE_SIDES[self.match_boundary_sides[0]].0);
+                                        parameters["reference_side"] = json!(SURFACE_SIDES[self.match_boundary_sides[1]].0);
+                                        parameters["reverse_reference"] = json!(self.match_reverse_reference);
                                     } else if matches!(operation, "surface_control_point_grid" | "surface_through_point_grid") {
                                         parameters["counts"] = json!(self.grid_counts);
                                         if operation == "surface_control_point_grid" {
@@ -1025,7 +1050,7 @@ impl CadIo {
                                         "transform_brep" => !self.transform_copy,
                                         "insert_surface_knots" | "split_surface_at_isocurves" | "elevate_surface_degree" | "elevate_curve_degree" | "refit_curves"
                                             | "remove_curve_knot" | "remove_surface_knots" | "reorient_surface" | "refit_nurbs_surface"
-                                            | "extend_nurbs_surface" | "edit_surface_control_point" => !self.refine_copy,
+                                            | "extend_nurbs_surface" | "edit_surface_control_point" | "match_surface_boundary" => !self.refine_copy,
                                         "duplicate_edges" | "duplicate_borders" | "project_to_brep" | "split_surface_curves"
                                             | "make_brep_drawing" | "section_brep" | "contour_brep" | "planar_srf"
                                             | "intersect_objects" | "pull_to_brep" | "extract_isocurves" | "extract_surface_control_points" | "untrim_holes"
@@ -1034,6 +1059,11 @@ impl CadIo {
                                     };
                                     let hide = if !hide_input { Vec::new() } else if operation == "cap_planar_holes" {
                                         owners
+                                    } else if operation == "match_surface_boundary" {
+                                        match owners.as_slice() {
+                                            [moving, reference] if moving != reference => vec![*moving],
+                                            _ => Vec::new(),
+                                        }
                                     } else {
                                         selection.iter().copied().collect()
                                     };
