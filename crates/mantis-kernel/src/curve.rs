@@ -838,6 +838,32 @@ impl Curve {
         Ok(points)
     }
 
+    /// Join consecutive control vertices into a polyline with the source closure.
+    pub fn control_polygon(&self) -> Result<Curve, String> {
+        let mut points = self.control_vertices()?;
+        let closed = self.is_closed();
+        if let Curve::Nurbs(curve) = self {
+            let degree = curve.degree;
+            if closed
+                && degree > 0
+                && points.len().saturating_sub(degree) > degree
+                && curve.knots.first() != curve.knots.get(degree)
+                && points.ends_with(&points[..degree])
+            {
+                points.truncate(points.len() - degree);
+            }
+        }
+        points.dedup();
+        if closed && points.first() == points.last() {
+            points.pop();
+        }
+        let minimum = if closed { 3 } else { 2 };
+        if points.len() < minimum {
+            return Err("The curve has too few control vertices for a control polygon.".into());
+        }
+        Ok(Curve::Polyline { points, closed })
+    }
+
     /// Estimated bytes for numeric curve data.
     pub fn approx_byte_size(&self) -> usize {
         match self {

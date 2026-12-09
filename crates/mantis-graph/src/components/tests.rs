@@ -102,6 +102,7 @@ const FROZEN_TYPE_NAMES: &[&str] = &[
     "curve_radius",
     "rebuild_curve",
     "rectangle",
+    "extract_control_polygon",
     "end_points",
     "reverse_curve",
     "flip_geometry",
@@ -192,7 +193,7 @@ fn registry_contains_all_frozen_type_names() {
         // Port specs must be constructible without panicking.
         let _ = (c.inputs(), c.outputs());
     }
-    assert_eq!(FROZEN_TYPE_NAMES.len(), 136);
+    assert_eq!(FROZEN_TYPE_NAMES.len(), 137);
     assert_eq!(reg.iter().count(), FROZEN_TYPE_NAMES.len());
 }
 
@@ -219,6 +220,42 @@ fn extract_points_returns_curve_controls_and_unique_mesh_vertex_positions() {
     assert_eq!(points.len(), 3);
     approx_vec(points[1].as_vector().unwrap(), Vec3::new(2.0, 2.0, 0.0));
     assert!(eval("extract_points", &[Value::Number(2.0)]).is_err());
+}
+
+#[test]
+fn control_polygon_joins_ordered_controls_and_wraps_periodic_splines_once() {
+    let controls = [
+        Vec3::ZERO,
+        Vec3::new(2.0, 0.0, 0.0),
+        Vec3::new(1.0, 2.0, 0.0),
+    ];
+    for closed in [false, true] {
+        let spline = mantis_kernel::NurbsCurve::from_points(&controls, 2, closed).unwrap();
+        let output = eval(
+            "extract_control_polygon",
+            &[Value::Curve(Arc::new(Curve::Nurbs(spline)))],
+        )
+        .unwrap();
+        assert_eq!(
+            output,
+            [Value::Curve(Arc::new(Curve::Polyline {
+                points: controls.to_vec(),
+                closed
+            }))],
+        );
+    }
+    let circle = Curve::Circle {
+        plane: Plane::world_xy(),
+        radius: 2.0,
+    };
+    let output = eval("extract_control_polygon", &[Value::Curve(Arc::new(circle))]).unwrap();
+    let polygon = output[0].as_curve().unwrap();
+    let Curve::Polyline { points, closed } = polygon.as_ref() else {
+        panic!("expected a closed control polygon");
+    };
+    assert!(*closed);
+    assert_eq!(points.len(), 8);
+    approx_vec(points[1], Vec3::new(2.0, 2.0, 0.0));
 }
 
 #[test]
