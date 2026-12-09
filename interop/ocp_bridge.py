@@ -1180,11 +1180,11 @@ def ordered_point_grid(inputs, parameters, operation):
     return grid, counts
 
 
-def face_from_point_grid(surface):
+def natural_surface_face(surface, source):
     tolerance = Precision.Confusion_s()
     face = BRepBuilderAPI_MakeFace(surface, tolerance)
     if not face.IsDone() or surface_area(face.Face()) <= tolerance**2:
-        raise BridgeError("The grid must enclose a surface with nonzero area")
+        raise BridgeError(f"{source} must enclose a surface with nonzero area")
     return valid(face.Face())
 
 
@@ -1206,7 +1206,7 @@ def surface_control_point_grid(inputs, parameters):
     uk, um = clamped_knots(nu, pu)
     vk, vm = clamped_knots(nv, pv)
     surface = Geom_BSplineSurface(poles, uk, vk, um, vm, pu, pv, False, False)
-    return face_from_point_grid(surface)
+    return natural_surface_face(surface, "The grid")
 
 
 def surface_through_point_grid(inputs, parameters):
@@ -1215,7 +1215,7 @@ def surface_through_point_grid(inputs, parameters):
     interpolation.Interpolate(points, Approx_IsoParametric)
     if not interpolation.IsDone():
         raise BridgeError("OpenCascade could not interpolate the point grid")
-    return face_from_point_grid(interpolation.Surface())
+    return natural_surface_face(interpolation.Surface(), "The grid")
 
 
 def extract_isocurves(inputs, parameters, warnings, document):
@@ -2344,10 +2344,10 @@ def pipe_curves(inputs, parameters, warnings, document):
     return {"objects": objects, "warnings": warnings, "metrics": metrics(compound(parts))}
 
 
-def open_sweep_spline(data, scale, tolerance):
+def open_profile_spline(data, scale, tolerance, label):
     wire = curve_wire(data, scale)
     if BRep_Tool.IsClosed_s(wire):
-        raise BridgeError("The two rails and section profiles must be open curves")
+        raise BridgeError(f"{label} must be open curves")
     explorer = BRepTools_WireExplorer(wire)
     spline = edge_bspline(explorer.Current())
     explorer.Next()
@@ -2356,18 +2356,94 @@ def open_sweep_spline(data, scale, tolerance):
     joined = GeomConvert_CompCurveToBSplineCurve(spline)
     while explorer.More():
         if not joined.Add(edge_bspline(explorer.Current()), tolerance, True):
-            raise BridgeError("An open sweep curve contains disconnected segments")
+            raise BridgeError(f"{label} must have connected segments")
         explorer.Next()
     return joined.BSplineCurve()
 
 
-def contact_on_rail(point, rail):
-    first, last = rail.FirstParameter(), rail.LastParameter()
-    options = [(point.Distance(rail.Value(parameter)), parameter) for parameter in (first, last)]
-    projection = GeomAPI_ProjectPointOnCurve(point, rail, first, last)
+def closest_curve_parameter(point, curve):
+    first, last = curve.FirstParameter(), curve.LastParameter()
+    options = [(point.Distance(curve.Value(parameter)), parameter) for parameter in (first, last)]
+    projection = GeomAPI_ProjectPointOnCurve(point, curve, first, last)
     if projection.NbPoints():
         options.append((projection.LowerDistance(), projection.LowerDistanceParameter()))
     return min(options)
+
+
+def boundary_curve_loop(curves, tolerance):
+    first, *remaining = curves
+    ordered = [first]
+    while remaining:
+        end = ordered[-1].EndPoint()
+        matches = [(index, reverse) for index, curve in enumerate(remaining)
+                   for reverse, point in enumerate((curve.StartPoint(), curve.EndPoint()))
+                   if end.Distance(point) < tolerance]
+        if len(matches) != 1:
+            raise BridgeError("Three or four edge curves must form one closed boundary")
+        index, reverse = matches[0]
+        curve = remaining.pop(index)
+        if reverse:
+            curve.Reverse()
+        ordered.append(curve)
+    if ordered[-1].EndPoint().Distance(first.StartPoint()) >= tolerance:
+        raise BridgeError("Three or four edge curves must form one closed boundary")
+    return ordered
+
+
+def surface_from_edge_curves(inputs, warnings, document):
+    import rhino_bridge
+
+    if not 2 <= len(inputs) <= 4:
+        raise BridgeError("Surface from Edge Curves requires two, three, or four open curves")
+    scale = rhino_bridge.unit_scale_to_mm(document, warnings)
+    tolerance = Precision.Confusion_s()
+    curves = []
+    for record in inputs:
+        geometry = record["geometry"]
+        if geometry.get("kind") != "curve":
+            raise BridgeError("Surface from Edge Curves requires curve objects")
+        curves.append(open_profile_spline(geometry["curve"], scale, tolerance, "Edge curves"))
+
+    if len(curves) == 2:
+        first, second = curves
+        start, end = first.StartPoint(), first.EndPoint()
+        forward = start.Distance(second.StartPoint()) + end.Distance(second.EndPoint())
+        backward = start.Distance(second.EndPoint()) + end.Distance(second.StartPoint())
+        if backward < forward:
+            second.Reverse()
+        boundaries = curves
+    else:
+        boundaries = boundary_curve_loop(curves, tolerance)
+        if len(boundaries) == 3:
+            # Collapse the side opposite the first input curve to the third corner.
+            tip = boundaries[1].EndPoint()
+            knots, multiples = spline_knots([0., 0., 1., 1.])
+            poles = TColgp_Array1OfPnt(1, 2)
+            poles.Init(tip)
+            boundaries.insert(2, Geom_BSplineCurve(poles, knots, multiples, 1))
+        else:
+            edges = [BRepBuilderAPI_MakeEdge(curve).Edge() for curve in boundaries]
+            for first, second in ((edges[0], edges[2]), (edges[1], edges[3])):
+                distance = BRepExtrema_DistShapeShape(first, second)
+                if not distance.IsDone() or distance.Value() < tolerance:
+                    raise BridgeError("The surface boundary cannot have crossing edges")
+
+    try:
+        surface = GeomFill_BSplineCurves(*boundaries, GeomFill_StretchStyle).Surface()
+    except RuntimeError as error:
+        raise BridgeError("OpenCascade could not fill the selected edge curves") from error
+    face = natural_surface_face(surface, "The edge curves")
+    edges = [edge_bspline(edge) for edge in unique_edges(face) if not BRep_Tool.Degenerated_s(edge)]
+    for curve in curves:
+        start, end = curve.FirstParameter(), curve.LastParameter()
+        samples = [curve.Value(start + (end - start) * i / 8) for i in range(9)]
+        for index, edge in enumerate(edges):
+            if all(closest_curve_parameter(sample, edge)[0] <= tolerance for sample in samples):
+                edges.pop(index)
+                break
+        else:
+            raise BridgeError("The generated surface does not match every input edge within tolerance")
+    return face
 
 
 def sweep_section_frame(rails, parameters):
@@ -2410,12 +2486,12 @@ def sweep_two_rails(inputs, parameters, warnings, document):
         geometry = item["geometry"]
         if geometry.get("kind") != "curve":
             raise BridgeError("Sweep2 needs curves for both rails and all sections")
-        curves.append(open_sweep_spline(geometry["curve"], scale, tolerance))
+        curves.append(open_profile_spline(geometry["curve"], scale, tolerance, "The two rails and section profiles"))
     rails, profiles = curves[:2], curves[2:]
     sections = []
     for index, profile in enumerate(profiles, 1):
-        a, b = [contact_on_rail(profile.StartPoint(), rail) for rail in rails]
-        c, d = [contact_on_rail(profile.EndPoint(), rail) for rail in rails]
+        a, b = [closest_curve_parameter(profile.StartPoint(), rail) for rail in rails]
+        c, d = [closest_curve_parameter(profile.EndPoint(), rail) for rail in rails]
         if max(b[0], c[0]) <= tolerance and (max(a[0], d[0]) > tolerance or b[0] + c[0] < a[0] + d[0]):
             profile.Reverse()
             a, d = c, b
@@ -2631,6 +2707,8 @@ def brep(request):
         shape = surface_control_point_grid(inputs, parameters)
     elif operation == "surface_through_point_grid":
         shape = surface_through_point_grid(inputs, parameters)
+    elif operation == "surface_from_edge_curves":
+        shape = surface_from_edge_curves(inputs, warnings, request.get("document"))
     elif operation == "untrim_holes":
         return untrim_face_holes(inputs, parameters, warnings, request.get("document"))
     elif operation == "extract_surfaces":

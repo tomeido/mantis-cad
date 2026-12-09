@@ -1908,6 +1908,47 @@ class CompatibilityTests(unittest.TestCase):
         with self.assertRaisesRegex(common.BridgeError, "Select 9 points"):
             ocp.brep(dict(request, objects=points[:-1]))
 
+    def test_edge_surface_matches_curved_boundaries_in_3dm(self):
+        def line(first, last):
+            return {"geometry": {"kind": "curve", "curve": {"Line": {"a": first, "b": last}}}}
+
+        def curved(first, middle, last):
+            nurbs = {"degree": 2, "control_points": [first, middle, last],
+                     "weights": [1, math.sqrt(.5), 1], "knots": [0, 0, 0, 1, 1, 1]}
+            return {"geometry": {"kind": "curve", "curve": {"Nurbs": nurbs}}}
+
+        a, b, c, d = p(0, 0, 0), p(4, 0, 0), p(4, 3, 2), p(0, 3, 0)
+        base = curved(a, p(2, 0, -1), b)
+        opposite = curved(c, p(2, 3, 3), d)
+        cases = [[base, opposite], [base, line(a, c), line(c, b)],
+                 [base, opposite, line(a, d), line(c, b)]]
+        results = [ocp.brep({"operation": "surface_from_edge_curves", "objects": curves}) for curves in cases]
+        self.assertEqual([result["metrics"]["faces"] for result in results], [1, 1, 1])
+        path = self.root / "edge-surfaces.3dm"
+        bridge.export_3dm({"path": str(path), "objects": [result["objects"][0] for result in results]})
+        patches = [item.Geometry for item in rhino.File3dm.Read(str(path)).Objects]
+        self.assertEqual(len(patches), len(cases))
+
+        def sample_curve(curve):
+            domain = curve.Domain
+            return [curve.PointAt(domain.T0 + (domain.T1 - domain.T0) * i / 8) for i in range(9)]
+
+        for patch, curves, edge_count in zip(patches, cases, [4, 3, 4]):
+            self.assertIsInstance(patch, rhino.Brep)
+            self.assertEqual(len(patch.Edges), edge_count)
+            saved_samples = [point for edge in patch.Edges for point in sample_curve(edge)]
+            for record in curves:
+                source = bridge.curve_to_rhino(record["geometry"]["curve"])
+                for sample in sample_curve(source):
+                    self.assertLess(min(sample.DistanceTo(saved) for saved in saved_samples), 1e-7)
+
+        request = {"operation": "surface_from_edge_curves"}
+        with self.assertRaisesRegex(common.BridgeError, "one closed boundary"):
+            ocp.brep(dict(request, objects=[base, line(a, d), line(c, b)]))
+        with self.assertRaisesRegex(common.BridgeError, "crossing edges"):
+            flat_c = p(4, 3, 0)
+            ocp.brep(dict(request, objects=[line(a, flat_c), line(flat_c, b), line(b, d), line(d, a)]))
+
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
         bridge.export_3dm({"path": str(path), "objects": [self.skewed_prism()]})
