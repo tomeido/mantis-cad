@@ -119,6 +119,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Separate faces touching non-manifold edges. Options: MinimumFaceCount and ExtractHangingFacesOnly.",
     },
     CommandSpec {
+        name: "Weld",
+        component: "weld_mesh",
+        example: "Weld 90",
+        help: "Merge vertices on shared mesh edges at or below the specified angle in degrees. Optionally supply a vertex tolerance.",
+    },
+    CommandSpec {
         name: "RebuildMeshNormals",
         component: "rebuild_mesh_normals",
         example: "RebuildMeshNormals",
@@ -2162,6 +2168,7 @@ fn execute_with_context(
         "Project" => arity(&[0, 3, 4])?,
         "Pull" => arity(&[0, 1])?,
         "UnifyMeshNormals" => arity(&[0, 1])?,
+        "Weld" => arity(&[1, 2])?,
         "OffsetMesh" => arity(&[1, 2, 3])?,
         "PlanarSrf" => arity(&[0, 1])?,
         "Cap" => arity(&[0, 1])?,
@@ -2588,6 +2595,7 @@ fn execute_with_context(
             | "CullDegenerateMeshFaces"
             | "ExtractDuplicateMeshFaces"
             | "ExtractNonManifoldMeshEdges"
+            | "Weld"
     );
     for source in sources {
         let component = if mesh_join {
@@ -2978,6 +2986,12 @@ fn execute_with_context(
                     recipe.number(id, 1, *tolerance, "edge tolerance");
                 }
             }
+            "Weld" => {
+                recipe.number(id, 1, nums[0].to_radians(), "weld angle");
+                if let Some(&tolerance) = nums.get(1) {
+                    recipe.number(id, 2, tolerance, "vertex tolerance");
+                }
+            }
             "SubCrv" => {
                 recipe.number(id, 1, nums[0], "start parameter");
                 recipe.number(id, 2, nums[1], "end parameter");
@@ -3274,6 +3288,7 @@ fn execute_with_context(
         "CullDegenerateMeshFaces",
         "ExtractDuplicateMeshFaces",
         "ExtractNonManifoldMeshEdges",
+        "Weld",
         "UnifyMeshNormals",
         "RebuildMeshNormals",
         "Explode",
@@ -4360,6 +4375,27 @@ mod tests {
     }
 
     #[test]
+    fn weld_command_respects_degrees_and_keeps_an_undoable_source() {
+        let mut d = doc();
+        let source = run(&mut d, &BTreeSet::new(), "Box 2 3 4");
+        let source_id = *source.first().unwrap();
+        let initial = d.pending.clone();
+        assert!(execute(&mut d, &source, "Weld 181").is_err());
+        assert_eq!(d.pending, initial);
+        let sharp = run(&mut d, &source, "Weld 45");
+        assert_eq!(first(&mut d, &sharp).as_mesh().unwrap().vertex_count(), 24);
+        d.undo_pending().unwrap();
+        let joined = run(&mut d, &source, "Weld 90");
+        let mesh = first(&mut d, &joined).as_mesh().unwrap();
+        assert_eq!(mesh.vertex_count(), 8);
+        assert_eq!(mesh.triangle_count(), 12);
+        assert!(!d.graph.nodes[&source_id].preview());
+        d.undo_pending().unwrap();
+        assert_eq!(d.pending, initial);
+        assert!(d.graph.nodes[&source_id].preview());
+    }
+
+    #[test]
     fn cull_degenerate_mesh_faces_repairs_a_projection_and_is_undoable() {
         use crate::viewport::{layers, ViewportPanel};
         let mut d = doc();
@@ -5327,7 +5363,8 @@ mod tests {
                 | "MeshSplitPlane"
                 | "RebuildMeshNormals"
                 | "UnifyMeshNormals"
-                | "CullDegenerateMeshFaces" => run(&mut d, &BTreeSet::new(), "Box 10 10 10"),
+                | "CullDegenerateMeshFaces"
+                | "Weld" => run(&mut d, &BTreeSet::new(), "Box 10 10 10"),
                 "Area" | "Volume" | "Section" | "Contour" | "ExtractWireframe" => {
                     run(&mut d, &BTreeSet::new(), "Box 1 2 3")
                 }

@@ -170,6 +170,31 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         Arc::new(FnComponent {
+            type_name: "weld_mesh",
+            label: "Weld Mesh",
+            category: "Surface",
+            inputs: || {
+                vec![
+                    PortSpec::item("mesh", ValueKind::Mesh),
+                    PortSpec::item_default(
+                        "angle",
+                        ValueKind::Number,
+                        Value::Number(30.0_f64.to_radians()),
+                    ),
+                    tolerance(),
+                ]
+            },
+            outputs: mesh_output,
+            eval: |inputs, _| {
+                let mesh = util::mesh(inputs, 0, "mesh")?;
+                let angle = util::finite(inputs, 1, "angle")?;
+                let tolerance = util::finite(inputs, 2, "tolerance")?;
+                Ok(vec![Value::Mesh(Arc::new(solid::weld_mesh(
+                    &mesh, angle, tolerance,
+                )?))])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "split_disjoint_mesh",
             label: "Split Disjoint Mesh",
             category: "Surface",

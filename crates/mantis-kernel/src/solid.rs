@@ -15,6 +15,7 @@ mod edges;
 mod mesh_check;
 mod mesh_normals;
 mod mesh_parts;
+mod mesh_weld;
 mod offset;
 mod sections;
 pub use edges::{mesh_border, mesh_edge_segments, mesh_wireframe, MeshEdgeKind};
@@ -24,6 +25,7 @@ pub use mesh_parts::{
     cull_degenerate_mesh_faces, extract_duplicate_mesh_faces, extract_nonmanifold_mesh_faces,
     join_meshes, split_disjoint_mesh,
 };
+pub use mesh_weld::weld_mesh;
 pub use offset::offset_mesh;
 pub use sections::MeshSections;
 
