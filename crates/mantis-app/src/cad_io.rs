@@ -82,6 +82,13 @@ pub struct CadIo {
     cone_solid: bool,
     torus_major_radius: f64,
     torus_minor_radius: f64,
+    transform_mode: usize,
+    transform_offset: [f64; 3],
+    transform_pivot: [f64; 3],
+    transform_axis: [f64; 3],
+    transform_angle: f64,
+    transform_factors: [f64; 3],
+    transform_copy: bool,
     chamfer_distance: f64,
     offset_distance: f64,
     offset_tolerance: f64,
@@ -161,6 +168,13 @@ impl Default for CadIo {
             cone_solid: true,
             torus_major_radius: 3.,
             torus_minor_radius: 1.,
+            transform_mode: 0,
+            transform_offset: [0.; 3],
+            transform_pivot: [0.; 3],
+            transform_axis: [0., 0., 1.],
+            transform_angle: 45.,
+            transform_factors: [1.; 3],
+            transform_copy: false,
             chamfer_distance: 1.,
             offset_distance: 1.,
             offset_tolerance: 0.00001,
@@ -312,11 +326,12 @@ impl CadIo {
                             ("intersect_objects", "B-rep Intersect"), ("pull_to_brep", "Pull onto B-rep face"),
                             ("extract_isocurves", "Extract B-rep isocurves"), ("untrim_holes", "B-rep Untrim Holes"),
                             ("extract_surfaces", "Extract B-rep Surfaces"), ("pipe_curves", "B-rep Pipe"),
-                            ("cone", "B-rep Cone"), ("torus", "B-rep Torus")];
+                            ("cone", "B-rep Cone"), ("torus", "B-rep Torus"), ("transform_brep", "Transform B-reps")];
                         const SWEEP_TRANSITIONS: &[(&str, &str)] = &[
                             ("miter", "Miter"), ("round", "Round"), ("transformed", "Transformed")
                         ];
                         const ISO_DIRECTIONS: &[(&str, &str)] = &[("u", "U"), ("v", "V"), ("both", "U and V")];
+                        const TRANSFORMS: &[(&str, &str)] = &[("move", "Move"), ("rotate", "Rotate 3D"), ("scale", "Scale")];
                         const DRAWING_VIEWS: &[&str] = &["Construction plane", "Top", "Front", "Right"];
                         egui::ComboBox::from_id_salt("brep_operation").selected_text(OPS[self.operation].1)
                             .show_ui(ui, |ui| { for (index, (_, label)) in OPS.iter().enumerate() {
@@ -375,6 +390,36 @@ impl CadIo {
                                     ui.add(egui::DragValue::new(value).speed(0.1).range(0.00001..=1e6));
                                 });
                             }
+                        }
+                        if operation == "transform_brep" {
+                            egui::ComboBox::from_id_salt("brep_transform_mode")
+                                .selected_text(TRANSFORMS[self.transform_mode].1)
+                                .show_ui(ui, |ui| {
+                                    for (index, (_, label)) in TRANSFORMS.iter().enumerate() {
+                                        ui.selectable_value(&mut self.transform_mode, index, *label);
+                                    }
+                                });
+                            match self.transform_mode {
+                                0 => vector_ui(ui, "Displacement X / Y / Z", &mut self.transform_offset),
+                                1 => {
+                                    vector_ui(ui, "Axis origin", &mut self.transform_pivot);
+                                    vector_ui(ui, "Axis direction", &mut self.transform_axis);
+                                    ui.horizontal(|ui| {
+                                        ui.label("Angle in degrees");
+                                        ui.add(egui::DragValue::new(&mut self.transform_angle).speed(1.).range(-360.0..=360.0));
+                                    });
+                                }
+                                _ => {
+                                    vector_ui(ui, "Scale center", &mut self.transform_pivot);
+                                    ui.horizontal(|ui| {
+                                        ui.label("World X / Y / Z scale");
+                                        for value in &mut self.transform_factors {
+                                            ui.add(egui::DragValue::new(value).speed(0.01).range(0.00001..=1e6));
+                                        }
+                                    });
+                                }
+                            }
+                            ui.checkbox(&mut self.transform_copy, "Keep original visible");
                         }
                         if operation == "shell" {
                             ui.horizontal(|ui| {
@@ -593,6 +638,7 @@ impl CadIo {
                             "untrim_holes" => "Select one B-rep to create a face with selected holes removed.",
                             "extract_surfaces" => "Select one B-rep. Turning off Copy faces separates the faces from the original.",
                             "pipe_curves" => "Select one or more rail curves to create pipes.",
+                            "transform_brep" => "Select the B-reps to transform.",
                             _ => "Creates an independent result with an exact B-rep and a mesh preview. Mesh inputs become faceted B-reps.",
                         });
                         if ui.add_enabled(doc.editable(), egui::Button::new("Run B-rep operation")).clicked() {
@@ -643,6 +689,7 @@ impl CadIo {
                                     let direction = match operation {
                                         "extrude_curve" => self.extrude_direction,
                                         "revolve_curve" => self.revolve_direction,
+                                        "transform_brep" => self.transform_axis,
                                         "project_to_brep" | "split_surface_curves" | "section_brep" | "contour_brep"
                                             if self.project_custom_direction => self.project_direction,
                                         "project_to_brep" | "split_surface_curves" | "section_brep" | "contour_brep" => {
@@ -662,10 +709,13 @@ impl CadIo {
                                         "cone" => (self.radius, self.cone_top_radius),
                                         _ => (self.radius, self.radius),
                                     };
-                                    let parameters = json!({"origin": xyz(self.origin), "center":xyz(self.origin),
+                                    let origin = if operation == "transform_brep" { self.transform_pivot } else { self.origin };
+                                    let parameters = json!({"origin":xyz(origin), "center":xyz(self.origin),
                                         "size":xyz(self.size), "direction":xyz(direction), "normal":xyz(self.normal),
                                         "radius":radius, "end_radius":end_radius, "cap":self.pipe_cap,
                                         "major_radius":self.torus_major_radius, "minor_radius":self.torus_minor_radius,
+                                        "transform":TRANSFORMS[self.transform_mode].0, "offset":xyz(self.transform_offset),
+                                        "angle":self.transform_angle, "factors":xyz(self.transform_factors),
                                         "distance":distance, "height":self.height,
                                         "tolerance":tolerance, "corner":if self.offset_round {"round"} else {"sharp"},
                                         "solid":create_solid, "ruled":self.loft_ruled, "both_sides":self.extrude_both_sides,
@@ -695,6 +745,7 @@ impl CadIo {
                                         "sweep_one" | "sweep_two" => !self.sweep_keep_input,
                                         "cap_planar_holes" => !self.cap_keep_input,
                                         "extract_surfaces" => !self.extract_copy,
+                                        "transform_brep" => !self.transform_copy,
                                         "duplicate_edges" | "duplicate_borders" | "project_to_brep" | "split_surface_curves"
                                             | "make_brep_drawing" | "section_brep" | "contour_brep" | "planar_srf"
                                             | "intersect_objects" | "pull_to_brep" | "extract_isocurves" | "untrim_holes"

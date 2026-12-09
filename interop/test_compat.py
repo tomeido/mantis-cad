@@ -1393,6 +1393,45 @@ class CompatibilityTests(unittest.TestCase):
         with self.assertRaisesRegex(common.BridgeError, "smaller"):
             ocp.brep(dict(request, parameters=dict(parameters, minor_radius=4)))
 
+    def test_brep_transform_keeps_analytic_cylinder_through_move_rotation_and_uniform_scale(self):
+        from OCP.GeomAbs import GeomAbs_Cylinder
+
+        cylinder, = ocp.brep({"operation": "cylinder", "parameters": {"radius": 2, "height": 4}})["objects"]
+        cylinder.update(name="Barrel", layer="Parts")
+        request = {"operation": "transform_brep", "objects": [cylinder]}
+        moved = ocp.brep(dict(request, parameters={"offset": p(3, 4, 5)}))
+        turned = ocp.brep(dict(request, objects=moved["objects"], parameters={
+            "transform": "rotate", "origin": p(1, 2, 3), "direction": p(0, 1, 0), "angle": 90}))
+        record, = turned["objects"]
+        self.assertEqual((record["name"], record["layer"]), ("Barrel", "Parts"))
+        shape = ocp.shape_from_record(record, [])
+        surfaces = [ocp.BRepAdaptor_Surface(ocp.TopoDS.Face_s(face)) for face in ocp.explore(shape, ocp.TopAbs_FACE)]
+        turned_cylinder, = [surface.Cylinder() for surface in surfaces if surface.GetType() == GeomAbs_Cylinder]
+        self.assertAlmostEqual(turned_cylinder.Location().Distance(ocp.gp_Pnt(3, 4, 1)), 0)
+        self.assertAlmostEqual(turned_cylinder.Axis().Direction().X(), 1)
+        self.assertAlmostEqual(turned["metrics"]["volume"], 16 * math.pi)
+        scaled = ocp.brep(dict(request, objects=turned["objects"], parameters={
+            "transform": "scale", "origin": p(3, 4, 1), "factors": p(2, 2, 2)}))
+        self.assertAlmostEqual(scaled["metrics"]["volume"], 128 * math.pi)
+
+    def test_brep_nonuniform_scale_preserves_ellipsoid_volume_through_step(self):
+        sphere, = ocp.brep({"operation": "sphere", "parameters": {"center": p(1, 0, 0), "radius": 2}})["objects"]
+        request = {"operation": "transform_brep", "objects": [sphere],
+                   "parameters": {"transform": "scale", "origin": p(1, 0, 0), "factors": p(2, 1.5, 1)}}
+        result = ocp.brep(request)
+        self.assertAlmostEqual(result["metrics"]["volume"], 32 * math.pi)
+        path = self.root / "scaled-ellipsoid.step"
+        ocp.export_step({"path": str(path), "objects": result["objects"]})
+        imported = ocp.import_step({"path": str(path)})
+        self.assertAlmostEqual(imported["metrics"]["volume"], 32 * math.pi, places=6)
+        shape = ocp.shape_from_record(imported["objects"][0], [])
+        bounds = ocp.Bnd_Box()
+        ocp.BRepBndLib.AddOptimal_s(shape, bounds, False, False)
+        for actual, expected in zip(bounds.Get(), (-3, -3, -2, 5, 3, 2)):
+            self.assertAlmostEqual(actual, expected, places=5)
+        with self.assertRaisesRegex(common.BridgeError, "Scale factors must be positive"):
+            ocp.brep(dict(request, parameters=dict(request["parameters"], factors=p(1, 0, 1))))
+
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
         bridge.export_3dm({"path": str(path), "objects": [self.box()]})

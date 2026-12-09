@@ -150,6 +150,12 @@ Series 개수, Divide Curve 분할 수, NURBS 차수, List Item 인덱스에 실
   [Rhino TruncatedCone](https://docs.mcneel.com/rhino/8/help/en-us/commands/truncatedcone.htm)
 - **B-rep Torus**는 중심과 축, 중심선 반지름과 관 단면 반지름으로 토러스를 만듭니다.
   [Rhino Torus 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/torus.htm)
+- **Transform B-reps**는 정확한 B-rep을 이동하거나 지정한 축으로 회전하고,
+  기준점을 중심으로 세계 X·Y·Z 방향의 배율을 지정합니다. **Keep original visible**에서
+  원본 표시 여부를 선택합니다.
+  [Rhino Move](https://docs.mcneel.com/rhino/8/help/en-us/commands/move.htm),
+  [Rhino Rotate3D](https://docs.mcneel.com/rhino/8/help/en-us/commands/rotate3d.htm),
+  [Rhino Scale](https://docs.mcneel.com/rhino/8/help/en-us/commands/scale.htm)
 - **Boolean Union / Difference / Intersection:** 그래프에서 대상 형상을
   선택합니다. Difference는 위쪽, 같은 높이에서는 왼쪽 노드를 본체로 삼습니다.
 - **Trim with plane:** 평면 원점과 법선, 보존할 쪽을 지정합니다.

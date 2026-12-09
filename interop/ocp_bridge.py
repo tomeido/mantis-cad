@@ -10,7 +10,8 @@ from OCP.BRep import BRep_Builder, BRep_Tool
 from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
 from OCP.BRepAlgoAPI import (BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse, BRepAlgoAPI_Section,
                             BRepAlgoAPI_Splitter)
-from OCP.BRepBuilderAPI import (BRepBuilderAPI_FindPlane, BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace,
+from OCP.BRepBuilderAPI import (BRepBuilderAPI_FindPlane, BRepBuilderAPI_GTransform,
+                               BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace,
                                BRepBuilderAPI_MakePolygon, BRepBuilderAPI_MakeSolid,
                                BRepBuilderAPI_MakeVertex, BRepBuilderAPI_MakeWire, BRepBuilderAPI_NurbsConvert,
                                BRepBuilderAPI_RightCorner, BRepBuilderAPI_RoundCorner,
@@ -56,7 +57,8 @@ from OCP.TopLoc import TopLoc_Location
 from OCP.TopoDS import TopoDS, TopoDS_Compound, TopoDS_Iterator, TopoDS_Shape, TopoDS_Shell
 from OCP.TopTools import (TopTools_FormatVersion_VERSION_3, TopTools_HSequenceOfShape,
                           TopTools_IndexedMapOfShape, TopTools_ListOfShape)
-from OCP.gp import gp_Ax1, gp_Ax2, gp_Ax3, gp_Circ, gp_Dir, gp_Lin, gp_Pln, gp_Pnt, gp_Trsf, gp_Vec
+from OCP.gp import (gp_Ax1, gp_Ax2, gp_Ax3, gp_Circ, gp_Dir, gp_GTrsf, gp_Lin, gp_Mat,
+                    gp_Pln, gp_Pnt, gp_Trsf, gp_Vec, gp_XYZ)
 
 from common import (BridgeError, MAX_TRIANGLES, MAX_VERTICES, atomic_export,
                     decode_base64, mesh_data, number, point, read_file, records,
@@ -1851,6 +1853,50 @@ def toroidal_primitive(parameters):
     return BRepPrimAPI_MakeTorus(axis, major, minor).Shape()
 
 
+def brep_transform_parameters(parameters):
+    action = parameters.get("transform", "move")
+    transform = gp_Trsf()
+    if action == "move":
+        transform.SetTranslation(gp_Vec(*xyz(parameters.get("offset", ZERO))))
+    elif action == "rotate":
+        pivot = gp_Pnt(*xyz(parameters.get("origin", ZERO)))
+        direction = gp_Dir(*xyz(vector(parameters.get("direction", Z))))
+        angle = number(parameters.get("angle", 0), "rotation angle")
+        transform.SetRotation(gp_Ax1(pivot, direction), math.radians(angle))
+    elif action == "scale":
+        pivot = xyz(parameters.get("origin", ZERO))
+        factors = xyz(point(parameters.get("factors", {"x": 1, "y": 1, "z": 1}), "scale factors"))
+        if min(factors) <= 0:
+            raise BridgeError("Scale factors must be positive")
+        x, y, z = factors
+        if x == y == z:
+            transform.SetScale(gp_Pnt(*pivot), x)
+        else:
+            matrix = gp_Mat(x, 0, 0, 0, y, 0, 0, 0, z)
+            translation = gp_XYZ(*(coordinate * (1 - factor) for coordinate, factor in zip(pivot, factors)))
+            return BRepBuilderAPI_GTransform, gp_GTrsf(matrix, translation)
+    else:
+        raise BridgeError("B-rep transform must be move, rotate, or scale")
+    return BRepBuilderAPI_Transform, transform
+
+
+def transform_breps(inputs, parameters, warnings, document):
+    if not 1 <= len(inputs) <= 64:
+        raise BridgeError("Transform requires 1–64 B-rep objects")
+    constructor, transform = brep_transform_parameters(parameters)
+    parts, objects = [], []
+    deflection = parameters.get("deflection", 0.05)
+    for index, record in enumerate(inputs, 1):
+        source = shape_from_record(record, warnings, document)
+        result = constructor(source, transform, True).Shape()
+        parts.append(result)
+        name = record.get("name") or f"B-rep {index}"
+        transformed = shape_record(result, name, deflection)
+        transformed["layer"] = record.get("layer") or transformed["layer"]
+        objects.append(transformed)
+    return {"objects": objects, "warnings": warnings, "metrics": metrics(compound(parts))}
+
+
 def brep(request):
     operation = request.get("operation")
     parameters = request.get("parameters") or {}
@@ -1871,6 +1917,8 @@ def brep(request):
         shape = conical_primitive(parameters)
     elif operation == "torus":
         shape = toroidal_primitive(parameters)
+    elif operation == "transform_brep":
+        return transform_breps(inputs, parameters, warnings, request.get("document"))
     elif operation in ("union", "difference", "intersection"):
         if len(inputs) < 2 or len(inputs) > 64:
             raise BridgeError("Boolean operations require 2–64 objects")
