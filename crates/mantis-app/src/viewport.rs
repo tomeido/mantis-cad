@@ -2261,18 +2261,26 @@ impl ViewportPanel {
                     .ok_or(USAGE)?,
                 _ => return Err(USAGE.into()),
             };
-            let curve = self
-                .selected_construction_curve(selection)
-                .ok_or("Select one visible curve for CPlane Curve.")?;
+            let Some(SceneGeom::Curve(curve)) = self.selected_plane_geometry(selection, false)
+            else {
+                return Err("Select one visible curve for CPlane Curve.".into());
+            };
             construction_plane::perpendicular_to_curve(curve, parameter, self.construction_plane())?
         } else if mode.eq_ignore_ascii_case("object") {
+            const SOURCE: &str =
+                "Select one visible circle, arc, or planar surface for CPlane Object.";
             if !values.is_empty() {
-                return Err("Use CPlane Object after selecting one visible circle or arc.".into());
+                return Err(SOURCE.into());
             }
-            let curve = self
-                .selected_construction_curve(selection)
-                .ok_or("Select one visible circle or arc for CPlane Object.")?;
-            construction_plane::aligned_to_circular_curve(curve)?
+            match self.selected_plane_geometry(selection, true) {
+                Some(SceneGeom::Curve(curve)) => {
+                    construction_plane::aligned_to_circular_curve(curve)?
+                }
+                Some(SceneGeom::Mesh(mesh)) => {
+                    construction_plane::aligned_to_planar_mesh(mesh, self.construction_plane())?
+                }
+                _ => return Err(SOURCE.into()),
+            }
         } else {
             return self.set_construction_plane(options);
         };
@@ -2280,18 +2288,23 @@ impl ViewportPanel {
         Ok(())
     }
 
-    fn selected_construction_curve(&self, selection: &BTreeSet<NodeId>) -> Option<&Curve> {
+    fn selected_plane_geometry(
+        &self,
+        selection: &BTreeSet<NodeId>,
+        include_meshes: bool,
+    ) -> Option<&SceneGeom> {
         let mut selection = selection.iter();
         let node = selection.next()?;
         if selection.next().is_some() {
             return None;
         }
-        let mut curves = self.scene.iter().filter_map(|item| match &item.geom {
-            SceneGeom::Curve(curve) if item.node == *node => Some(curve.as_ref()),
-            _ => None,
+        let mut geometry = self.scene.iter().filter(|item| {
+            item.node == *node
+                && (matches!(item.geom, SceneGeom::Curve(_))
+                    || (include_meshes && matches!(item.geom, SceneGeom::Mesh(_))))
         });
-        let curve = curves.next()?;
-        curves.next().is_none().then_some(curve)
+        let item = geometry.next()?;
+        geometry.next().is_none().then_some(&item.geom)
     }
 
     pub fn set_construction_plane(&mut self, options: &[&str]) -> Result<(), String> {
@@ -2866,6 +2879,43 @@ mod tests {
         assert_eq!(viewport.camera, camera);
         viewport.set_construction_plane(&["Undo"]).unwrap();
         assert_eq!(viewport.construction_plane(), plane);
+    }
+
+    #[test]
+    fn object_construction_plane_uses_the_area_center_and_normal_of_a_planar_surface() {
+        let mut viewport = ViewportPanel::new();
+        let node = NodeId(17);
+        let mesh = Mesh {
+            positions: vec![
+                Vec3::new(2.0, 1.0, 3.0),
+                Vec3::new(2.0, 5.0, 3.0),
+                Vec3::new(2.0, 5.0, 9.0),
+                Vec3::new(2.0, 1.0, 9.0),
+            ],
+            indices: vec![[0, 1, 2], [0, 2, 3]],
+            ..Mesh::default()
+        };
+        viewport.scene = vec![SceneItem {
+            node,
+            geom: SceneGeom::Mesh(Arc::new(mesh.clone())),
+            locked: false,
+        }];
+        viewport
+            .construction_plane_command(&["Object"], &BTreeSet::from([node]))
+            .unwrap();
+        let aligned = viewport.construction_plane();
+        assert_eq!(aligned.origin, Vec3::new(2.0, 3.0, 6.0));
+        assert_eq!(aligned.x_axis, Vec3::Y);
+        assert_eq!(aligned.y_axis, Vec3::Z);
+        let mut bent = mesh;
+        bent.positions[3].x = 2.1;
+        viewport.scene[0].geom = SceneGeom::Mesh(Arc::new(bent));
+        assert!(viewport
+            .construction_plane_command(&["Object"], &BTreeSet::from([node]))
+            .is_err());
+        assert_eq!(viewport.construction_plane(), aligned);
+        viewport.set_construction_plane(&["Undo"]).unwrap();
+        assert_eq!(viewport.construction_plane(), Plane::world_xy());
     }
 
     #[test]

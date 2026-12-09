@@ -1,6 +1,6 @@
 use super::{Camera, CameraView, ViewportPanel};
 use crate::workspace::validate_construction_plane;
-use mantis_kernel::{Curve, Mat4, Plane, Vec3};
+use mantis_kernel::{BBox, Curve, Mat4, Mesh, Plane, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -194,7 +194,7 @@ pub(super) fn aligned_to_circular_curve(curve: &Curve) -> Result<Plane, String> 
             end_angle,
             ..
         } => (plane, *start_angle, (end_angle - start_angle).signum()),
-        _ => return Err("Select one visible circle or arc for CPlane Object.".into()),
+        _ => return Err("CPlane Object supports circles, arcs, and planar surfaces.".into()),
     };
     let (sin, cos) = angle.sin_cos();
     let x_axis = (plane.x_axis * cos + plane.y_axis * sin).normalized();
@@ -205,6 +205,41 @@ pub(super) fn aligned_to_circular_curve(curve: &Curve) -> Result<Plane, String> 
     };
     validate_construction_plane(&aligned)?;
     Ok(aligned)
+}
+
+pub(super) fn aligned_to_planar_mesh(mesh: &Mesh, current: Plane) -> Result<Plane, String> {
+    const UNSUPPORTED: &str = "CPlane Object needs a nondegenerate planar surface.";
+    let (_, origin) = mesh.area_properties().map_err(|_| UNSUPPORTED)?;
+    let normal = mesh
+        .indices
+        .iter()
+        .map(|indices| indices.map(|index| mesh.positions[index as usize]))
+        .map(|[a, b, c]| {
+            (b - a)
+                .normalized()
+                .cross((c - a).normalized())
+                .normalized()
+        })
+        .find(|normal| *normal != Vec3::ZERO)
+        .ok_or(UNSUPPORTED)?;
+    let mut positions = mesh
+        .indices
+        .iter()
+        .flatten()
+        .map(|&index| &mesh.positions[index as usize]);
+    let scale = BBox::from_points(positions.clone()).diagonal();
+    let tolerance = (scale * 1e-8).max(1e-10);
+    if positions.any(|point| (*point - origin).dot(normal).abs() > tolerance) {
+        return Err(UNSUPPORTED.into());
+    }
+    let x_axis = projected_axis(normal, [current.x_axis, current.y_axis]).ok_or(UNSUPPORTED)?;
+    let plane = Plane {
+        origin,
+        x_axis,
+        y_axis: normal.cross(x_axis),
+    };
+    validate_construction_plane(&plane)?;
+    Ok(plane)
 }
 
 pub(super) fn default_plane(view: CameraView) -> Plane {
