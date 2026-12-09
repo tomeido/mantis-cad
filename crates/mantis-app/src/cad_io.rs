@@ -112,6 +112,8 @@ pub struct CadIo {
     cap_keep_input: bool,
     project_custom_direction: bool,
     project_direction: [f64; 3],
+    pull_face: usize,
+    pull_tolerance: f64,
     drawing_view: usize,
     drawing_hidden: bool,
     drawing_tangent: bool,
@@ -173,6 +175,8 @@ impl Default for CadIo {
             cap_keep_input: false,
             project_custom_direction: false,
             project_direction: [0., 0., 1.],
+            pull_face: 0,
+            pull_tolerance: 0.00001,
             drawing_view: 0,
             drawing_hidden: false,
             drawing_tangent: false,
@@ -273,7 +277,7 @@ impl CadIo {
                             ("make_brep_drawing", "B-rep Make2D"),
                             ("section_brep", "B-rep Section"), ("contour_brep", "B-rep Contour"),
                             ("sweep_two", "B-rep Sweep 2 Rails"), ("planar_srf", "B-rep Planar Surface"),
-                            ("intersect_objects", "B-rep Intersect")];
+                            ("intersect_objects", "B-rep Intersect"), ("pull_to_brep", "Pull onto B-rep face")];
                         const SWEEP_TRANSITIONS: &[(&str, &str)] = &[
                             ("miter", "Miter"), ("round", "Round"), ("transformed", "Transformed")
                         ];
@@ -451,6 +455,17 @@ impl CadIo {
                             ui.checkbox(&mut self.drawing_hidden, "Include hidden lines");
                             ui.checkbox(&mut self.drawing_tangent, "Include tangent edges");
                         }
+                        if operation == "pull_to_brep" {
+                            ui.horizontal(|ui| {
+                                ui.label("Face index (0-based)");
+                                ui.add(egui::DragValue::new(&mut self.pull_face).range(0..=1_000_000));
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Curve fit tolerance");
+                                ui.add(egui::DragValue::new(&mut self.pull_tolerance)
+                                    .speed(0.00001).range(0.0000001..=1e6));
+                            });
+                        }
                         ui.weak(match operation {
                             "duplicate_edges" => "Copies the edges of one object as editable curves.",
                             "duplicate_borders" => "Copies the free boundaries of the selected B-reps as editable curves.",
@@ -460,6 +475,7 @@ impl CadIo {
                             "section_brep" | "contour_brep" => "Creates curves and points where the planes intersect the selected B-reps.",
                             "planar_srf" => "Select closed curves in one plane. Inner boundaries form holes.",
                             "intersect_objects" => "Select curves or B-reps to find their intersection curves and points.",
+                            "pull_to_brep" => "Select source points or curves and one target B-rep.",
                             _ => "Creates an independent result with an exact B-rep and a mesh preview. Mesh inputs become faceted B-reps.",
                         });
                         if ui.add_enabled(doc.editable(), egui::Button::new("Run B-rep operation")).clicked() {
@@ -490,6 +506,7 @@ impl CadIo {
                                         "sweep_one" | "sweep_two" => self.sweep_tolerance,
                                         "cap_planar_holes" => self.cap_tolerance,
                                         "planar_srf" => 0.0000001,
+                                        "pull_to_brep" => self.pull_tolerance,
                                         _ => 0.00001,
                                     };
                                     let create_solid = match operation {
@@ -530,6 +547,7 @@ impl CadIo {
                                         "tangent_edges":self.drawing_tangent,
                                         "spacing":self.contour_spacing,
                                         "thickness":self.shell_thickness,
+                                        "face_index":self.pull_face,
                                         "keep":if self.keep_positive {"positive"} else {"negative"}, (index_key):indices});
                                     let request = json!({"operation":operation,"objects":objects,"document":document,"parameters":parameters});
                                     let hide_input = match operation {
@@ -543,7 +561,7 @@ impl CadIo {
                                         "cap_planar_holes" => !self.cap_keep_input,
                                         "duplicate_edges" | "duplicate_borders" | "project_to_brep" | "split_surface_curves"
                                             | "make_brep_drawing" | "section_brep" | "contour_brep" | "planar_srf"
-                                            | "intersect_objects" => false,
+                                            | "intersect_objects" | "pull_to_brep" => false,
                                         _ => self.operation >= 3,
                                     };
                                     let hide = if !hide_input { Vec::new() } else if operation == "cap_planar_holes" {

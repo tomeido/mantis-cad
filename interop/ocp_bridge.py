@@ -24,7 +24,8 @@ from OCP.BRepLib import BRepLib
 from OCP.BRepMesh import BRepMesh_IncrementalMesh
 from OCP.BRepOffset import BRepOffset_Skin
 from OCP.BRepOffsetAPI import (BRepOffsetAPI_MakeOffsetShape, BRepOffsetAPI_MakePipeShell,
-                               BRepOffsetAPI_MakeThickSolid, BRepOffsetAPI_ThruSections)
+                               BRepOffsetAPI_MakeThickSolid, BRepOffsetAPI_NormalProjection,
+                               BRepOffsetAPI_ThruSections)
 from OCP.BRepPrimAPI import (BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder,
                             BRepPrimAPI_MakeHalfSpace, BRepPrimAPI_MakePrism,
                             BRepPrimAPI_MakeRevol, BRepPrimAPI_MakeSphere)
@@ -35,7 +36,7 @@ from OCP.Bnd import Bnd_Box
 from OCP.GProp import GProp_GProps
 from OCP.Geom import Geom_BSplineCurve, Geom_BSplineSurface, Geom_TrimmedCurve
 from OCP.GeomAPI import GeomAPI_ProjectPointOnCurve
-from OCP.GeomAbs import (GeomAbs_Arc, GeomAbs_BSplineCurve, GeomAbs_Circle, GeomAbs_Intersection, GeomAbs_Line,
+from OCP.GeomAbs import (GeomAbs_Arc, GeomAbs_BSplineCurve, GeomAbs_C1, GeomAbs_Circle, GeomAbs_Intersection, GeomAbs_Line,
                          GeomAbs_OffsetCurve, GeomAbs_SurfaceOfExtrusion)
 from OCP.GeomConvert import GeomConvert, GeomConvert_CompCurveToBSplineCurve
 from OCP.GeomFill import GeomFill_BSplineCurves, GeomFill_StretchStyle
@@ -569,6 +570,58 @@ def project_to_brep(inputs, parameters, warnings, document):
                 raise BridgeError("Projection exceeds the result geometry limit")
     if not objects:
         raise BridgeError("No source geometry intersected the target B-reps in the projection direction")
+    return {"objects": objects, "warnings": warnings}
+
+
+def pull_to_brep(inputs, parameters, warnings, document):
+    import rhino_bridge
+
+    if not 2 <= len(inputs) <= 64:
+        raise BridgeError("Pull requires a target B-rep and 1–63 source points or curves")
+    sources, targets = [], []
+    for record in inputs:
+        selection = sources if record["geometry"].get("kind") in ("point", "curve") else targets
+        selection.append(record)
+    if len(targets) != 1 or not sources:
+        raise BridgeError("Select exactly one target B-rep and at least one source point or curve")
+    shape = shape_from_record(targets[0], warnings, document)
+    faces = list(explore(shape, TopAbs_FACE))
+    index = parameters.get("face_index", 0)
+    if type(index) is not int or not 0 <= index < len(faces):
+        raise BridgeError(f"Pull face index must identify one of the target's {len(faces)} faces")
+    target = TopoDS.Face_s(faces[index])
+    tolerance = number(parameters.get("tolerance", 1e-5), "pull tolerance", positive=True)
+    scale = rhino_bridge.unit_scale_to_mm(document, warnings)
+    objects = []
+    for index, record in enumerate(sources, 1):
+        geometry = record["geometry"]
+        if geometry["kind"] == "point":
+            origin = gp_Pnt(*(coordinate * scale for coordinate in xyz(geometry["point"])))
+            vertex = BRepBuilderAPI_MakeVertex(origin).Vertex()
+            closest = BRepExtrema_DistShapeShape(vertex, target)
+            if not closest.IsDone() or not closest.NbSolution():
+                raise BridgeError(f"OpenCascade could not pull point {index} to the target face")
+            position = closest.PointOnShape2(1)
+            results = [{"kind": "point", "point": {"x": position.X(), "y": position.Y(), "z": position.Z()}}]
+        else:
+            projection = BRepOffsetAPI_NormalProjection(target)
+            projection.SetLimit(True)
+            projection.SetParams(tolerance, tolerance, GeomAbs_C1, 14, 32)
+            projection.Compute3d(True)
+            projection.Add(curve_wire(geometry["curve"], scale))
+            projection.Build()
+            if not projection.IsDone():
+                raise BridgeError(f"OpenCascade could not pull curve {index} to the target face")
+            results = list(intersection_geometry(projection.Projection(), warnings))
+        if not results:
+            warnings.append(f"Source {index} did not reach the selected face")
+        name = record.get("name") or f"source {index}"
+        for result in results:
+            objects.append({"name": f"Pulled {name}"[:1024], "layer": "MantisCAD BRep", "geometry": result})
+            if len(objects) > 10000:
+                raise BridgeError("Pull exceeds the result geometry limit")
+    if not objects:
+        raise BridgeError("No source geometry reached the selected face")
     return {"objects": objects, "warnings": warnings}
 
 
@@ -1645,6 +1698,8 @@ def brep(request):
         return duplicate_borders(inputs, warnings, request.get("document"))
     elif operation == "project_to_brep":
         return project_to_brep(inputs, parameters, warnings, request.get("document"))
+    elif operation == "pull_to_brep":
+        return pull_to_brep(inputs, parameters, warnings, request.get("document"))
     elif operation == "split_surface_curves":
         return split_surface_curves(inputs, parameters, warnings, request.get("document"))
     elif operation == "make_brep_drawing":
