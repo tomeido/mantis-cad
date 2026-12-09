@@ -167,6 +167,10 @@ Series 개수, Divide Curve 분할 수, NURBS 차수, List Item 인덱스에 실
   만듭니다. 회전 각도를 음수로 입력하면 반대 방향으로 회전하며, 닫힌 평면 단면은
   솔리드로 만들 수 있습니다.
   [Rhino Revolve 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/revolve.htm)
+- **B-rep Sweep 1 Rail**은 선택한 첫 곡선을 레일로 삼고 나머지 단면을 그래프 순서대로
+  연결합니다. 모서리 연결 방식, 단면 방향을 제어하는 고정 축, 닫힌 단면의 끝막기를
+  지정할 수 있습니다.
+  [Rhino Sweep1 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/sweep1.htm)
 - **Fillet edges:** 반지름과 0부터 시작하는 모서리 번호를 입력합니다.
 - **Chamfer edges**는 지정한 모서리의 양쪽 면을 같은 거리만큼 깎습니다.
   거리 단위는 mm이며 모서리 번호를 비워 두면 전체에 적용합니다.

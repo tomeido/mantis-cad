@@ -98,6 +98,13 @@ pub struct CadIo {
     revolve_sweep: f64,
     revolve_solid: bool,
     revolve_keep_input: bool,
+    sweep_tolerance: f64,
+    sweep_transition: usize,
+    sweep_fixed_axis: bool,
+    sweep_axis: [f64; 3],
+    sweep_perpendicular: bool,
+    sweep_solid: bool,
+    sweep_keep_input: bool,
     shell_thickness: f64,
     shell_faces: String,
     height: f64,
@@ -144,6 +151,13 @@ impl Default for CadIo {
             revolve_sweep: 360.,
             revolve_solid: false,
             revolve_keep_input: true,
+            sweep_tolerance: 0.00001,
+            sweep_transition: 0,
+            sweep_fixed_axis: false,
+            sweep_axis: [0., 0., 1.],
+            sweep_perpendicular: false,
+            sweep_solid: false,
+            sweep_keep_input: true,
             shell_thickness: 1.,
             shell_faces: String::new(),
             height: 10.,
@@ -232,7 +246,11 @@ impl CadIo {
                             ("offset", "Offset surface"), ("shell", "Shell solid"),
                             ("split_plane", "Split solid with plane"), ("split_solid", "Boolean Split"),
                             ("join_surfaces", "Join B-rep surfaces"), ("loft", "B-rep Loft"),
-                            ("extrude_curve", "B-rep Extrude curve"), ("revolve_curve", "B-rep Revolve")];
+                            ("extrude_curve", "B-rep Extrude curve"), ("revolve_curve", "B-rep Revolve"),
+                            ("sweep_one", "B-rep Sweep 1 Rail")];
+                        const SWEEP_TRANSITIONS: &[(&str, &str)] = &[
+                            ("miter", "Miter"), ("round", "Round"), ("transformed", "Transformed")
+                        ];
                         egui::ComboBox::from_id_salt("brep_operation").selected_text(OPS[self.operation].1)
                             .show_ui(ui, |ui| { for (index, (_, label)) in OPS.iter().enumerate() {
                                 ui.selectable_value(&mut self.operation, index, *label);
@@ -336,6 +354,30 @@ impl CadIo {
                             ui.checkbox(&mut self.revolve_solid, "Create solid from closed profiles");
                             ui.checkbox(&mut self.revolve_keep_input, "Keep input visible");
                         }
+                        if operation == "sweep_one" {
+                            ui.weak("In graph order, the first selected curve is the rail and the rest are profiles.");
+                            ui.horizontal(|ui| {
+                                ui.label("Fit tolerance");
+                                ui.add(egui::DragValue::new(&mut self.sweep_tolerance).speed(0.00001).range(0.000001..=1e6));
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Corner transition");
+                                egui::ComboBox::from_id_salt("brep_sweep_transition")
+                                    .selected_text(SWEEP_TRANSITIONS[self.sweep_transition].1)
+                                    .show_ui(ui, |ui| {
+                                        for (index, (_, label)) in SWEEP_TRANSITIONS.iter().enumerate() {
+                                            ui.selectable_value(&mut self.sweep_transition, index, *label);
+                                        }
+                                    });
+                            });
+                            ui.checkbox(&mut self.sweep_fixed_axis, "Use fixed frame axis");
+                            if self.sweep_fixed_axis {
+                                vector_ui(ui, "Frame axis direction", &mut self.sweep_axis);
+                            }
+                            ui.checkbox(&mut self.sweep_perpendicular, "Align profiles perpendicular to rail");
+                            ui.checkbox(&mut self.sweep_solid, "Cap closed profiles");
+                            ui.checkbox(&mut self.sweep_keep_input, "Keep input visible");
+                        }
                         ui.weak("Creates an independent result with an exact B-rep and a mesh preview. Mesh inputs become faceted B-reps.");
                         if ui.add_enabled(doc.editable(), egui::Button::new("Run B-rep operation")).clicked() {
                             let records = if self.operation <= 2 { Ok((Vec::new(), None)) }
@@ -357,12 +399,14 @@ impl CadIo {
                                         "offset" => self.offset_tolerance,
                                         "join_surfaces" => self.join_tolerance,
                                         "loft" => self.loft_tolerance,
+                                        "sweep_one" => self.sweep_tolerance,
                                         _ => 0.00001,
                                     };
                                     let create_solid = match operation {
                                         "loft" => self.loft_solid,
                                         "extrude_curve" => self.extrude_solid,
                                         "revolve_curve" => self.revolve_solid,
+                                        "sweep_one" => self.sweep_solid,
                                         _ => self.offset_solid,
                                     };
                                     let direction = match operation {
@@ -376,6 +420,9 @@ impl CadIo {
                                         "tolerance":tolerance, "corner":if self.offset_round {"round"} else {"sharp"},
                                         "solid":create_solid, "ruled":self.loft_ruled, "both_sides":self.extrude_both_sides,
                                         "start_angle":self.revolve_start, "sweep_angle":self.revolve_sweep,
+                                        "transition":SWEEP_TRANSITIONS[self.sweep_transition].0,
+                                        "fixed_axis":self.sweep_fixed_axis.then(|| xyz(self.sweep_axis)),
+                                        "perpendicular":self.sweep_perpendicular,
                                         "thickness":self.shell_thickness,
                                         "keep":if self.keep_positive {"positive"} else {"negative"}, (index_key):indices});
                                     let request = json!({"operation":operation,"objects":objects,"document":document,"parameters":parameters});
@@ -386,6 +433,7 @@ impl CadIo {
                                         "loft" => !self.loft_keep_input,
                                         "extrude_curve" => !self.extrude_keep_input,
                                         "revolve_curve" => !self.revolve_keep_input,
+                                        "sweep_one" => !self.sweep_keep_input,
                                         _ => self.operation >= 3,
                                     };
                                     let hide = if hide_input { selection.iter().copied().collect() } else { Vec::new() };
