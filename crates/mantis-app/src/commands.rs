@@ -113,6 +113,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Separate coincident duplicate faces from one mesh. Optionally supply a vertex tolerance.",
     },
     CommandSpec {
+        name: "ExtractNonManifoldMeshEdges",
+        component: "extract_nonmanifold_mesh_faces",
+        example: "ExtractNonManifoldMeshEdges",
+        help: "Separate faces touching non-manifold edges. Options: MinimumFaceCount and ExtractHangingFacesOnly.",
+    },
+    CommandSpec {
         name: "RebuildMeshNormals",
         component: "rebuild_mesh_normals",
         example: "RebuildMeshNormals",
@@ -1748,6 +1754,34 @@ fn layout_frame<'a>(args: &'a [&'a str]) -> (&'a [&'a str], bool) {
     }
 }
 
+fn nonmanifold_face_options(args: &[&str]) -> Result<(Option<u32>, Option<bool>), String> {
+    let mut minimum = None;
+    let mut hanging = None;
+    for &argument in args {
+        let Some((key, value)) = argument.split_once('=') else {
+            return Err(format!("Use option=value for {argument}."));
+        };
+        if key.eq_ignore_ascii_case("MinimumFaceCount") && minimum.is_none() {
+            minimum = Some(
+                value
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|count| *count >= 3)
+                    .ok_or("MinimumFaceCount must be a whole number of at least 3.")?,
+            );
+        } else if key.eq_ignore_ascii_case("ExtractHangingFacesOnly") && hanging.is_none() {
+            hanging = Some(match value.to_ascii_lowercase().as_str() {
+                "yes" => true,
+                "no" => false,
+                _ => return Err("Use ExtractHangingFacesOnly=Yes or =No.".into()),
+            });
+        } else {
+            return Err(format!("Unknown or repeated option {key}."));
+        }
+    }
+    Ok((minimum, hanging))
+}
+
 fn execute_with_context(
     doc: &mut Document,
     selection: &BTreeSet<NodeId>,
@@ -1762,6 +1796,14 @@ fn execute_with_context(
     }
     let selection = &*crate::viewport::object_locks::unlocked_selection(&doc.graph, selection);
     let (spec, mut args) = parse(input)?;
+    let extracting_nonmanifold = spec.name == "ExtractNonManifoldMeshEdges";
+    let (minimum_faces, hanging_only) = if extracting_nonmanifold {
+        let options = nonmanifold_face_options(&args)?;
+        args.clear();
+        options
+    } else {
+        (None, None)
+    };
     let curve_boolean = spec.name == "CurveBoolean";
     let mut curve_boolean_mode = 0;
     let spatial_copy = matches!(spec.name, "Rotate3D" | "Mirror" | "Scale" | "SetPt")
@@ -2444,7 +2486,8 @@ fn execute_with_context(
     let joining = matches!(spec.name, "Join" | "JoinCopy");
     let mesh_split = spec.name == "SplitDisjointMesh";
     let duplicate_faces = spec.name == "ExtractDuplicateMeshFaces";
-    let mesh_parts = mesh_split || boolean_split || duplicate_faces;
+    let mesh_face_extraction = duplicate_faces || extracting_nonmanifold;
+    let mesh_parts = mesh_split || boolean_split || mesh_face_extraction;
     if joining || mesh_parts {
         doc.evaluate();
     }
@@ -2465,7 +2508,7 @@ fn execute_with_context(
     if mesh_join && !nums.is_empty() {
         return Err("Use Join or JoinCopy without a tolerance to combine meshes.".into());
     }
-    if (mesh_split || duplicate_faces)
+    if (mesh_split || mesh_face_extraction)
         && (selected.len() != 1 || !matches!(first_output(selected[0]), Some(Value::Mesh(_))))
     {
         return Err(format!("Select one mesh for {}.", spec.name));
@@ -2544,6 +2587,7 @@ fn execute_with_context(
             | "Flip"
             | "CullDegenerateMeshFaces"
             | "ExtractDuplicateMeshFaces"
+            | "ExtractNonManifoldMeshEdges"
     );
     for source in sources {
         let component = if mesh_join {
@@ -2914,6 +2958,16 @@ fn execute_with_context(
                     recipe.number(id, 1, tolerance, "vertex tolerance");
                 }
             }
+            "ExtractNonManifoldMeshEdges" => {
+                if let Some(minimum) = minimum_faces {
+                    recipe.number(id, 1, f64::from(minimum), "minimum face count");
+                }
+                if let Some(hanging) = hanging_only {
+                    let toggle = recipe.add("bool_toggle");
+                    recipe.param(toggle, "value", ParamValue::Bool(hanging));
+                    recipe.wire(toggle, id, 2);
+                }
+            }
             "CloseCrv" => {
                 if let Some(&tolerance) = nums.first() {
                     recipe.number(id, 1, tolerance, "closing tolerance");
@@ -3219,6 +3273,7 @@ fn execute_with_context(
         "SplitDisjointMesh",
         "CullDegenerateMeshFaces",
         "ExtractDuplicateMeshFaces",
+        "ExtractNonManifoldMeshEdges",
         "UnifyMeshNormals",
         "RebuildMeshNormals",
         "Explode",
@@ -3304,13 +3359,16 @@ fn execute_with_context(
         if duplicate_faces && count < 2 {
             return Err("The selected mesh has no duplicate faces at the given tolerance.".into());
         }
+        if extracting_nonmanifold && count == 0 {
+            return Err("No mesh faces match the non-manifold edge options.".into());
+        }
         if count > 256 {
             return Err("The command can select at most 256 results. Use the graph component for larger lists.".into());
         }
-        if count > 1 || planar_regions {
+        if count > 1 || planar_regions || extracting_nonmanifold {
             recipe.param(result, "__preview", ParamValue::Bool(false));
             results.clear();
-            let result_group = if duplicate_faces {
+            let result_group = if mesh_face_extraction {
                 crate::viewport::groups::parent(&trial, result)
             } else {
                 None
@@ -3321,12 +3379,13 @@ fn execute_with_context(
                 if let Some(layer) = result_layers.get(&result) {
                     recipe.param(item, LAYER_MEMBERSHIP, ParamValue::Text(layer.to_hex()));
                 }
-                if boolean_split || duplicate_faces {
-                    let label = match (duplicate_faces, index) {
-                        (true, 0) => "Remaining faces",
-                        (true, _) => "Duplicate faces",
-                        (false, 0) => "Outside cutter",
-                        (false, _) => "Inside cutter",
+                if boolean_split || mesh_face_extraction {
+                    let label = match (duplicate_faces, extracting_nonmanifold, index) {
+                        (_, true, i) if i + 1 == count => "Non-manifold faces",
+                        (_, true, _) | (true, _, 0) => "Remaining faces",
+                        (true, _, _) => "Duplicate faces",
+                        (_, _, 0) => "Outside cutter",
+                        (_, _, _) => "Inside cutter",
                     };
                     recipe.param(item, "label", ParamValue::Text(label.into()));
                 }
@@ -4338,6 +4397,54 @@ mod tests {
     }
 
     #[test]
+    fn nonmanifold_face_extraction_keeps_the_source_when_no_faces_match() {
+        let mut d = doc();
+        let source = nonmanifold_mesh_fixture(&mut d);
+        let source_id = *source.first().unwrap();
+        let before = d.pending.clone();
+        assert!(execute(
+            &mut d,
+            &source,
+            "ExtractNonManifoldMeshEdges MinimumFaceCount=4",
+        )
+        .is_err());
+        assert_eq!(d.pending, before);
+        assert!(d.graph.nodes[&source_id].preview());
+        let extracted = run(
+            &mut d,
+            &source,
+            "ExtractNonManifoldMeshEdges MinimumFaceCount=3 ExtractHangingFacesOnly=Yes",
+        );
+        assert_eq!(extracted.len(), 1);
+        let extracted_id = *extracted.first().unwrap();
+        assert_eq!(
+            d.graph.nodes[&extracted_id].params["label"].as_text(),
+            Some("Non-manifold faces")
+        );
+        let output = first(&mut d, &extracted).as_mesh().unwrap();
+        assert_eq!(output.triangle_count(), 3);
+        assert!(!d.graph.nodes[&source_id].preview());
+        d.undo_pending().unwrap();
+        assert_eq!(d.pending, before);
+        assert!(d.graph.nodes[&source_id].preview());
+    }
+
+    fn nonmanifold_mesh_fixture(d: &mut Document) -> BTreeSet<NodeId> {
+        let source = [
+            "0 0 0 2 0 0 0 2 0",
+            "0 0 0 2 0 0 0 -2 0",
+            "0 0 0 2 0 0 0 0 2",
+        ]
+        .into_iter()
+        .flat_map(|points| {
+            let boundary = run(d, &BTreeSet::new(), &format!("Polyline closed {points}"));
+            run(d, &boundary, "PlanarSrf")
+        })
+        .collect();
+        run(d, &source, "Join")
+    }
+
+    #[test]
     fn duplicate_mesh_faces_become_independent_linked_results() {
         let mut d = doc();
         let first_box = run(&mut d, &BTreeSet::new(), "Box 1 2 3");
@@ -5215,6 +5322,7 @@ mod tests {
                     let b = run(&mut d, &BTreeSet::new(), "Box 2 2 2");
                     run(&mut d, &a.union(&b).copied().collect(), "Join")
                 }
+                "ExtractNonManifoldMeshEdges" => nonmanifold_mesh_fixture(&mut d),
                 "MeshTrimPlane"
                 | "MeshSplitPlane"
                 | "RebuildMeshNormals"

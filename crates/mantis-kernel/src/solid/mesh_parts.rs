@@ -76,24 +76,13 @@ pub fn extract_duplicate_mesh_faces(
     mesh: &Mesh,
     tolerance: f64,
 ) -> Result<(Mesh, Option<Mesh>), String> {
-    tolerance_valid(tolerance)?;
-    let mut weld = Weld::with_vertex_limit(tolerance, mesh.vertex_count());
-    let vertices = mesh
-        .positions
-        .iter()
-        .map(|&point| weld.add(point))
-        .collect::<Result<Vec<_>, _>>()?;
+    let (positions, welded_faces) = welded_face_data(mesh, tolerance)?;
     let mut seen = BTreeSet::new();
     let mut retained = Vec::with_capacity(mesh.indices.len());
     let mut duplicates = Vec::new();
-    for &face in &mesh.indices {
-        let [Some(a), Some(b), Some(c)] = face.map(|id| vertices.get(id as usize).copied()) else {
-            return Err("ExtractDuplicateMeshFaces needs valid face indices.".into());
-        };
-        let [origin, left, right] = [a, b, c].map(|id| weld.points[id as usize]);
-        let mut key = [a, b, c];
+    for (&face, mut key) in mesh.indices.iter().zip(welded_faces) {
+        let has_area = welded_face_has_area(&positions, key, tolerance);
         key.sort_unstable();
-        let has_area = (left - origin).cross(right - origin).length() > tolerance * tolerance;
         if has_area && !seen.insert(key) {
             duplicates.push(face);
         } else {
@@ -108,6 +97,90 @@ pub fn extract_duplicate_mesh_faces(
         mesh_from_faces(mesh, retained, keep_normals),
         Some(mesh_from_faces(mesh, duplicates, keep_normals)),
     ))
+}
+
+/// Split faces incident to edges with at least the requested distinct face
+/// count. With hanging-only enabled, each extracted face also has a naked edge.
+pub fn extract_nonmanifold_mesh_faces(
+    mesh: &Mesh,
+    minimum_face_count: usize,
+    hanging_only: bool,
+    tolerance: f64,
+) -> Result<Vec<Mesh>, String> {
+    if minimum_face_count < 3 {
+        return Err("MinimumFaceCount must be at least 3.".into());
+    }
+    let (positions, welded_faces) = welded_face_data(mesh, tolerance)?;
+    let mut edge_counts = BTreeMap::<_, usize>::new();
+    let mut seen = BTreeSet::new();
+    let edge = |a: u32, b: u32| (a.min(b), a.max(b));
+    let faces: Vec<_> = welded_faces
+        .into_iter()
+        .map(|mut face| {
+            if !welded_face_has_area(&positions, face, tolerance) {
+                return None;
+            }
+            face.sort_unstable();
+            let [a, b, c] = face;
+            let edges = [edge(a, b), edge(b, c), edge(a, c)];
+            if seen.insert(face) {
+                for edge in edges {
+                    *edge_counts.entry(edge).or_default() += 1;
+                }
+            }
+            Some(edges)
+        })
+        .collect();
+    let mut remaining = Vec::new();
+    let mut extracted = Vec::new();
+    for (&face, edges) in mesh.indices.iter().zip(faces) {
+        let affected = edges.is_some_and(|edges| {
+            let counts = edges.map(|edge| edge_counts[&edge]);
+            counts.iter().any(|&count| count >= minimum_face_count)
+                && (!hanging_only || counts.contains(&1))
+        });
+        if affected {
+            extracted.push(face);
+        } else {
+            remaining.push(face);
+        }
+    }
+    if extracted.is_empty() {
+        return Ok(Vec::new());
+    }
+    let keep_normals = valid_vertex_normals(mesh);
+    let mut parts = Vec::with_capacity(2);
+    if !remaining.is_empty() {
+        parts.push(mesh_from_faces(mesh, remaining, keep_normals));
+    }
+    parts.push(mesh_from_faces(mesh, extracted, keep_normals));
+    Ok(parts)
+}
+
+fn welded_face_data(mesh: &Mesh, tolerance: f64) -> Result<(Vec<Vec3>, Vec<[u32; 3]>), String> {
+    tolerance_valid(tolerance)?;
+    let mut weld = Weld::with_vertex_limit(tolerance, mesh.vertex_count());
+    let vertices = mesh
+        .positions
+        .iter()
+        .map(|&point| weld.add(point))
+        .collect::<Result<Vec<_>, _>>()?;
+    let faces = mesh
+        .indices
+        .iter()
+        .map(
+            |face| match face.map(|id| vertices.get(id as usize).copied()) {
+                [Some(a), Some(b), Some(c)] => Ok([a, b, c]),
+                _ => Err("Mesh face extraction needs valid face indices.".to_owned()),
+            },
+        )
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((weld.points, faces))
+}
+
+fn welded_face_has_area(positions: &[Vec3], face: [u32; 3], tolerance: f64) -> bool {
+    let [origin, left, right] = face.map(|id| positions[id as usize]);
+    (left - origin).cross(right - origin).length() > tolerance * tolerance
 }
 
 /// Find triangle islands by shared geometric edges. Welding is used for the
@@ -173,6 +246,49 @@ fn valid_vertex_normals(mesh: &Mesh) -> bool {
 mod tests {
     use super::*;
     use crate::{Plane, Vec3};
+
+    #[test]
+    fn nonmanifold_extraction_distinguishes_hanging_faces_and_counts_distinct_neighbors() {
+        let mesh = Mesh {
+            positions: vec![
+                Vec3::ZERO,
+                Vec3::X,
+                Vec3::Y,
+                Vec3::Z,
+                -Vec3::Y,
+                Vec3::X + Vec3::Y,
+            ],
+            indices: vec![
+                [0, 1, 2],
+                [0, 3, 1],
+                [0, 1, 4],
+                [0, 2, 5],
+                [1, 5, 2],
+                [4, 1, 0],
+            ],
+            ..Mesh::default()
+        };
+        let all = extract_nonmanifold_mesh_faces(&mesh, 3, false, 1e-7).unwrap();
+        assert_eq!(
+            all.iter().map(Mesh::triangle_count).collect::<Vec<_>>(),
+            [2, 4]
+        );
+        let hanging = extract_nonmanifold_mesh_faces(&mesh, 3, true, 1e-7).unwrap();
+        assert_eq!(
+            hanging.iter().map(Mesh::triangle_count).collect::<Vec<_>>(),
+            [3, 3]
+        );
+        assert!(extract_nonmanifold_mesh_faces(&mesh, 4, false, 1e-7)
+            .unwrap()
+            .is_empty());
+        let entirely_affected = Mesh {
+            indices: mesh.indices[..3].to_vec(),
+            ..mesh
+        };
+        let parts = extract_nonmanifold_mesh_faces(&entirely_affected, 3, false, 1e-7).unwrap();
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].triangle_count(), 3);
+    }
 
     #[test]
     fn duplicate_extraction_uses_geometric_vertices_and_preserves_face_winding() {
