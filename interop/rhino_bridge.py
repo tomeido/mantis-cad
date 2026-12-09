@@ -133,7 +133,8 @@ def curve_from_rhino(curve):
         }}
     if isinstance(curve, rhino.LineCurve):
         return {"Line": {"a": serial_point(curve.PointAtStart), "b": serial_point(curve.PointAtEnd)}}
-    polyline = curve.TryGetPolyline()
+    # A straight or piecewise-linear NURBS can still have an editable higher-degree control net.
+    polyline = None if isinstance(curve, rhino.NurbsCurve) and curve.Degree > 1 else curve.TryGetPolyline()
     if polyline is not None:
         if len(polyline) > MAX_VERTICES:
             raise BridgeError("Polyline exceeds the point limit")

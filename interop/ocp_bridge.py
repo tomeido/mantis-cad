@@ -998,6 +998,44 @@ def elevate_surface_degree(inputs, parameters, warnings, document):
     return refined_nurbs_result(face, surface, inputs[0], parameters, warnings)
 
 
+def elevate_curve_degree(inputs, parameters, warnings):
+    from rhino_bridge import curve_from_rhino, curve_to_rhino
+
+    if not inputs:
+        raise BridgeError("Increase Curve Degree requires at least one curve")
+    target = parameters.get("degree", 3)
+    maximum = Geom_BSplineCurve.MaxDegree_s()
+    if type(target) is not int or not 1 <= target <= maximum:
+        raise BridgeError(f"The curve degree must be an integer between 1 and {maximum}")
+    output = []
+    changed = False
+    for index, record in enumerate(inputs, 1):
+        geometry = record.get("geometry", {})
+        name = record.get("name") or f"Curve {index}"
+        if geometry.get("kind") != "curve":
+            raise BridgeError(f"{name}: Increase Curve Degree requires a curve")
+        curve = curve_to_rhino(geometry["curve"]).ToNurbsCurve()
+        if curve is None or not curve.IsValid:
+            raise BridgeError(f"{name}: Rhino could not create an exact NURBS curve")
+        degree = curve.Degree
+        if target < degree:
+            raise BridgeError(f"{name}: the degree must be at least {degree} to preserve the shape")
+        if target == degree:
+            output.append(record)
+            continue
+        count = len(curve.Points) + (target - degree) * (len(set(curve.Knots)) - 1)
+        if count > MAX_VERTICES:
+            raise BridgeError(f"{name}: the refined curve would exceed the control-point limit")
+        if not curve.IncreaseDegree(target) or not curve.IsValid:
+            raise BridgeError(f"{name}: Rhino could not increase the curve degree")
+        output.append({"name": name, "layer": record.get("layer") or "MantisCAD BRep",
+                       "geometry": {"kind": "curve", "curve": curve_from_rhino(curve)}})
+        changed = True
+    if not changed:
+        raise BridgeError("Choose a higher degree for at least one curve")
+    return {"objects": output, "warnings": warnings}
+
+
 def extract_isocurves(inputs, parameters, warnings, document):
     if len(inputs) != 1:
         raise BridgeError("ExtractIsocurve requires one B-rep object")
@@ -2397,6 +2435,8 @@ def brep(request):
         return insert_surface_knots(inputs, parameters, warnings, request.get("document"))
     elif operation == "elevate_surface_degree":
         return elevate_surface_degree(inputs, parameters, warnings, request.get("document"))
+    elif operation == "elevate_curve_degree":
+        return elevate_curve_degree(inputs, parameters, warnings)
     elif operation == "untrim_holes":
         return untrim_face_holes(inputs, parameters, warnings, request.get("document"))
     elif operation == "extract_surfaces":
