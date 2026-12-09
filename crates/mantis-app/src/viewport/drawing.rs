@@ -384,6 +384,7 @@ impl Drawing {
                 Snap::Vertices => "Snap to mesh vertices",
                 Snap::MeshEdges => "Snap to mesh edges",
                 Snap::Intersections => "Snap to intersections",
+                Snap::NearCurves => "Snap along curves",
             };
             egui::ComboBox::from_id_salt("viewport_snap")
                 .selected_text(selected)
@@ -405,6 +406,7 @@ impl Drawing {
                     ui.selectable_value(&mut self.snap, Snap::Vertices, "Mesh vertices");
                     ui.selectable_value(&mut self.snap, Snap::MeshEdges, "Near mesh edges");
                     ui.selectable_value(&mut self.snap, Snap::Intersections, "Curve intersections");
+                    ui.selectable_value(&mut self.snap, Snap::NearCurves, "Near curves");
                     ui.separator();
                     ui.checkbox(&mut settings.project_object_snaps, "Project to CPlane")
                         .on_hover_text("Place object snaps on the active construction plane");
