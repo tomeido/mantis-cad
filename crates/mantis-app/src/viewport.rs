@@ -1655,6 +1655,11 @@ impl ViewportPanel {
                 ("SelAll", _) => true,
                 ("Invert", _) => !selection.contains(&item.node),
                 ("SelCrv", SceneGeom::Curve(_)) => true,
+                ("SelPlanarCrv", SceneGeom::Curve(curve)) => curve.is_planar(),
+                ("SelLine", SceneGeom::Curve(curve)) => curve.is_straight_segment(),
+                ("SelPolyline", SceneGeom::Curve(curve)) => {
+                    matches!(curve.as_ref(), Curve::Polyline { .. })
+                }
                 ("SelOpenCrv", SceneGeom::Curve(curve)) => !curve.is_closed(),
                 ("SelClosedCrv", SceneGeom::Curve(curve)) => curve.is_closed(),
                 ("SelMesh", SceneGeom::Mesh(_)) | ("SelPt", SceneGeom::Point(_)) => true,
@@ -3172,6 +3177,66 @@ mod tests {
         assert_eq!(viewport.construction_plane_face, None);
         viewport.set_construction_plane(&["Undo"]).unwrap();
         assert_eq!(viewport.construction_plane(), Plane::world_xy());
+    }
+
+    #[test]
+    fn curve_shape_selection_recognizes_planarity_polylines_and_straight_spans() {
+        let line = Curve::Line {
+            a: Vec3::ZERO,
+            b: Vec3::X,
+        };
+        let points = vec![
+            Vec3::ZERO,
+            Vec3::X + Vec3::Z,
+            Vec3::X + Vec3::Y + Vec3::Z * 2.0,
+            Vec3::Y + Vec3::Z,
+        ];
+        let tilted = Curve::Polyline {
+            points: points.clone(),
+            closed: true,
+        };
+        let mut nonplanar = points;
+        nonplanar[3].z += 1.0;
+        let spatial = Curve::Polyline {
+            points: nonplanar,
+            closed: true,
+        };
+        let straight = [Vec3::ZERO, Vec3::X, Vec3::X * 2.0, Vec3::X * 3.0];
+        let single =
+            Curve::Nurbs(mantis_kernel::NurbsCurve::from_points(&straight, 3, false).unwrap());
+        let multiple =
+            Curve::Nurbs(mantis_kernel::NurbsCurve::from_points(&straight, 2, false).unwrap());
+        let mut viewport = ViewportPanel::new();
+        viewport.scene = [
+            (NodeId(1), line.clone(), false),
+            (NodeId(2), tilted, false),
+            (NodeId(3), spatial, false),
+            (NodeId(4), single, false),
+            (NodeId(5), multiple, false),
+            (NodeId(6), line, true),
+        ]
+        .into_iter()
+        .map(|(node, curve, locked)| SceneItem {
+            node,
+            geom: SceneGeom::Curve(Arc::new(curve)),
+            locked,
+        })
+        .collect();
+        let empty = BTreeSet::new();
+        assert_eq!(
+            viewport
+                .select_objects(&empty, "SelPlanarCrv", &[])
+                .unwrap(),
+            BTreeSet::from([NodeId(1), NodeId(2), NodeId(4), NodeId(5)])
+        );
+        assert_eq!(
+            viewport.select_objects(&empty, "SelPolyline", &[]).unwrap(),
+            BTreeSet::from([NodeId(2), NodeId(3)])
+        );
+        assert_eq!(
+            viewport.select_objects(&empty, "SelLine", &[]).unwrap(),
+            BTreeSet::from([NodeId(1), NodeId(4)])
+        );
     }
 
     #[test]

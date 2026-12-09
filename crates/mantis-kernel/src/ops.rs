@@ -15,6 +15,21 @@ mod regions;
 pub use curve_boolean::{curve_boolean, CurveRegionOp};
 pub use regions::planar_regions;
 
+pub(crate) fn points_are_planar(points: &[Vec3]) -> bool {
+    let Some(&origin) = points.first() else {
+        return false;
+    };
+    if points
+        .iter()
+        .any(|point| !point.distance(origin).is_finite())
+    {
+        return false;
+    }
+    // A finite point cloud with no unique plane is collinear or coincident.
+    regions::profile_plane(points)
+        .is_none_or(|(plane, scale)| regions::on_plane(points, &plane, scale))
+}
+
 /// Profile points for sweep-style ops. Polylines contribute their exact
 /// vertices (so rectangles extrude with sharp corners instead of being
 /// resampled); every other curve is tessellated to `segments`.
