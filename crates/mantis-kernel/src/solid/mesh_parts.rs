@@ -1,6 +1,6 @@
-use super::{component_root, tolerance_valid, welded_mesh, MAX_COORDINATE};
+use super::{component_root, tolerance_valid, welded_mesh, Weld, MAX_COORDINATE};
 use crate::{Mesh, Vec3};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_TRIANGLES: usize = 32_768;
 const MAX_VERTICES: usize = MAX_TRIANGLES * 3;
@@ -67,9 +67,47 @@ pub fn cull_degenerate_mesh_faces(mesh: &Mesh) -> Result<Mesh, String> {
     if faces.len() == mesh.indices.len() {
         return Ok(mesh.clone());
     }
-    let keep_normals = mesh.normals.len() == mesh.positions.len()
-        && mesh.normals.iter().all(|normal| normal.is_finite());
-    Ok(mesh_from_faces(mesh, faces, keep_normals))
+    Ok(mesh_from_faces(mesh, faces, valid_vertex_normals(mesh)))
+}
+
+/// Keep the first occurrence of each geometric triangle and separate later
+/// copies, using welded positions for comparison and original indices for output.
+pub fn extract_duplicate_mesh_faces(
+    mesh: &Mesh,
+    tolerance: f64,
+) -> Result<(Mesh, Option<Mesh>), String> {
+    tolerance_valid(tolerance)?;
+    let mut weld = Weld::with_vertex_limit(tolerance, mesh.vertex_count());
+    let vertices = mesh
+        .positions
+        .iter()
+        .map(|&point| weld.add(point))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut seen = BTreeSet::new();
+    let mut retained = Vec::with_capacity(mesh.indices.len());
+    let mut duplicates = Vec::new();
+    for &face in &mesh.indices {
+        let [Some(a), Some(b), Some(c)] = face.map(|id| vertices.get(id as usize).copied()) else {
+            return Err("ExtractDuplicateMeshFaces needs valid face indices.".into());
+        };
+        let [origin, left, right] = [a, b, c].map(|id| weld.points[id as usize]);
+        let mut key = [a, b, c];
+        key.sort_unstable();
+        let has_area = (left - origin).cross(right - origin).length() > tolerance * tolerance;
+        if has_area && !seen.insert(key) {
+            duplicates.push(face);
+        } else {
+            retained.push(face);
+        }
+    }
+    if duplicates.is_empty() {
+        return Ok((mesh.clone(), None));
+    }
+    let keep_normals = valid_vertex_normals(mesh);
+    Ok((
+        mesh_from_faces(mesh, retained, keep_normals),
+        Some(mesh_from_faces(mesh, duplicates, keep_normals)),
+    ))
 }
 
 /// Find triangle islands by shared geometric edges. Welding is used for the
@@ -126,10 +164,42 @@ fn mesh_from_faces(mesh: &Mesh, triangles: Vec<[u32; 3]>, keep_normals: bool) ->
     part
 }
 
+fn valid_vertex_normals(mesh: &Mesh) -> bool {
+    mesh.normals.len() == mesh.positions.len()
+        && mesh.normals.iter().all(|normal| normal.is_finite())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{Plane, Vec3};
+
+    #[test]
+    fn duplicate_extraction_uses_geometric_vertices_and_preserves_face_winding() {
+        let original = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
+            normals: vec![Vec3::Z; 3],
+            indices: vec![[0, 1, 2]],
+        };
+        let repeated = Mesh {
+            positions: original.positions.clone(),
+            normals: vec![-Vec3::Z; 3],
+            indices: vec![[0, 2, 1]],
+        };
+        let joined = join_meshes(&[&original, &repeated, &repeated]).unwrap();
+        let (clean, copies) = extract_duplicate_mesh_faces(&joined, 1e-7).unwrap();
+        let copies = copies.unwrap();
+        assert_eq!(clean, original);
+        assert_eq!(copies.indices.len(), 2);
+        assert_eq!(copies.positions.len(), 6);
+        assert_eq!(copies.normals, vec![-Vec3::Z; 6]);
+        let [a, b, c] = copies.indices[0].map(|id| copies.positions[id as usize]);
+        assert!((b - a).cross(c - a).z < 0.0);
+        assert_eq!(
+            extract_duplicate_mesh_faces(&clean, 1e-7).unwrap(),
+            (clean, None)
+        );
+    }
 
     #[test]
     fn culling_preserves_unwelded_vertices_and_removes_degenerate_faces() {

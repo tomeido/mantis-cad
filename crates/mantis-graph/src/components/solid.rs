@@ -108,6 +108,25 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         Arc::new(FnComponent {
+            type_name: "extract_duplicate_mesh_faces",
+            label: "Extract Duplicate Mesh Faces",
+            category: "Surface",
+            inputs: || vec![PortSpec::item("mesh", ValueKind::Mesh), tolerance()],
+            outputs: || vec![PortSpec::list("remaining, duplicates", ValueKind::Mesh)],
+            eval: |inputs, _| {
+                let mesh = util::mesh(inputs, 0, "mesh")?;
+                let tolerance = util::finite(inputs, 1, "tolerance")?;
+                let (remaining, duplicates) =
+                    solid::extract_duplicate_mesh_faces(&mesh, tolerance)?;
+                Ok(vec![Value::List(
+                    std::iter::once(remaining)
+                        .chain(duplicates)
+                        .map(|mesh| Value::Mesh(Arc::new(mesh)))
+                        .collect(),
+                )])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "split_disjoint_mesh",
             label: "Split Disjoint Mesh",
             category: "Surface",
