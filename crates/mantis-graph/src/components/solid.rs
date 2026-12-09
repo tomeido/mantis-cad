@@ -95,6 +95,19 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         Arc::new(FnComponent {
+            type_name: "cull_degenerate_mesh_faces",
+            label: "Cull Degenerate Mesh Faces",
+            category: "Surface",
+            inputs: || vec![PortSpec::item("mesh", ValueKind::Mesh)],
+            outputs: mesh_output,
+            eval: |inputs, _| {
+                let mesh = util::mesh(inputs, 0, "mesh")?;
+                Ok(vec![Value::Mesh(Arc::new(
+                    solid::cull_degenerate_mesh_faces(&mesh)?,
+                ))])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "split_disjoint_mesh",
             label: "Split Disjoint Mesh",
             category: "Surface",

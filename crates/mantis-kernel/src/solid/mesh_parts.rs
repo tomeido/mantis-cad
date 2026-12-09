@@ -1,5 +1,5 @@
-use super::{component_root, tolerance_valid, welded_mesh};
-use crate::Mesh;
+use super::{component_root, tolerance_valid, welded_mesh, MAX_COORDINATE};
+use crate::{Mesh, Vec3};
 use std::collections::BTreeMap;
 
 const MAX_TRIANGLES: usize = 32_768;
@@ -44,6 +44,34 @@ pub fn join_meshes(meshes: &[&Mesh]) -> Result<Mesh, String> {
     Ok(joined)
 }
 
+/// Remove zero-area faces and compact the vertices referenced by the remaining
+/// faces. Preserve separate vertices even when their positions coincide.
+pub fn cull_degenerate_mesh_faces(mesh: &Mesh) -> Result<Mesh, String> {
+    if mesh.positions.iter().any(|point| {
+        !point.is_finite() || point.x.abs().max(point.y.abs()).max(point.z.abs()) > MAX_COORDINATE
+    }) {
+        return Err("CullDegenerateMeshFaces needs finite vertices within ±1e9.".into());
+    }
+    let mut faces = Vec::with_capacity(mesh.indices.len());
+    for &face in &mesh.indices {
+        let [Some(a), Some(b), Some(c)] = face.map(|id| mesh.positions.get(id as usize)) else {
+            return Err("CullDegenerateMeshFaces needs valid face indices.".into());
+        };
+        if (*b - *a).cross(*c - *a) != Vec3::ZERO {
+            faces.push(face);
+        }
+    }
+    if faces.is_empty() {
+        return Err("CullDegenerateMeshFaces needs at least one nondegenerate face.".into());
+    }
+    if faces.len() == mesh.indices.len() {
+        return Ok(mesh.clone());
+    }
+    let keep_normals = mesh.normals.len() == mesh.positions.len()
+        && mesh.normals.iter().all(|normal| normal.is_finite());
+    Ok(mesh_from_faces(mesh, faces, keep_normals))
+}
+
 /// Find triangle islands by shared geometric edges. Welding is used for the
 /// connectivity test, and outputs keep the original vertex positions and normals.
 pub fn split_disjoint_mesh(mesh: &Mesh, tolerance: f64) -> Result<Vec<Mesh>, String> {
@@ -71,34 +99,63 @@ pub fn split_disjoint_mesh(mesh: &Mesh, tolerance: f64) -> Result<Vec<Mesh>, Str
     }
 
     let has_normals = mesh.normals.len() == mesh.positions.len();
-    let mut parts = Vec::with_capacity(groups.len());
-    for triangles in groups.into_values() {
-        let mut part = Mesh::new();
-        let mut vertices = BTreeMap::new();
-        for triangle in triangles {
-            part.indices.push(triangle.map(|id| {
-                *vertices.entry(id).or_insert_with(|| {
-                    let new_id = part.positions.len() as u32;
-                    part.positions.push(mesh.positions[id as usize]);
-                    if has_normals {
-                        part.normals.push(mesh.normals[id as usize]);
-                    }
-                    new_id
-                })
-            }));
-        }
-        if !has_normals {
-            part.recompute_normals();
-        }
-        parts.push(part);
+    Ok(groups
+        .into_values()
+        .map(|triangles| mesh_from_faces(mesh, triangles, has_normals))
+        .collect())
+}
+
+fn mesh_from_faces(mesh: &Mesh, triangles: Vec<[u32; 3]>, keep_normals: bool) -> Mesh {
+    let mut part = Mesh::new();
+    let mut vertices = BTreeMap::new();
+    for triangle in triangles {
+        part.indices.push(triangle.map(|id| {
+            *vertices.entry(id).or_insert_with(|| {
+                let new_id = part.positions.len() as u32;
+                part.positions.push(mesh.positions[id as usize]);
+                if keep_normals {
+                    part.normals.push(mesh.normals[id as usize]);
+                }
+                new_id
+            })
+        }));
     }
-    Ok(parts)
+    if !keep_normals {
+        part.recompute_normals();
+    }
+    part
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{Plane, Vec3};
+
+    #[test]
+    fn culling_preserves_unwelded_vertices_and_removes_degenerate_faces() {
+        let source = Mesh {
+            positions: vec![
+                Vec3::ZERO,
+                Vec3::X,
+                Vec3::Y,
+                Vec3::ZERO,
+                Vec3::Z,
+                Vec3::X * 2.0,
+            ],
+            normals: vec![Vec3::Z, Vec3::Z, Vec3::Z, Vec3::Y, Vec3::Y, Vec3::Y],
+            indices: vec![[0, 1, 2], [3, 4, 1], [0, 1, 5], [0, 3, 4], [2, 2, 3]],
+        };
+        let clean = cull_degenerate_mesh_faces(&source).unwrap();
+        assert_eq!(clean.indices, vec![[0, 1, 2], [3, 4, 1]]);
+        assert_eq!(clean.positions, source.positions[..5]);
+        assert_eq!(clean.normals, source.normals[..5]);
+        assert_eq!(cull_degenerate_mesh_faces(&clean).unwrap(), clean);
+        assert!(cull_degenerate_mesh_faces(&Mesh {
+            indices: vec![[0, 1, 5]],
+            ..source
+        })
+        .is_err());
+    }
 
     #[test]
     fn split_keeps_hard_shading_and_separates_vertex_only_contact() {
