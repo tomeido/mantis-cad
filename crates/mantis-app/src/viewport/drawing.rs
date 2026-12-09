@@ -286,6 +286,7 @@ impl Draw {
 #[derive(Default)]
 pub(super) struct Drawing {
     pub tool: Tool,
+    one_shot_snap: Option<Snap>,
     snap_targets: Vec<SnapTarget>,
     curve_targets: Vec<SnapTarget>,
     mesh_edges: Vec<SnapTarget>,
@@ -318,6 +319,7 @@ impl Drawing {
         }
         let can_transform = editable && items.iter().any(|item| selection.contains(&item.node));
         let previous_tool = self.tool;
+        let previous_override = self.one_shot_snap;
         let selected = match self.tool {
             Tool::Select => "Select",
             Tool::Point => "Point",
@@ -356,6 +358,7 @@ impl Drawing {
             .response
             .on_hover_text("Viewport tool");
         if self.tool != previous_tool {
+            self.one_shot_snap = None;
             self.points.clear();
             self.transform_sources.clear();
             if self.tool.transforms_objects() {
@@ -376,12 +379,17 @@ impl Drawing {
         if self.tool != Tool::Select {
             let previous_modes = settings.snap_modes;
             let previous_locked = settings.snap_to_locked;
-            let mut modes = previous_modes.active();
+            let effective_modes = self.effective_snap_modes(*settings);
+            let mut modes = effective_modes.active();
             let first = modes.next().unwrap_or_default();
+            let override_label;
             let selected = if settings.object_snaps_disabled
-                && previous_modes.active().any(|mode| mode != Snap::Grid)
+                && effective_modes.active().any(|mode| mode != Snap::Grid)
             {
                 "Object snaps suspended"
+            } else if let Some(mode) = self.one_shot_snap {
+                override_label = format!("Next pick · {}", mode.label());
+                &override_label
             } else if modes.next().is_some() {
                 "Multiple snaps"
             } else {
@@ -425,6 +433,7 @@ impl Drawing {
                         .on_hover_text("Use locked geometry as a drawing reference");
                 });
             if settings.snap_modes != previous_modes
+                || self.one_shot_snap != previous_override
                 || previous_tool == Tool::Select
                 || settings.snap_to_locked != previous_locked
             {
@@ -452,11 +461,34 @@ impl Drawing {
         }
     }
 
+    fn effective_snap_modes(&self, settings: DrawingSettings) -> snapping::SnapModes {
+        if let Some(mode) = self.one_shot_snap {
+            let mut active = snapping::SnapModes::default();
+            active.set(mode, true);
+            active
+        } else {
+            settings.snap_modes
+        }
+    }
+
+    pub fn set_one_shot_snap(
+        &mut self,
+        mode: Option<Snap>,
+        items: &[SceneItem],
+        plane: Plane,
+        settings: DrawingSettings,
+    ) {
+        if self.one_shot_snap != mode {
+            self.one_shot_snap = mode;
+            self.refresh_snaps(items, plane, settings);
+        }
+    }
+
     pub fn refresh_snaps(&mut self, items: &[SceneItem], plane: Plane, settings: DrawingSettings) {
         if self.tool == Tool::Select {
             return;
         }
-        let modes = settings.snap_modes;
+        let modes = self.effective_snap_modes(settings);
         let unlocked;
         let items = if settings.snap_to_locked || !modes.active().any(|mode| mode != Snap::Grid) {
             items
@@ -504,7 +536,9 @@ impl Drawing {
 
     pub fn intersection_search_pending(&self, settings: DrawingSettings) -> bool {
         !settings.object_snaps_disabled
-            && settings.snap_modes.contains(Snap::Intersections)
+            && self
+                .effective_snap_modes(settings)
+                .contains(Snap::Intersections)
             && self.intersection_snaps.pending()
     }
 
@@ -553,6 +587,7 @@ impl Drawing {
 
     pub fn cancel(&mut self) {
         self.tool = Tool::Select;
+        self.one_shot_snap = None;
         self.points.clear();
         self.snap_targets.clear();
         self.intersection_snaps = IntersectionSnaps::default();
@@ -771,7 +806,7 @@ impl Drawing {
             return None;
         }
         let mut point = point_on_grid(plane, project, pointer)?;
-        let grid = settings.snap_modes.contains(Snap::Grid);
+        let grid = self.effective_snap_modes(settings).contains(Snap::Grid);
         if grid {
             let local = point - plane.origin;
             let spacing = settings.snap_spacing;
@@ -818,7 +853,7 @@ impl Drawing {
         if settings.object_snaps_disabled {
             return None;
         }
-        let modes = settings.snap_modes;
+        let modes = self.effective_snap_modes(settings);
         let mut closest = snapping::closest(project, &self.snap_targets, pointer, None);
         if modes.contains(Snap::Intersections) {
             snapping::keep_closer(
@@ -1487,6 +1522,57 @@ mod tests {
             drawing.candidate(&plane, &project, pointer, false, settings),
             Some((Vec3::new(-3.0, -3.0, 0.0), SnapPreview::Snapped))
         );
+    }
+
+    #[test]
+    fn one_shot_snap_overrides_only_the_next_point() {
+        let camera = Camera {
+            view: CameraView::Top,
+            ..Camera::default()
+        };
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let project = ViewportProjection::new(&camera, rect);
+        let plane = Plane::world_xy();
+        let start = Vec3::new(-4.0, 0.0, 3.0);
+        let end = Vec3::new(4.0, 0.0, 3.0);
+        let midpoint = (start + end) * 0.5;
+        let items = [SceneItem {
+            locked: false,
+            node: NodeId(1),
+            geom: SceneGeom::Curve(std::sync::Arc::new(mantis_kernel::Curve::Line {
+                a: start,
+                b: end,
+            })),
+        }];
+        let settings = snap_settings(Snap::Endpoints);
+        let mut drawing = Drawing {
+            tool: Tool::Line,
+            ..Drawing::default()
+        };
+        drawing.set_one_shot_snap(Some(Snap::Midpoints), &items, plane, settings);
+        let pointer = project.point(start).unwrap();
+        assert_eq!(
+            drawing.candidate(&plane, &project, pointer, false, settings),
+            Some((midpoint, SnapPreview::Snapped))
+        );
+        let pointer = project.point(midpoint).unwrap() + egui::vec2(4.0, 3.0);
+        assert_eq!(
+            drawing.candidate(&plane, &project, pointer, false, settings),
+            Some((midpoint, SnapPreview::Snapped))
+        );
+        assert_eq!(drawing.place(midpoint, &plane), Ok(None));
+        drawing.set_one_shot_snap(None, &items, plane, settings);
+        let pointer = project.point(start).unwrap() + egui::vec2(4.0, 3.0);
+        assert_eq!(
+            drawing.candidate(&plane, &project, pointer, false, settings),
+            Some((start, SnapPreview::Snapped))
+        );
+        assert_eq!(
+            drawing.place(start, &plane),
+            Ok(Some(Draw::Line(midpoint, start)))
+        );
+        assert!(settings.snap_modes.contains(Snap::Endpoints));
+        assert!(!settings.snap_modes.contains(Snap::Midpoints));
     }
 
     #[test]
