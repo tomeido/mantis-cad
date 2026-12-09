@@ -51,6 +51,18 @@ const COMMANDS: &[CommandSpec] = &[
         help: "x y z",
     },
     CommandSpec {
+        name: "Dot",
+        component: "annotation_dot",
+        example: "Dot 0 0 0 Review here",
+        help: "Place screen-facing annotation text at an XYZ anchor.",
+    },
+    CommandSpec {
+        name: "SetDotText",
+        component: "",
+        example: "SetDotText Review this edge",
+        help: "Change the text of the selected annotation dot.",
+    },
+    CommandSpec {
         name: "Line",
         component: "line",
         example: "Line 0 0 0 10 0 0",
@@ -883,6 +895,7 @@ const VIEW_COMMANDS: &[CommandSpec] = &[
     CommandSpec { name: "SelClosedMesh", component: "", example: "SelClosedMesh", help: "Select visible meshes with no open boundary edges." },
     CommandSpec { name: "SelNonManifold", component: "", example: "SelNonManifold", help: "Select visible meshes with edges shared by more than two faces." },
     CommandSpec { name: "SelPt", component: "", example: "SelPt", help: "Select visible points." },
+    CommandSpec { name: "SelDot", component: "", example: "SelDot", help: "Select visible annotation dots." },
     CommandSpec {
         name: "Hide", component: "", example: "Hide",
         help: "Hide the selected visible objects in this workspace.",
@@ -1290,6 +1303,7 @@ impl CommandPalette {
                             | "SelClosedMesh"
                             | "SelNonManifold"
                             | "SelPt"
+                            | "SelDot"
                     ) =>
                 {
                     viewport
@@ -1603,7 +1617,7 @@ pub fn visible_dxf(
         let geometry = match item.geom {
             SceneGeom::Curve(curve) => DxfGeometry::Curve((*curve).clone()),
             SceneGeom::Point(point) => DxfGeometry::Point(point),
-            SceneGeom::Mesh(_) => {
+            SceneGeom::Mesh(_) | SceneGeom::AnnotationDot(_) => {
                 omitted += 1;
                 continue;
             }
@@ -2427,6 +2441,99 @@ fn execute_named_block(
     })
 }
 
+fn execute_annotation_dot(
+    doc: &mut Document,
+    selection: &BTreeSet<NodeId>,
+    input: &str,
+    command: &str,
+    layer: Option<NodeId>,
+) -> Result<CommandResult, String> {
+    let separator = |ch: char| ch.is_whitespace() || ch == ',';
+    let (_, mut text) = input
+        .trim()
+        .split_once(separator)
+        .ok_or("Enter the annotation text.")?;
+    if command == "SetDotText" {
+        let mut selected = selection.iter().copied();
+        let Some(id) = selected.next().filter(|_| selected.next().is_none()) else {
+            return Err("Select one annotation dot to edit its text.".into());
+        };
+        let Some(node) = doc.graph.nodes.get(&id) else {
+            return Err("Select one annotation dot to edit its text.".into());
+        };
+        let dot = mantis_graph::AnnotationDot::new(mantis_kernel::Vec3::ZERO, text)?;
+        let value = ParamValue::Text(dot.text.to_string());
+        let mut recipe = Recipe::default();
+        let result = if matches!(
+            node.type_name.as_str(),
+            "annotation_dot" | "annotation_dot_text"
+        ) {
+            id
+        } else {
+            let membership = crate::viewport::layers::membership(&doc.graph, node);
+            doc.evaluate();
+            if !doc
+                .last_eval
+                .outputs
+                .get(&id)
+                .is_some_and(|outputs| matches!(outputs.as_slice(), [Value::AnnotationDot(_)]))
+            {
+                return Err("Select one annotation dot to edit its text.".into());
+            }
+            let edited = recipe.add("annotation_dot_text");
+            recipe.wire(id, edited, 0);
+            recipe.param(id, "__preview", ParamValue::Bool(false));
+            if let Some(membership) = membership {
+                recipe.param(
+                    edited,
+                    crate::viewport::layers::LAYER_MEMBERSHIP,
+                    ParamValue::Text(membership.to_hex()),
+                );
+            }
+            edited
+        };
+        recipe.param(result, "text", value);
+        recipe.layout(doc);
+        doc.apply_ops(recipe.ops)?;
+        return Ok(CommandResult {
+            selection: BTreeSet::from([result]),
+            message: "Updated annotation text.".into(),
+        });
+    }
+    let mut coordinates = [0.0; 3];
+    for coordinate in &mut coordinates {
+        let (number, rest) = text
+            .trim_start_matches(separator)
+            .split_once(separator)
+            .ok_or("Use Dot X Y Z followed by annotation text.")?;
+        *coordinate = number
+            .parse::<f64>()
+            .ok()
+            .filter(|value| value.abs() <= 1e9)
+            .ok_or("Dot coordinates must be finite and within ±1,000,000,000.")?;
+        text = rest;
+    }
+    let [x, y, z] = coordinates;
+    let dot = mantis_graph::AnnotationDot::new(mantis_kernel::Vec3::new(x, y, z), text)?;
+    let mut recipe = Recipe::default();
+    let id = recipe.add("annotation_dot");
+    recipe.param(id, "text", ParamValue::Text(dot.text.to_string()));
+    recipe.vector(id, 0, &coordinates, "Anchor");
+    if let Some(layer) = layer {
+        recipe.param(
+            id,
+            crate::viewport::layers::LAYER_MEMBERSHIP,
+            ParamValue::Text(layer.to_hex()),
+        );
+    }
+    recipe.layout(doc);
+    doc.apply_ops(recipe.ops)?;
+    Ok(CommandResult {
+        selection: BTreeSet::from([id]),
+        message: "Placed annotation dot.".into(),
+    })
+}
+
 fn execute_with_context(
     doc: &mut Document,
     selection: &BTreeSet<NodeId>,
@@ -2441,6 +2548,9 @@ fn execute_with_context(
     }
     let selection = &*crate::viewport::object_locks::unlocked_selection(&doc.graph, selection);
     let (spec, mut args) = parse(input)?;
+    if matches!(spec.name, "Dot" | "SetDotText") {
+        return execute_annotation_dot(doc, selection, input, spec.name, layer);
+    }
     if matches!(spec.name, "Block" | "Insert") {
         return execute_named_block(doc, selection, spec.name, &args, layer);
     }
@@ -4339,6 +4449,53 @@ mod tests {
     fn first(doc: &mut Document, ids: &BTreeSet<NodeId>) -> Value {
         doc.evaluate();
         doc.last_eval.outputs[ids.first().unwrap()][0].clone()
+    }
+
+    #[test]
+    fn annotation_dots_keep_their_text_and_anchor_across_edits_and_undo() {
+        use mantis_graph::AnnotationDot;
+
+        let mut document = doc();
+        let empty = BTreeSet::new();
+        assert!(execute(&mut document, &empty, "Dot inf 0 0 Bad").is_err());
+        assert!(execute(&mut document, &empty, "Dot 0 0 0").is_err());
+        assert!(document.graph.nodes.is_empty());
+        let label = run(&mut document, &empty, "_Dot 1,2,3 검토, 필요");
+        let expected =
+            |anchor, text| Value::AnnotationDot(AnnotationDot::new(anchor, text).unwrap());
+        let anchor = Vec3::new(1.0, 2.0, 3.0);
+        assert_eq!(first(&mut document, &label), expected(anchor, "검토, 필요"));
+        let same = run(&mut document, &label, "SetDotText ,check here");
+        assert_eq!(same, label);
+        assert_eq!(
+            first(&mut document, &label),
+            expected(anchor, ",check here")
+        );
+        let moved = run(&mut document, &label, "Copy -2 0 5");
+        let moved_anchor = Vec3::new(-1.0, 2.0, 8.0);
+        assert_eq!(
+            first(&mut document, &moved),
+            expected(moved_anchor, ",check here")
+        );
+        let edited = run(&mut document, &moved, "SetDotText Only the copy");
+        assert_eq!(
+            first(&mut document, &edited),
+            expected(moved_anchor, "Only the copy")
+        );
+        assert_eq!(
+            first(&mut document, &label),
+            expected(anchor, ",check here")
+        );
+        document.undo_pending().unwrap();
+        assert_eq!(
+            first(&mut document, &moved),
+            expected(moved_anchor, ",check here")
+        );
+        document.redo_pending().unwrap();
+        assert_eq!(
+            first(&mut document, &edited),
+            expected(moved_anchor, "Only the copy")
+        );
     }
 
     #[test]
@@ -6594,6 +6751,7 @@ mod tests {
                         .collect()
                 }
                 "SetPt" | "Align" => run(&mut d, &BTreeSet::new(), "Point 2 3 4"),
+                "SetDotText" => run(&mut d, &BTreeSet::new(), "Dot 0 0 0 Initial note"),
                 "CloseCrv" => run(&mut d, &BTreeSet::new(), "Polyline 0 0 0 4 0 0 4 3 0"),
                 "Block" => run(&mut d, &BTreeSet::new(), "Box 1 2 3"),
                 "Insert" | "ExplodeBlock" | "CreateUniqueBlock" => {

@@ -160,6 +160,12 @@ impl Component for FnComponent {
                     "Identify this panel as a model group definition",
                 ),
             ],
+            "annotation_dot" | "annotation_dot_text" => vec![ParamSpec::new(
+                "text",
+                ParamKind::Text,
+                Some(ParamValue::Text("Note".into())),
+                "Text displayed at the annotation anchor",
+            )],
             "imported_geometry" => vec![
                 ParamSpec::new(
                     "data",

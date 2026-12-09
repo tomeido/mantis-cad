@@ -149,8 +149,24 @@ pub struct MantisApp {
     now: f64,
 }
 
+fn install_text_fonts(context: &egui::Context) {
+    const KOREAN_FALLBACK: &str = "Nanum Gothic";
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        KOREAN_FALLBACK.into(),
+        std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
+            "../assets/NanumGothic-Regular.ttf"
+        ))),
+    );
+    for fallback_order in fonts.families.values_mut() {
+        fallback_order.push(KOREAN_FALLBACK.into());
+    }
+    context.set_fonts(fonts);
+}
+
 impl MantisApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> MantisApp {
+        install_text_fonts(&cc.egui_ctx);
         let get = |key: &str| cc.storage.and_then(|storage| storage.get_string(key));
         let name = get(K_NAME)
             .filter(|value| !value.trim().is_empty())
@@ -1939,7 +1955,9 @@ impl MantisApp {
             format!("Downloading {filename}.")
         };
         if omitted > 0 {
-            status.push_str(&format!(" Skipped {omitted} visible mesh objects."));
+            status.push_str(&format!(
+                " Skipped {omitted} visible mesh or annotation objects."
+            ));
         }
         self.toast(status, false);
         Ok(())
@@ -2614,6 +2632,20 @@ fn generated_backup_matches(dialog: &KeyBackupDialog, public_key: &str) -> bool 
 mod tests {
     use super::*;
     use mantis_graph::{GraphOp, ParamValue};
+
+    #[test]
+    fn text_fonts_cover_hangul_in_ui_and_annotations() {
+        let context = egui::Context::default();
+        install_text_fonts(&context);
+        let _ = context.run(egui::RawInput::default(), |context| {
+            context.fonts(|fonts| {
+                for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                    let font = egui::FontId::new(14.0, family);
+                    assert!(fonts.has_glyphs(&font, "검토 필요"));
+                }
+            });
+        });
+    }
 
     #[test]
     fn previous_selection_survives_deselection_and_updates_when_groups_change() {

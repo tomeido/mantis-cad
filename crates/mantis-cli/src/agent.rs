@@ -88,6 +88,11 @@ fn runtime_value_json(value: &Value) -> JsonValue {
         Value::Text(text) if text.len() > TEXT_REPORT_LIMIT => text_summary(text),
         Value::Text(text) => json!({ "kind": "Text", "value": text }),
         Value::Vector(v) => json!({ "kind": "Vector", "value": vec3_json(*v) }),
+        Value::AnnotationDot(dot) => json!({
+            "kind": "AnnotationDot",
+            "anchor": vec3_json(dot.anchor),
+            "text": dot.text.as_ref(),
+        }),
         Value::Plane(p) => json!({ "kind": "Plane", "value": plane_json(*p) }),
         Value::Curve(curve) => json!({
             "kind": "Curve",
@@ -130,7 +135,9 @@ fn default_value_json(value: &Value) -> JsonValue {
         Value::Plane(p) => plane_json(*p),
         // Built-in port defaults are lightweight values. Keep an explicit
         // fallback should a plug-in ever expose geometry as a default.
-        Value::Curve(_) | Value::Mesh(_) | Value::List(_) => runtime_value_json(value),
+        Value::Curve(_) | Value::Mesh(_) | Value::AnnotationDot(_) | Value::List(_) => {
+            runtime_value_json(value)
+        }
     }
 }
 
@@ -144,6 +151,7 @@ fn kind_name(kind: ValueKind) -> &'static str {
         ValueKind::Plane => "Plane",
         ValueKind::Curve => "Curve",
         ValueKind::Mesh => "Mesh",
+        ValueKind::AnnotationDot => "AnnotationDot",
     }
 }
 

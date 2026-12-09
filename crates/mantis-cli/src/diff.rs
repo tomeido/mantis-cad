@@ -211,6 +211,14 @@ fn format_human(report: &HistoryDiff) -> String {
         after.mesh_count
     )
     .expect("writing to a String cannot fail");
+    if before.annotation_count != 0 || after.annotation_count != 0 {
+        writeln!(
+            output,
+            "annotation dots: {} -> {}",
+            before.annotation_count, after.annotation_count
+        )
+        .expect("writing to a String cannot fail");
+    }
     writeln!(
         output,
         "mesh metrics: area {} -> {}; signed volume {} -> {}",

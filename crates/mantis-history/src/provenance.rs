@@ -104,6 +104,7 @@ impl ContractHash {
                 ValueKind::Plane => 5,
                 ValueKind::Curve => 6,
                 ValueKind::Mesh => 7,
+                ValueKind::AnnotationDot => 8,
             });
             self.tag(match port.access {
                 Access::Item => 0,
@@ -163,6 +164,11 @@ impl ContractHash {
                 for value in values {
                     self.value(value);
                 }
+            }
+            Value::AnnotationDot(dot) => {
+                self.tag(9);
+                self.vector(dot.anchor);
+                self.text(&dot.text);
             }
         }
     }

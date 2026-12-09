@@ -23,6 +23,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 작업 | 입력 예시 | 입력 형상·기준 |
 |---|---|---|
 | 점 | `Point 1 2 3` | XYZ 좌표 |
+| 주석 점 | `Dot 1 2 3 이 모서리 확인` | 모델의 XYZ 위치에 화면을 향하는 고정 크기 라벨 배치 |
 | 선 | `Line 0 0 0 10 0 0` | 시작점과 끝점 |
 | 폴리라인 | `Polyline 0 0 0 10 0 0 10 10 0` | 2~100개의 XYZ 점, 열린 곡선 |
 | NURBS 곡선 | `Curve 0 0 0 5 5 0 10 0 0` | NURBS 제어점을 배치 |
@@ -196,10 +197,15 @@ XZ, YZ, XY에 해당하는 평면을 사용합니다.
 [Rhino 객체 가시성 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/hide.htm)
 
 `SelAll`은 화면에 표시된 형상을 모두 선택합니다. `SelCrv`, `SelOpenCrv`,
-`SelClosedCrv`, `SelMesh`, `SelPt`는 형상 종류에 맞는 선택으로 바꿉니다. 출력이 여러
+`SelClosedCrv`, `SelMesh`, `SelPt`, `SelDot`은 형상 종류에 맞는 선택으로 바꿉니다. 출력이 여러
 개인 노드는 조건에 맞는 형상이 하나라도 있으면 선택됩니다. `Invert`는 표시된 객체 중
 현재 선택에 포함되지 않은 객체를 선택하고, `SelNone`은 선택을 비웁니다.
 [Rhino 선택 명령 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/selection_commands.htm)
+
+`Dot X Y Z 내용`은 모델 좌표에 주석을 붙입니다. 뷰를 회전하거나 확대해도 라벨은 화면을
+향하고 같은 크기로 표시됩니다. 주석을 클릭한 뒤 `SetDotText 새 내용`으로 바꾸거나 일반
+객체처럼 이동·복사할 수 있습니다. `SelDot`은 표시된 주석 점을 선택합니다.
+[Rhino 주석 점 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/dot.htm)
 
 `SelBadObjects`는 표시된 형상에서 잘못된 정의와 메시 결함을 검사합니다.
 예를 들어 같은 위치를 잇는 선, 잘못된 NURBS 매듭, 중복 면, 비다양체 모서리를

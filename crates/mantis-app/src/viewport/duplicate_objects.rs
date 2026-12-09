@@ -156,6 +156,12 @@ fn geometry_signature(geom: &SceneGeom) -> Option<Fingerprint> {
             add_point(&mut hash, point_key(*point)?);
             Some(hash.finalize().into())
         }
+        SceneGeom::AnnotationDot(dot) => {
+            let mut hash = Sha256::new_with_prefix(b"annotation dot");
+            add_point(&mut hash, point_key(dot.anchor)?);
+            hash.update(dot.text.as_bytes());
+            Some(hash.finalize().into())
+        }
         SceneGeom::Curve(curve) => {
             let mut pieces = Vec::new();
             curve_pieces(curve, &mut pieces, 0)?;

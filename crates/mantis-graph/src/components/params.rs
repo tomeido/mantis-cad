@@ -91,6 +91,48 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         Arc::new(FnComponent {
+            type_name: "annotation_dot",
+            label: "Annotation Dot",
+            category: "Params",
+            inputs: || {
+                vec![PortSpec::item_default(
+                    "anchor",
+                    ValueKind::Vector,
+                    Value::Vector(Vec3::ZERO),
+                )]
+            },
+            outputs: || vec![PortSpec::item("dot", ValueKind::AnnotationDot)],
+            eval: |inputs, params| {
+                let anchor = util::vector(inputs, 0, "anchor")?;
+                let text = params
+                    .get("text")
+                    .and_then(ParamValue::as_text)
+                    .unwrap_or("Note");
+                Ok(vec![Value::AnnotationDot(crate::AnnotationDot::new(
+                    anchor, text,
+                )?)])
+            },
+        }),
+        Arc::new(FnComponent {
+            type_name: "annotation_dot_text",
+            label: "Set Annotation Dot Text",
+            category: "Params",
+            inputs: || vec![PortSpec::item("dot", ValueKind::AnnotationDot)],
+            outputs: || vec![PortSpec::item("dot", ValueKind::AnnotationDot)],
+            eval: |inputs, params| {
+                let Value::AnnotationDot(dot) = util::any(inputs, 0, "dot")? else {
+                    return Err("Select one annotation dot to edit its text.".into());
+                };
+                let text = params
+                    .get("text")
+                    .and_then(ParamValue::as_text)
+                    .unwrap_or(&dot.text);
+                Ok(vec![Value::AnnotationDot(crate::AnnotationDot::new(
+                    dot.anchor, text,
+                )?)])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "pi_const",
             label: "Pi",
             category: "Params",
