@@ -117,6 +117,8 @@ pub struct CadIo {
     split_keep_input: bool,
     join_tolerance: f64,
     join_keep_input: bool,
+    fillet_trim_surfaces: bool,
+    fillet_keep_surfaces: bool,
     loft_tolerance: f64,
     loft_ruled: bool,
     loft_solid: bool,
@@ -223,6 +225,8 @@ impl Default for CadIo {
             split_keep_input: true,
             join_tolerance: 0.00001,
             join_keep_input: true,
+            fillet_trim_surfaces: true,
+            fillet_keep_surfaces: false,
             loft_tolerance: 0.00001,
             loft_ruled: false,
             loft_solid: false,
@@ -370,6 +374,7 @@ impl CadIo {
                             ("cylinder", "B-rep Cylinder"), ("union", "Boolean Union"),
                             ("difference", "Boolean Difference"), ("intersection", "Boolean Intersection"),
                             ("trim", "Trim with plane"), ("fillet", "Fillet edges"), ("chamfer", "Chamfer edges"),
+                            ("fillet_surfaces", "Fillet Adjacent Surfaces"),
                             ("offset", "Offset surface"), ("shell", "Shell solid"),
                             ("split_plane", "Split solid with plane"), ("split_solid", "Boolean Split"),
                             ("join_surfaces", "Join B-rep surfaces"), ("loft", "B-rep Loft"),
@@ -415,7 +420,7 @@ impl CadIo {
                             vector_ui(ui, "Origin / center", &mut self.origin);
                         }
                         if operation == "box" { vector_ui(ui, "Size X / Y / Z", &mut self.size); }
-                        if matches!(operation, "sphere" | "cylinder" | "cone" | "fillet") {
+                        if matches!(operation, "sphere" | "cylinder" | "cone" | "fillet" | "fillet_surfaces") {
                             ui.horizontal(|ui| {
                                 ui.label(if operation == "cone" { "Base radius" } else { "Radius" });
                                 ui.add(egui::DragValue::new(&mut self.radius).speed(0.1).range(0.00001..=1e6));
@@ -532,12 +537,18 @@ impl CadIo {
                             ui.weak("The first selected solid in top-to-bottom, left-to-right graph order is the target. The remaining solids cut it.");
                             ui.checkbox(&mut self.split_keep_input, "Keep input visible");
                         }
-                        if operation == "join_surfaces" {
+                        if matches!(operation, "join_surfaces" | "fillet_surfaces") {
                             ui.horizontal(|ui| {
                                 ui.label("Boundary tolerance");
                                 ui.add(egui::DragValue::new(&mut self.join_tolerance).speed(0.00001).range(0.000001..=1e6));
                             });
-                            ui.checkbox(&mut self.join_keep_input, "Keep input visible");
+                            if operation == "fillet_surfaces" {
+                                ui.checkbox(&mut self.fillet_trim_surfaces, "Trim and join input surfaces");
+                                ui.add_enabled(self.fillet_trim_surfaces,
+                                    egui::Checkbox::new(&mut self.fillet_keep_surfaces, "Keep input visible"));
+                            } else {
+                                ui.checkbox(&mut self.join_keep_input, "Keep input visible");
+                            }
                         }
                         if operation == "loft" {
                             ui.weak("Profiles follow the graph order from top to bottom, then left to right.");
@@ -833,6 +844,7 @@ impl CadIo {
                             ui.checkbox(&mut self.extract_copy, "Copy faces");
                         }
                         ui.weak(match operation {
+                            "fillet_surfaces" => "Select two standalone B-rep faces that share one boundary edge.",
                             "duplicate_edges" => "Copies the edges of one object as editable curves.",
                             "duplicate_borders" => "Copies the free boundaries of the selected B-reps as editable curves.",
                             "project_to_brep" => "Select source points or curves and the target B-reps.",
@@ -897,7 +909,7 @@ impl CadIo {
                                     };
                                     let tolerance = match operation {
                                         "offset" => self.offset_tolerance,
-                                        "join_surfaces" => self.join_tolerance,
+                                        "join_surfaces" | "fillet_surfaces" => self.join_tolerance,
                                         "loft" => self.loft_tolerance,
                                         "refit_nurbs_surface" | "refit_curves" => self.refit_tolerance,
                                         "sweep_one" | "sweep_two" => self.sweep_tolerance,
@@ -963,7 +975,9 @@ impl CadIo {
                                         "keep_trim_curves":self.untrim_keep_curves,
                                         "copy":self.extract_copy,
                                         "keep":if self.keep_positive {"positive"} else {"negative"}, (index_key):indices});
-                                    if operation == "elevate_surface_degree" {
+                                    if operation == "fillet_surfaces" {
+                                        parameters["trim"] = json!(self.fillet_trim_surfaces);
+                                    } else if operation == "elevate_surface_degree" {
                                         parameters["degree_u"] = json!(self.surface_degree[0]);
                                         parameters["degree_v"] = json!(self.surface_degree[1]);
                                     } else if operation == "refit_nurbs_surface" {
@@ -1000,6 +1014,7 @@ impl CadIo {
                                         "offset" => !self.offset_keep_input,
                                         "split_solid" => !self.split_keep_input,
                                         "join_surfaces" => !self.join_keep_input,
+                                        "fillet_surfaces" => self.fillet_trim_surfaces && !self.fillet_keep_surfaces,
                                         "loft" => !self.loft_keep_input,
                                         "extrude_curve" => !self.extrude_keep_input,
                                         "revolve_curve" => !self.revolve_keep_input,

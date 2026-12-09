@@ -2108,6 +2108,54 @@ class CompatibilityTests(unittest.TestCase):
         saved_rational = rhino.File3dm.Read(str(path)).Objects[0].Geometry.Faces[0].ToNurbsSurface()
         self.assertTrue(saved_rational.IsRational)
 
+    def test_fillet_adjacent_surfaces_creates_exact_rounded_patch_and_joined_step(self):
+        def face(corners):
+            points = [{"geometry": {"kind": "point", "point": p(*xyz)}} for xyz in corners]
+            record, = ocp.brep({"operation": "surface_from_corners", "objects": points})["objects"]
+            record["layer"] = "Sheet"
+            return record
+
+        floor = face([(0, 0, 0), (5, 0, 0), (5, 4, 0), (0, 4, 0)])
+        side = face([(5, 0, 0), (0, 0, 0), (0, 0, 3), (5, 0, 3)])
+        radius = .5
+        request = {"operation": "fillet_surfaces", "objects": [floor, side],
+                   "parameters": {"radius": radius}}
+        joined = ocp.brep(request)
+        self.assertEqual(joined["metrics"]["faces"], 3)
+        self.assertAlmostEqual(joined["metrics"]["area"], 35 - 10 * radius + 5 * radius * math.pi / 2)
+        self.assertEqual(joined["objects"][0]["layer"], "Sheet")
+        path = self.root / "surface-fillet.step"
+        ocp.export_step({"path": str(path), "objects": joined["objects"]})
+        restored = ocp.import_step({"path": str(path)})
+        self.assertEqual(restored["metrics"]["faces"], 3)
+        self.assertAlmostEqual(restored["metrics"]["area"], joined["metrics"]["area"], places=7)
+
+        patch = ocp.brep(dict(request, parameters={"radius": radius, "trim": False}))
+        record, = patch["objects"]
+        self.assertEqual(patch["metrics"]["faces"], 1)
+        self.assertAlmostEqual(patch["metrics"]["area"], 5 * radius * math.pi / 2)
+        shape = ocp.decode_shape(record["source"]["data"])
+        surface = ocp.BRepAdaptor_Surface(ocp.TopoDS.Face_s(shape))
+        cylinder = surface.Cylinder()
+        self.assertAlmostEqual(cylinder.Radius(), radius)
+        self.assertEqual(cylinder.Axis().Direction().Coord(), (1., 0., 0.))
+        rails = []
+        for edge in ocp.unique_edges(shape):
+            curve = ocp.BRepAdaptor_Curve(edge)
+            point = curve.Value((curve.FirstParameter() + curve.LastParameter()) / 2)
+            if abs(point.X() - 2.5) < 1e-8:
+                rails.append((point.Y(), point.Z()))
+        self.assertEqual(len(rails), 2)
+        for actual, expected in zip(sorted(rails), [(0., radius), (radius, 0.)]):
+            self.assertAlmostEqual(actual[0], expected[0])
+            self.assertAlmostEqual(actual[1], expected[1])
+
+        separated = face([(5, -1, 0), (0, -1, 0), (0, -1, 3), (5, -1, 3)])
+        with self.assertRaisesRegex(common.BridgeError, "share one boundary edge"):
+            ocp.brep(dict(request, objects=[floor, separated]))
+        with self.assertRaisesRegex(common.BridgeError, "fillet radius"):
+            ocp.brep(dict(request, parameters={"radius": 0}))
+
     def test_surface_through_point_grid_interpolates_every_input_sample(self):
         coordinates = [p(x, y, x*x/4 + y*y/3) for y in (0, 1, 3) for x in (0, 2, 5)]
         points = [{"geometry": {"kind": "point", "point": coordinate}} for coordinate in coordinates]
