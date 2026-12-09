@@ -1737,6 +1737,35 @@ class CompatibilityTests(unittest.TestCase):
         with self.assertRaisesRegex(common.BridgeError, "higher degree"):
             ocp.brep(dict(request, objects=refined))
 
+    def test_refit_curves_preserves_units_degree_and_closure_through_3dm(self):
+        plane = {"origin": p(2, 3, 4), "x_axis": p(1, 0, 0), "y_axis": p(0, 1, 0)}
+        circle = {"name": "Circle", "layer": "Design",
+                  "geometry": {"kind": "curve", "curve": {"Circle": {"plane": plane, "radius": 4}}}}
+        arc = {"name": "Arc", "layer": "Design",
+               "geometry": {"kind": "curve", "curve": {"Arc": {"plane": plane, "radius": 4,
+                                                                  "start_angle": 0, "end_angle": 1.7}}}}
+        document = {"units": int(rhino.UnitSystem.Centimeters)}
+        request = {"operation": "refit_curves", "objects": [circle, arc], "document": document,
+                   "parameters": {"tolerance": .1, "degree": 5}}
+        result = ocp.brep(request)
+        self.assertLessEqual(result["metrics"]["curve_refit_deviation"], .1)
+        self.assertEqual([record["layer"] for record in result["objects"]], ["Design", "Design"])
+        path = self.root / "refitted-curves.3dm"
+        bridge.export_3dm({"path": str(path), "objects": result["objects"], "document": document})
+        saved = rhino.File3dm.Read(str(path))
+        self.assertEqual(saved.Settings.ModelUnitSystem, rhino.UnitSystem.Centimeters)
+        curves = [item.Geometry for item in saved.Objects]
+        self.assertEqual([curve.IsClosed for curve in curves], [True, False])
+        for curve in curves:
+            self.assertEqual(curve.Degree, 5)
+            self.assertFalse(curve.IsRational)
+            for i in range(31):
+                point = curve.PointAt(curve.Domain.T0 + (curve.Domain.T1 - curve.Domain.T0) * i / 30)
+                self.assertLess(abs(math.hypot(point.X - 2, point.Y - 3) - 4), .01)
+                self.assertAlmostEqual(point.Z, 4)
+        with self.assertRaisesRegex(common.BridgeError, "degree must be an integer"):
+            ocp.brep(dict(request, parameters={"degree": 0}))
+
     def test_remove_curve_knot_reverses_exact_refinement_and_respects_tolerance(self):
         arc = rhino.Arc(rhino.Circle(2), math.pi / 2).ToNurbsCurve()
         original = ocp.nurbs_from_curve_data(bridge.curve_from_rhino(arc)["Nurbs"])

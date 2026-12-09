@@ -33,6 +33,7 @@ sh setup.sh --uninstall    # 설치한 모듈 제거
 - 같은 면에 **Increase Surface Degree**를 실행하면 형상과 매개변수화가 유지됩니다. U 또는 V 차수를 `0`으로 입력하면 해당 방향의 차수를 유지합니다.
 - **Refit Surface**는 같은 종류의 면에서 U·V 최대 차수와 mm 단위 허용오차 안에서 제어점 수를 줄입니다. 결과에 제어점 수 변화와 추정 편차가 표시됩니다.
 - **Increase Curve Degree**는 곡선의 형상을 유지하면서 차수를 높입니다. 기존 NURBS 곡선의 매개변수 범위도 유지됩니다.
+- **Refit Curves**는 지정한 차수와 mm 단위 허용오차로 곡선을 근사해 편집 가능한 비유리 NURBS 곡선을 만들고, 입력 곡선의 닫힘 여부를 유지합니다.
 - **Remove Curve Knot**은 NURBS 곡선의 지정한 매개변수에 가장 가까운 내부 매듭을 제거합니다. 허용오차를 넘으면 형상을 변경하지 않습니다.
 - **Remove Surface Knots**는 직사각형 U·V 경계를 가진 단일 비주기 NURBS 면에서 허용오차 안의 내부 매듭을 U, V 또는 두 방향에서 제거합니다.
 - **Surface Direction**에서 같은 면의 U·V 방향을 반전하거나 맞바꿀 수 있습니다. **Flip normal**은 면의 법선 방향을 반전합니다.

@@ -42,7 +42,8 @@ from OCP.GeomAbs import (GeomAbs_Arc, GeomAbs_BSplineCurve, GeomAbs_BSplineSurfa
                          GeomAbs_Circle, GeomAbs_Cone, GeomAbs_Cylinder, GeomAbs_Intersection,
                          GeomAbs_Line, GeomAbs_OffsetCurve, GeomAbs_Plane,
                          GeomAbs_Sphere, GeomAbs_SurfaceOfExtrusion, GeomAbs_Torus)
-from OCP.GeomConvert import GeomConvert, GeomConvert_ApproxSurface, GeomConvert_CompCurveToBSplineCurve
+from OCP.GeomConvert import (GeomConvert, GeomConvert_ApproxCurve, GeomConvert_ApproxSurface,
+                             GeomConvert_CompCurveToBSplineCurve)
 from OCP.GeomFill import GeomFill_BSplineCurves, GeomFill_StretchStyle
 from OCP.HLRAlgo import HLRAlgo_Projector
 from OCP.HLRBRep import HLRBRep_Algo, HLRBRep_HLRToShape
@@ -2416,6 +2417,10 @@ def open_profile_spline(data, scale, tolerance, label):
     wire = curve_wire(data, scale)
     if BRep_Tool.IsClosed_s(wire):
         raise BridgeError(f"{label} must be open curves")
+    return profile_spline(wire, tolerance, label)
+
+
+def profile_spline(wire, tolerance, label):
     explorer = BRepTools_WireExplorer(wire)
     spline = edge_bspline(explorer.Current())
     explorer.Next()
@@ -2427,6 +2432,45 @@ def open_profile_spline(data, scale, tolerance, label):
             raise BridgeError(f"{label} must have connected segments")
         explorer.Next()
     return joined.BSplineCurve()
+
+
+def refit_curves(inputs, parameters, warnings, document):
+    import rhino_bridge
+
+    if not inputs:
+        raise BridgeError("Refit Curves requires at least one curve")
+    target = parameters.get("degree", 3)
+    if type(target) is not int or not 1 <= target <= 11:
+        raise BridgeError("Curve refit degree must be an integer between 1 and 11")
+    scale = rhino_bridge.unit_scale_to_mm(document, warnings)
+    tolerance = number(parameters.get("tolerance", .01), "curve refit tolerance", positive=True) / scale
+    continuity = GeomAbs_C0 if target < 3 else GeomAbs_C1
+    objects = []
+    deviation = 0.
+    for index, record in enumerate(inputs, 1):
+        name = record.get("name") or f"Curve {index}"
+        geometry = record["geometry"]
+        if geometry.get("kind") != "curve":
+            raise BridgeError(f"{name}: Refit Curves requires curve objects")
+        wire = curve_wire(geometry["curve"], 1.)
+        curve = profile_spline(wire, Precision.Confusion_s(), name)
+        try:
+            fit = GeomConvert_ApproxCurve(curve, tolerance, continuity, 128, target)
+        except RuntimeError as error:
+            raise BridgeError(f"{name}: OpenCascade could not refit the curve") from error
+        if not fit.IsDone() or not fit.HasResult():
+            raise BridgeError(f"{name}: Refitting did not reach the requested tolerance")
+        error = fit.MaxError()
+        if not math.isfinite(error) or not 0 <= error <= tolerance:
+            raise BridgeError(f"{name}: Refitting did not reach the requested tolerance")
+        fitted = fit.Curve()
+        if fitted.IsClosed() != BRep_Tool.IsClosed_s(wire) or fitted.IsRational():
+            raise BridgeError(f"{name}: Refitting could not preserve the curve closure with nonrational controls")
+        fitted.IncreaseDegree(target)
+        objects.append({"name": name, "layer": record.get("layer") or "MantisCAD BRep",
+                        "geometry": {"kind": "curve", "curve": nurbs_curve_data(fitted)}})
+        deviation = max(deviation, error * scale)
+    return {"objects": objects, "warnings": warnings, "metrics": {"curve_refit_deviation": deviation}}
 
 
 def closest_curve_parameter(point, curve):
@@ -2767,6 +2811,8 @@ def brep(request):
         return refit_nurbs_surface(inputs, parameters, warnings, request.get("document"))
     elif operation == "elevate_curve_degree":
         return elevate_curve_degree(inputs, parameters, warnings)
+    elif operation == "refit_curves":
+        return refit_curves(inputs, parameters, warnings, request.get("document"))
     elif operation == "remove_curve_knot":
         return remove_curve_knot(inputs, parameters, warnings)
     elif operation == "remove_surface_knots":

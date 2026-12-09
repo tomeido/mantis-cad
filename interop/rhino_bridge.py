@@ -107,7 +107,8 @@ def curve_to_rhino(value):
             raise BridgeError("NURBS knot/weight lengths are invalid")
         if any(a > b for a, b in zip(knots, knots[1:])) or knots[degree] >= knots[len(points)]:
             raise BridgeError("NURBS knot domain is invalid")
-        result = rhino.NurbsCurve(3, True, degree + 1, len(points))
+        rational = any(weight != 1.0 for weight in weights)
+        result = rhino.NurbsCurve(3, rational, degree + 1, len(points))
         for i, (p, weight) in enumerate(zip(points, weights)):
             result.Points[i] = rhino.Point4d(p["x"] * weight, p["y"] * weight, p["z"] * weight, weight)
         for i, knot in enumerate(knots[1:-1]):
