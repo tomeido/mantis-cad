@@ -35,7 +35,7 @@ from OCP.BRepTools import BRepTools, BRepTools_ReShape, BRepTools_WireExplorer
 from OCP.BRepBndLib import BRepBndLib
 from OCP.Bnd import Bnd_Box
 from OCP.GProp import GProp_GProps
-from OCP.Geom import Geom_BSplineCurve, Geom_BSplineSurface, Geom_TrimmedCurve
+from OCP.Geom import Geom_BezierSurface, Geom_BSplineCurve, Geom_BSplineSurface, Geom_TrimmedCurve
 from OCP.GeomAPI import GeomAPI_ProjectPointOnCurve
 from OCP.GeomAbs import (GeomAbs_Arc, GeomAbs_BSplineCurve, GeomAbs_BSplineSurface, GeomAbs_C1,
                          GeomAbs_Circle, GeomAbs_Cone, GeomAbs_Cylinder, GeomAbs_Intersection,
@@ -1117,6 +1117,46 @@ def reorient_surface(inputs, parameters, warnings, document):
     # Reversing the face preserves its normal in those modes and flips it in Flip Normal mode.
     face.Reverse()
     return refined_nurbs_result(face, surface, inputs[0], parameters, warnings)
+
+
+def surface_from_corners(inputs):
+    if len(inputs) not in (3, 4):
+        raise BridgeError("Surface from Corners requires three or four points")
+    corners = []
+    for record in inputs:
+        geometry = record.get("geometry", {})
+        if geometry.get("kind") != "point":
+            raise BridgeError("Surface from Corners requires point objects")
+        corners.append(gp_Pnt(*xyz(geometry["point"])))
+    tolerance = Precision.Confusion_s()
+    if any(a.Distance(b) <= tolerance for a, b in combinations(corners, 2)):
+        raise BridgeError("The surface corners must be distinct")
+    edges = [BRepBuilderAPI_MakeEdge(a, b).Edge() for a, b in zip(corners, corners[1:] + corners[:1])]
+    if len(edges) == 4:
+        for a, b in ((edges[0], edges[2]), (edges[1], edges[3])):
+            distance = BRepExtrema_DistShapeShape(a, b)
+            if not distance.IsDone() or distance.Value() <= tolerance:
+                raise BridgeError("The surface corners must follow a boundary without crossing edges")
+
+    wire_builder = BRepBuilderAPI_MakeWire()
+    for edge in edges:
+        wire_builder.Add(edge)
+    if not wire_builder.IsDone():
+        raise BridgeError("OpenCascade could not connect the surface corners")
+    wire = wire_builder.Wire()
+    if BRepBuilderAPI_FindPlane(wire, tolerance).Found():
+        face = BRepBuilderAPI_MakeFace(wire, True)
+    elif len(corners) == 4:
+        net = TColgp_Array2OfPnt(1, 2, 1, 2)
+        for (u, v), point in zip(((1, 1), (2, 1), (2, 2), (1, 2)), corners):
+            net.SetValue(u, v, point)
+        surface = GeomConvert.SurfaceToBSplineSurface_s(Geom_BezierSurface(net))
+        face = BRepBuilderAPI_MakeFace(surface, tolerance)
+    else:
+        raise BridgeError("The three corners must enclose a nonzero area")
+    if not face.IsDone() or surface_area(face.Face()) <= tolerance**2:
+        raise BridgeError("The corners must enclose a surface with nonzero area")
+    return valid(face.Face())
 
 
 def extract_isocurves(inputs, parameters, warnings, document):
@@ -2526,6 +2566,8 @@ def brep(request):
         return remove_surface_knots(inputs, parameters, warnings, request.get("document"))
     elif operation == "reorient_surface":
         return reorient_surface(inputs, parameters, warnings, request.get("document"))
+    elif operation == "surface_from_corners":
+        shape = surface_from_corners(inputs)
     elif operation == "untrim_holes":
         return untrim_face_holes(inputs, parameters, warnings, request.get("document"))
     elif operation == "extract_surfaces":

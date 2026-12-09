@@ -1826,6 +1826,34 @@ class CompatibilityTests(unittest.TestCase):
         orientation = -1 if flipped.OrientationIsReversed else 1
         self.assertAlmostEqual(orientation * flipped.NormalAt(u, v).Z, -outward.Z())
 
+    def test_surface_from_corners_builds_exact_planar_and_warped_rhino_faces(self):
+        def corner(x, y, z=0):
+            return {"geometry": {"kind": "point", "point": p(x, y, z)}}
+
+        request = {"operation": "surface_from_corners"}
+        origin, right, upper = corner(0, 0), corner(4, 0), corner(0, 2)
+        triangle = ocp.brep(dict(request, objects=[origin, right, upper]))
+        self.assertEqual(triangle["metrics"]["edges"], 3)
+        self.assertAlmostEqual(triangle["metrics"]["area"], 4)
+        warped = ocp.brep(dict(request, objects=[origin, right, corner(4, 2, 2), upper]))
+        record, = warped["objects"]
+        face = ocp.TopoDS.Face_s(ocp.decode_shape(record["source"]["data"]))
+        surface = ocp.BRep_Tool.Surface_s(face)
+        self.assertAlmostEqual(surface.Value(.5, .5).Distance(ocp.gp_Pnt(2, 1, .5)), 0)
+        self.assertGreater(warped["metrics"]["area"], 8)
+
+        path = self.root / "corner-surfaces.3dm"
+        bridge.export_3dm({"path": str(path), "objects": [triangle["objects"][0], record]})
+        planar, patch = [item.Geometry for item in rhino.File3dm.Read(str(path)).Objects]
+        self.assertTrue(planar.Faces[0].IsPlanar())
+        self.assertIsInstance(patch, rhino.Brep)
+        self.assertFalse(patch.Faces[0].IsPlanar())
+        self.assertAlmostEqual(patch.Faces[0].PointAt(.5, .5).DistanceTo(rhino.Point3d(2, 1, .5)), 0)
+        with self.assertRaisesRegex(common.BridgeError, "without crossing edges"):
+            ocp.brep(dict(request, objects=[origin, corner(4, 2), right, upper]))
+        with self.assertRaisesRegex(common.BridgeError, "must be distinct"):
+            ocp.brep(dict(request, objects=[origin, right, upper, origin]))
+
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
         bridge.export_3dm({"path": str(path), "objects": [self.skewed_prism()]})
