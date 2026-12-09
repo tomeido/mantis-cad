@@ -512,6 +512,46 @@ class CompatibilityTests(unittest.TestCase):
         imported = ocp.import_step({"path": str(path)})
         self.assertAlmostEqual(imported["metrics"]["volume"], 24, places=6)
 
+    def test_brep_loft_preserves_open_profiles_and_rational_solid_volume(self):
+        def section(curve):
+            return {"geometry": {"kind": "curve", "curve": bridge.curve_from_rhino(curve)}}
+
+        lines = [section(rhino.LineCurve(rhino.Point3d(0, 0, z), rhino.Point3d(4, 0, z)))
+                 for z in (0, 3)]
+        ruled = {"operation": "loft", "parameters": {"ruled": True}}
+        open_loft = ocp.brep(dict(ruled, objects=lines))
+        self.assertAlmostEqual(open_loft["metrics"]["area"], 12)
+        self.assertEqual(open_loft["metrics"]["volume"], 0)
+        self.assertEqual(open_loft["objects"][0]["source"]["format"], "ocp-brep")
+
+        profiles = [section(rhino.NurbsCurve.CreateFromCircle(rhino.Circle(rhino.Point3d(0, 0, z), radius)))
+                    for radius, z in ((2, 0), (1, 6))]
+        open_curved = ocp.brep(dict(ruled, objects=profiles))
+        self.assertGreater(open_curved["metrics"]["area"], 0)
+        self.assertEqual(open_curved["metrics"]["volume"], 0)
+        capped = ocp.brep(dict(ruled, objects=profiles, parameters={"ruled": True, "solid": True}))
+        self.assertEqual(capped["metrics"]["faces"], 3)
+        self.assertAlmostEqual(capped["metrics"]["volume"], 14 * math.pi, places=6)
+        target = self.root / "loft.step"
+        ocp.export_step({"path": str(target), "objects": capped["objects"]})
+        imported = ocp.import_step({"path": str(target)})
+        self.assertAlmostEqual(imported["metrics"]["volume"], 14 * math.pi, places=6)
+
+        tip = {"geometry": {"kind": "point", "point": p(0, 0, 3)}}
+        tapered = ocp.brep(dict(ruled, objects=[profiles[0], tip], parameters={"ruled": True, "solid": True}))
+        self.assertAlmostEqual(tapered["metrics"]["volume"], 4 * math.pi, places=6)
+        with self.assertRaisesRegex(common.BridgeError, "all be open or all be closed"):
+            ocp.brep(dict(ruled, objects=[lines[0], profiles[1]]))
+
+    def test_brep_loft_connects_polyline_corners_as_distinct_faces(self):
+        sections = [{"geometry": {"kind": "curve", "curve": {"Polyline": {
+            "points": [p(0, 0, z), p(2, 0, z), p(2, 3, z), p(0, 3, z)], "closed": True,
+        }}}} for z in (0, 4)]
+        result = ocp.brep({"operation": "loft", "objects": sections,
+                           "parameters": {"ruled": True, "solid": True}})
+        self.assertEqual(result["metrics"]["faces"], 6)
+        self.assertAlmostEqual(result["metrics"]["volume"], 24)
+
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
         bridge.export_3dm({"path": str(path), "objects": [self.box()]})

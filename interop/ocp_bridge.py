@@ -3,6 +3,7 @@
 import base64
 from collections import Counter
 import io
+from itertools import pairwise
 import math
 
 from OCP.BRep import BRep_Builder, BRep_Tool
@@ -10,15 +11,16 @@ from OCP.BRepAlgoAPI import (BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fu
                             BRepAlgoAPI_Splitter)
 from OCP.BRepBuilderAPI import (BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace,
                                BRepBuilderAPI_MakePolygon, BRepBuilderAPI_MakeSolid,
-                               BRepBuilderAPI_MakeWire, BRepBuilderAPI_Sewing,
-                               BRepBuilderAPI_Transform)
+                               BRepBuilderAPI_MakeVertex, BRepBuilderAPI_MakeWire,
+                               BRepBuilderAPI_Sewing, BRepBuilderAPI_Transform)
 from OCP.BRepCheck import BRepCheck_Analyzer
 from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer, BRepFilletAPI_MakeFillet
 from OCP.BRepGProp import BRepGProp
 from OCP.BRepLib import BRepLib
 from OCP.BRepMesh import BRepMesh_IncrementalMesh
 from OCP.BRepOffset import BRepOffset_Skin
-from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeOffsetShape, BRepOffsetAPI_MakeThickSolid
+from OCP.BRepOffsetAPI import (BRepOffsetAPI_MakeOffsetShape, BRepOffsetAPI_MakeThickSolid,
+                               BRepOffsetAPI_ThruSections)
 from OCP.BRepPrimAPI import (BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder,
                             BRepPrimAPI_MakeHalfSpace, BRepPrimAPI_MakeSphere)
 from OCP.BRepTools import BRepTools
@@ -294,7 +296,8 @@ def tessellate(shape, deflection=0.05):
 
 def metrics(shape):
     volume, area = GProp_GProps(), GProp_GProps()
-    BRepGProp.VolumeProperties_s(shape, volume)
+    # Adaptive integration measures closed rational surfaces without preview tessellation.
+    BRepGProp.VolumeProperties_s(shape, volume, 1e-8, True, False)
     BRepGProp.SurfaceProperties_s(shape, area)
     return {"volume": volume.Mass(), "area": area.Mass(), "valid": True,
             "faces": len(list(explore(shape, TopAbs_FACE))), "edges": len(unique_edges(shape))}
@@ -478,6 +481,84 @@ def join_open_surfaces(inputs, parameters, warnings, document):
     return {"objects": objects, "warnings": warnings, "metrics": metrics(result)}
 
 
+def profile_edges(curve):
+    polyline = curve.TryGetPolyline()
+    if polyline is None:
+        yield rhino_edge(curve)
+        return
+    for first, second in pairwise(polyline):
+        if first.DistanceTo(second) > 0:
+            start = gp_Pnt(first.X, first.Y, first.Z)
+            end = gp_Pnt(second.X, second.Y, second.Z)
+            yield BRepBuilderAPI_MakeEdge(start, end).Edge()
+
+
+def loft_wire(value, scale):
+    import rhino_bridge
+    rhino = rhino_bridge.rhino
+    curve = rhino_bridge.curve_to_rhino(value)
+    if scale != 1 and not curve.Transform(rhino.Transform.Scale(rhino.Point3d(0, 0, 0), scale)):
+        raise BridgeError("Loft profile could not be scaled to millimeters")
+    if isinstance(curve, rhino.PolyCurve):
+        segments = (curve.SegmentCurve(index) for index in range(curve.SegmentCount))
+    else:
+        segments = (curve,)
+    wire = BRepBuilderAPI_MakeWire()
+    for segment in segments:
+        for edge in profile_edges(segment):
+            wire.Add(edge)
+            if not wire.IsDone():
+                raise BridgeError("Loft profile edges do not form a connected wire")
+    if not wire.IsDone():
+        raise BridgeError("Loft profile has no usable edges")
+    result = wire.Wire()
+    if BRep_Tool.IsClosed_s(result) != curve.IsClosed:
+        raise BridgeError("Loft profile closure could not be preserved")
+    return result
+
+
+def loft_profiles(inputs, parameters, warnings, document):
+    import rhino_bridge
+    if not 2 <= len(inputs) <= 64:
+        raise BridgeError("Loft requires 2–64 ordered profiles")
+    tolerance = number(parameters.get("tolerance", 1e-5), "loft tolerance", positive=True)
+    solid = parameters.get("solid", False)
+    ruled = parameters.get("ruled", False)
+    if type(solid) is not bool or type(ruled) is not bool:
+        raise BridgeError("Loft solid and straight sections options must be boolean")
+    scale = rhino_bridge.unit_scale_to_mm(document, warnings)
+    builder = BRepOffsetAPI_ThruSections(solid, ruled, tolerance)
+    builder.CheckCompatibility(True)
+    builder.SetMutableInput(False)
+    closed = None
+    for index, record in enumerate(inputs):
+        geometry = record["geometry"]
+        kind = geometry.get("kind")
+        if kind == "point" and index in (0, len(inputs) - 1):
+            position = gp_Pnt(*(value * scale for value in xyz(geometry["point"])))
+            builder.AddVertex(BRepBuilderAPI_MakeVertex(position).Vertex())
+        elif kind == "curve":
+            wire = loft_wire(geometry["curve"], scale)
+            wire_closed = BRep_Tool.IsClosed_s(wire)
+            if closed is not None and closed != wire_closed:
+                raise BridgeError("Loft profiles must all be open or all be closed")
+            closed = wire_closed
+            builder.AddWire(wire)
+        else:
+            raise BridgeError("Loft needs curves and optional points at either end")
+    if closed is None:
+        raise BridgeError("Loft needs at least one profile curve")
+    if solid and not closed:
+        raise BridgeError("A capped loft requires closed profile curves")
+    builder.Build()
+    if not builder.IsDone():
+        raise BridgeError("OpenCascade could not loft the ordered profiles")
+    result = valid(builder.Shape())
+    if solid and next(explore(result, TopAbs_SOLID), None) is None:
+        raise BridgeError("OpenCascade could not form a closed loft solid")
+    return result
+
+
 def brep(request):
     operation = request.get("operation")
     parameters = request.get("parameters") or {}
@@ -511,6 +592,8 @@ def brep(request):
         return split_closed_solid(inputs, parameters, warnings, request.get("document"))
     elif operation == "join_surfaces":
         return join_open_surfaces(inputs, parameters, warnings, request.get("document"))
+    elif operation == "loft":
+        shape = loft_profiles(inputs, parameters, warnings, request.get("document"))
     elif operation in ("trim", "split_plane"):
         if len(inputs) != 1:
             raise BridgeError("Plane trim requires one object" if operation == "trim" else "Plane split requires one closed solid")
