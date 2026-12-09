@@ -2,6 +2,7 @@
 //! A recipe is evaluated before committing and is one undoable document action.
 
 mod align;
+mod block_manager;
 
 use crate::state::Document;
 use crate::util::new_node_id;
@@ -668,6 +669,12 @@ const COMMANDS: &[CommandSpec] = &[
 
 const VIEW_COMMANDS: &[CommandSpec] = &[
     CommandSpec {
+        name: "BlockManager",
+        component: "",
+        example: "BlockManager",
+        help: "List named blocks, select their visible instances, and rename definitions.",
+    },
+    CommandSpec {
         name: "Gumball", component: "", example: "Gumball on",
         help: "Show or hide the viewport handles for moving, rotating, and scaling selected geometry.",
     },
@@ -862,6 +869,7 @@ pub struct CommandPalette {
     primary_curve: Option<NodeId>,
     second_rail: Option<NodeId>,
     mesh_report: Option<String>,
+    block_manager: block_manager::BlockManager,
 }
 
 impl CommandPalette {
@@ -893,6 +901,9 @@ impl CommandPalette {
         previous_selection: &BTreeSet<NodeId>,
         viewport: &mut crate::viewport::ViewportPanel,
     ) -> Option<CommandResult> {
+        if let Some(result) = self.block_manager.ui(ctx, doc, selection, viewport) {
+            return Some(result);
+        }
         if let Some(report) = &self.mesh_report {
             let mut report_open = true;
             egui::Window::new("Mesh Check")
@@ -1247,6 +1258,16 @@ impl CommandPalette {
                 Ok((spec, options)) if spec.name == "NamedSelections" => viewport
                     .named_selection_command(selection, &options)
                     .map(|(selection, message)| CommandResult { selection, message }),
+                Ok((spec, options)) if spec.name == "BlockManager" => {
+                    if !options.is_empty() {
+                        Err("BlockManager takes no arguments.".into())
+                    } else {
+                        self.block_manager.open = true;
+                        self.open = false;
+                        ctx.request_repaint();
+                        return None;
+                    }
+                }
                 Ok((spec, options)) if spec.name == "Check" => {
                     check_mesh_selection(doc, selection, &options).map(|(count, report)| {
                         self.mesh_report = Some(report);
@@ -1836,6 +1857,19 @@ fn nonmanifold_face_options(args: &[&str]) -> Result<(Option<u32>, Option<bool>)
     Ok((minimum, hanging))
 }
 
+fn validate_block_name(name: &str) -> Result<(), String> {
+    if name.is_empty()
+        || name.chars().count() > 100
+        || name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, ',' | '='))
+    {
+        Err("Use 1 to 100 characters for a block name, without commas or equal signs.".into())
+    } else {
+        Ok(())
+    }
+}
+
 fn execute_named_block(
     doc: &mut Document,
     selection: &BTreeSet<NodeId>,
@@ -1874,9 +1908,7 @@ fn execute_named_block(
         }
     }
     let name = words.join(" ");
-    if name.is_empty() || name.chars().count() > 100 || name.chars().any(char::is_control) {
-        return Err("A block name must contain 1 to 100 printable characters.".into());
-    }
+    validate_block_name(&name)?;
     let folded = name.to_lowercase();
     let mut definitions = doc.graph.nodes.values().filter(|node| {
         node.type_name == "block_definition"
