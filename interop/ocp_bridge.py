@@ -946,17 +946,59 @@ def standalone_nurbs_face(inputs, warnings, document, operation):
     return face, surface
 
 
-def refined_nurbs_result(face, surface, source, parameters, warnings):
+def refined_nurbs_face(face, surface):
     builder = BRepBuilderAPI_MakeFace(surface, Precision.Confusion_s())
     if not builder.IsDone():
         raise BridgeError("OpenCascade could not rebuild the refined surface")
     result = builder.Face()
     if face.Orientation() == TopAbs_REVERSED:
         result.Reverse()
-    result = valid(result)
+    return valid(result)
+
+
+def refined_nurbs_result(face, surface, source, parameters, warnings):
+    result = refined_nurbs_face(face, surface)
     record = shape_record(result, source.get("name") or "Refined NURBS surface", parameters.get("deflection", 0.05))
     record["layer"] = source.get("layer") or record["layer"]
     return {"objects": [record], "warnings": warnings, "metrics": metrics(result)}
+
+
+def split_surface_at_isocurves(inputs, parameters, warnings, document):
+    face, surface = standalone_nurbs_face(inputs, warnings, document, "Split at Isocurves")
+    direction = parameters.get("iso_direction", "both")
+    if direction not in ("u", "v", "both"):
+        raise BridgeError("Select U, V, or both split coordinates")
+    u0, u1, v0, v1 = surface.Bounds()
+    tolerance = Precision.PConfusion_s()
+
+    def intervals(axis, first, last):
+        if direction not in (axis, "both"):
+            return [(first, last)]
+        fraction = number(parameters.get(axis, .5), f"normalized {axis.upper()} coordinate")
+        middle = first + fraction * (last - first)
+        if not 0 < fraction < 1 or min(middle - first, last - middle) <= tolerance:
+            raise BridgeError(f"The {axis.upper()} split must lie strictly inside the surface domain")
+        return [(first, middle), (middle, last)]
+
+    columns = intervals("u", u0, u1)
+    rows = intervals("v", v0, v1)
+    source = inputs[0]
+    name = source.get("name") or "Surface"
+    deflection = parameters.get("deflection", 0.05)
+    faces, records = [], []
+    for v_min, v_max in rows:
+        for u_min, u_max in columns:
+            patch = surface.Copy()
+            patch.Segment(u_min, u_max, v_min, v_max, tolerance, tolerance)
+            piece = refined_nurbs_face(face, patch)
+            if surface_area(piece) <= Precision.Confusion_s()**2:
+                raise BridgeError("The split produced a region with no surface area")
+            label = f" {len(records) + 1}"
+            record = shape_record(piece, name[:1024 - len(label)] + label, deflection)
+            record["layer"] = source.get("layer") or record["layer"]
+            faces.append(piece)
+            records.append(record)
+    return {"objects": records, "warnings": warnings, "metrics": metrics(compound(faces))}
 
 
 def insert_surface_knots(inputs, parameters, warnings, document):
@@ -2717,6 +2759,8 @@ def brep(request):
         return extract_isocurves(inputs, parameters, warnings, request.get("document"))
     elif operation == "insert_surface_knots":
         return insert_surface_knots(inputs, parameters, warnings, request.get("document"))
+    elif operation == "split_surface_at_isocurves":
+        return split_surface_at_isocurves(inputs, parameters, warnings, request.get("document"))
     elif operation == "elevate_surface_degree":
         return elevate_surface_degree(inputs, parameters, warnings, request.get("document"))
     elif operation == "refit_nurbs_surface":
