@@ -923,6 +923,47 @@ class CompatibilityTests(unittest.TestCase):
                     self.assertAlmostEqual(math.hypot(point.X, point.Y), 2, places=6)
                 self.assertCountEqual([curve.PointAtStart.Z, curve.PointAtEnd.Z], [1, 3])
 
+    def test_split_surface_with_projected_circle_preserves_inner_and_outer_areas(self):
+        plane = ocp.gp_Pln(ocp.gp_Pnt(0, 0, 0), ocp.gp_Dir(0, 0, 1))
+        plate = ocp.BRepBuilderAPI_MakeFace(plane, -3, 3, -2, 2).Face()
+        circle = rhino.Circle(rhino.Point3d(0, 0, 5), 1)
+        cutter = {"geometry": {"kind": "curve",
+                               "curve": bridge.curve_from_rhino(rhino.NurbsCurve.CreateFromCircle(circle))}}
+        request = {"operation": "split_surface_curves", "objects": [ocp.shape_record(plate, "Plate"), cutter]}
+        result = ocp.brep(request)
+        area = sorted(ocp.surface_area(ocp.shape_from_record(piece, [])) for piece in result["objects"])
+        self.assertEqual(len(area), 2)
+        self.assertAlmostEqual(area[0], math.pi, places=6)
+        self.assertAlmostEqual(area[1], 24 - math.pi, places=6)
+        self.assertAlmostEqual(result["metrics"]["area"], 24)
+        miss = {"geometry": {"kind": "curve", "curve": {"Line": {"a": p(7, 0, 3), "b": p(7, 4, 3)}}}}
+        with self.assertRaisesRegex(common.BridgeError, "did not divide"):
+            ocp.brep(dict(request, objects=[request["objects"][0], miss]))
+
+    def test_split_surface_with_projected_line_keeps_adjacent_faces_joined(self):
+        faces = []
+        for vertices in ([(0, 0, 0), (6, 0, 0), (6, 4, 0), (0, 4, 0)],
+                         [(0, 0, 0), (0, 4, 0), (0, 4, 3), (0, 0, 3)]):
+            wire = ocp.BRepBuilderAPI_MakePolygon()
+            for vertex in vertices:
+                wire.Add(ocp.gp_Pnt(*vertex))
+            wire.Close()
+            faces.append(ocp.BRepBuilderAPI_MakeFace(wire.Wire(), True).Face())
+        folded = ocp.shape_record(ocp.sew_faces(faces, False), "Folded sheet")
+        cutter = {"geometry": {"kind": "curve", "curve": {"Line": {"a": p(-2, 2, 5), "b": p(8, 2, 5)}}}}
+        result = ocp.brep({"operation": "split_surface_curves", "objects": [cutter, folded]})
+        self.assertEqual(len(result["objects"]), 2)
+        for record in result["objects"]:
+            shell = ocp.shape_from_record(record, [])
+            self.assertEqual(shell.ShapeType(), ocp.TopAbs_SHELL)
+            self.assertEqual(len(list(ocp.explore(shell, ocp.TopAbs_FACE))), 2)
+            self.assertAlmostEqual(ocp.surface_area(shell), 18)
+        destination = self.root / "split-folded-sheet.step"
+        ocp.export_step(dict(result, path=str(destination)))
+        restored = ocp.import_step({"path": str(destination)})
+        self.assertAlmostEqual(restored["metrics"]["area"], 36)
+        self.assertEqual(restored["metrics"]["faces"], 4)
+
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
         bridge.export_3dm({"path": str(path), "objects": [self.box()]})

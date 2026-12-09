@@ -190,6 +190,10 @@ Series 개수, Divide Curve 분할 수, NURBS 차수, List Item 인덱스에 실
   대상 B-rep에 투영합니다. **Use custom direction**으로 투영 방향을 지정할 수
   있습니다. 같은 방향선이 여러 면과 만나면 각 교차 위치에 결과를 만듭니다.
   [Rhino Project 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/project.htm)
+- **Split surface with curves**는 작업 평면의 Z 방향이나 지정한 방향으로
+  절단 곡선을 투영해 열린 B-rep 곡면을 개별 조각으로 나눕니다. 접힌
+  폴리서피스의 절단선 바깥에서 이어지는 면은 같은 조각으로 유지됩니다.
+  [Rhino Split 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/split.htm)
 - **Fillet edges:** 반지름과 0부터 시작하는 모서리 번호를 입력합니다.
 - **Chamfer edges**는 지정한 모서리의 양쪽 면을 같은 거리만큼 깎습니다.
   거리 단위는 mm이며 모서리 번호를 비워 두면 전체에 적용합니다.
