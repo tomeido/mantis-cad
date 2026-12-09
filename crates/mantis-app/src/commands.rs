@@ -686,6 +686,7 @@ const VIEW_COMMANDS: &[CommandSpec] = &[
     CommandSpec { name: "SelAll", component: "", example: "SelAll", help: "Select all visible geometry." },
     CommandSpec { name: "SelNone", component: "", example: "SelNone", help: "Clear the selection." },
     CommandSpec { name: "SelPrev", component: "", example: "SelPrev", help: "Restore the previous selection. Use DeselectOthersBeforeSelect=No to add it to the current selection." },
+    CommandSpec { name: "SelBoundary", component: "", example: "SelBoundary Crossing", help: "Select by a closed curve in the active view. Use Window, Crossing, InvertWindow, or InvertCrossing." },
     CommandSpec { name: "SelDup", component: "", example: "SelDup", help: "Select coincident copies while retaining the first-created object in each match." },
     CommandSpec { name: "SelDupAll", component: "", example: "SelDupAll", help: "Select all visible objects with matching geometry at the same location." },
     CommandSpec { name: "SelLayer", component: "", example: "SelLayer Fixtures", help: "Select visible objects by layer name. Use SelLayer Pick to click an object on the layer." },
@@ -1067,6 +1068,12 @@ impl CommandPalette {
                 Ok((spec, options)) if spec.name == "SelPrev" => {
                     restore_previous_selection(viewport, selection, previous_selection, &options)
                 }
+                Ok((spec, options)) if spec.name == "SelBoundary" => viewport
+                    .select_curve_boundary(selection, &options)
+                    .map(|selection| {
+                        let message = format!("Selected {} object(s).", selection.len());
+                        CommandResult { selection, message }
+                    }),
                 Ok((spec, options))
                     if matches!(
                         spec.name,
