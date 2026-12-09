@@ -37,8 +37,9 @@ from OCP.Bnd import Bnd_Box
 from OCP.GProp import GProp_GProps
 from OCP.Geom import Geom_BSplineCurve, Geom_BSplineSurface, Geom_TrimmedCurve
 from OCP.GeomAPI import GeomAPI_ProjectPointOnCurve
-from OCP.GeomAbs import (GeomAbs_Arc, GeomAbs_BSplineCurve, GeomAbs_C1, GeomAbs_Circle, GeomAbs_Intersection, GeomAbs_Line,
-                         GeomAbs_OffsetCurve, GeomAbs_SurfaceOfExtrusion)
+from OCP.GeomAbs import (GeomAbs_Arc, GeomAbs_BSplineCurve, GeomAbs_C1, GeomAbs_Circle, GeomAbs_Cylinder,
+                         GeomAbs_Intersection, GeomAbs_Line, GeomAbs_OffsetCurve, GeomAbs_Plane,
+                         GeomAbs_Sphere, GeomAbs_SurfaceOfExtrusion)
 from OCP.GeomConvert import GeomConvert, GeomConvert_CompCurveToBSplineCurve
 from OCP.GeomFill import GeomFill_BSplineCurves, GeomFill_StretchStyle
 from OCP.HLRAlgo import HLRAlgo_Projector
@@ -313,6 +314,65 @@ def shape_from_record(record, warnings, document=None):
         shape = valid(BRepBuilderAPI_Transform(shape, transform, True).Shape())
         warnings.append(f"{record.get('name') or '(unnamed)'}: source coordinates scaled by {factor:g} to millimeters")
     return shape
+
+
+def rhino_analytic_brep(shape):
+    """Export complete native analytic faces when their topology can be represented exactly."""
+    import rhino3dm as rhino
+
+    def position(point):
+        return rhino.Point3d(point.X(), point.Y(), point.Z())
+
+    parts = list(shape_parts(shape))
+    if len(parts) != 1 or parts[0].ShapeType() not in (TopAbs_FACE, TopAbs_SHELL, TopAbs_SOLID):
+        return None
+    faces = [TopoDS.Face_s(face) for face in explore(shape, TopAbs_FACE)]
+    if not 1 <= len(faces) <= 3:
+        return None
+    surfaces = [BRepAdaptor_Surface(face) for face in faces]
+    solid = parts[0].ShapeType() == TopAbs_SOLID
+    if solid and len(faces) == 1 and surfaces[0].GetType() == GeomAbs_Sphere:
+        sphere = surfaces[0].Sphere()
+        if math.isclose(surface_area(shape), 4 * math.pi * sphere.Radius() ** 2, rel_tol=1e-8):
+            return rhino.Sphere(position(sphere.Location()), sphere.Radius()).ToBrep()
+        return None
+
+    cylinder_faces = [index for index, surface in enumerate(surfaces) if surface.GetType() == GeomAbs_Cylinder]
+    if len(cylinder_faces) != 1:
+        return None
+    side = cylinder_faces[0]
+    cylinder = surfaces[side].Cylinder()
+    radius = cylinder.Radius()
+    u0, u1, v0, v1 = BRepTools.UVBounds_s(faces[side])
+    height = v1 - v0
+    if not math.isclose(u1 - u0, math.tau, rel_tol=1e-8) or height <= Precision.Confusion_s():
+        return None
+    if not math.isclose(surface_area(faces[side]), math.tau * radius * height, rel_tol=1e-8):
+        return None
+
+    axis = cylinder.Axis().Direction()
+    center = cylinder.Location()
+    bottom, top = (center.Translated(gp_Vec(axis).Multiplied(offset)) for offset in (v0, v1))
+    capped = set()
+    for index, surface in enumerate(surfaces):
+        if index == side:
+            continue
+        if surface.GetType() != GeomAbs_Plane:
+            return None
+        plane = surface.Plane()
+        if not plane.Axis().Direction().IsParallel(axis, 1e-8):
+            return None
+        distances = (plane.Distance(bottom), plane.Distance(top))
+        if min(distances) > Precision.Confusion_s() or not math.isclose(
+                surface_area(faces[index]), math.pi * radius**2, rel_tol=1e-8):
+            return None
+        capped.add(distances[1] < distances[0])
+    if len(capped) != len(faces) - 1 or solid != (len(capped) == 2):
+        return None
+    plane = rhino.Plane(position(bottom), rhino.Vector3d(axis.X(), axis.Y(), axis.Z()))
+    circle = rhino.Circle(radius)
+    circle.Plane = plane
+    return rhino.Cylinder(circle, height).ToBrep(False in capped, True in capped)
 
 
 def tessellate(shape, deflection=0.05):

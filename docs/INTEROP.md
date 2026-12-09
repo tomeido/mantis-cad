@@ -88,10 +88,10 @@ MantisCAD에서 레이어를 지정한 형상은 3DM에도 해당 레이어와 �
 그 출력에 이전 B-rep 원본을 붙여 잘못 저장하지 않습니다. 정확한 B-rep 작업에는
 **Solids & fillets**에서 생성한 형상과 지원되는 3DM·STEP 원본을 사용하세요.
 
-OpenCascade B-rep를 `.3dm`으로 저장할 때 Rhino에서 보이는 형상은 메시이며,
-정확한 OpenCascade 원본은 사용자 데이터로 보관됩니다. Rhino의 편집 가능한
-곡면 B-rep로 변환한 것으로 간주하지 마세요. 정확한 B-rep 교환에는 STEP을
-사용하는 것이 적합합니다.
+OpenCascade로 만든 구와 원통 둘레 전체가 유지된 원기둥은 편집 가능한 Rhino B-rep으로
+`.3dm`에 저장됩니다. 원기둥은 끝막기 상태와 축 방향을 유지합니다. 복잡하게 잘린
+B-rep은 `.3dm`에 미리보기 메시와 OpenCascade 원본을 함께 저장합니다. 다른 CAD에서
+그 곡면을 정밀하게 편집하려면 STEP으로 내보내세요.
 
 ## Grasshopper `.ghx`와 `.gh`
 

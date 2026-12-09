@@ -429,6 +429,15 @@ def add_authored_blocks(document, blocks, layers, warnings):
     return len(placements)
 
 
+def editable_ocp_brep(source):
+    try:
+        import ocp_bridge
+        geometry = ocp_bridge.rhino_analytic_brep(ocp_bridge.decode_shape(source["data"]))
+    except (BridgeError, ImportError, OSError, RuntimeError):
+        return None
+    return geometry if geometry is not None and geometry.IsValid else None
+
+
 def export_3dm(request):
     objects = records(request)
     blocks = request.get("blocks", {})
@@ -518,6 +527,9 @@ def export_3dm(request):
                     raise BridgeError("Block instances need the original document tables; export the preserved full document or use explicit curve/mesh objects")
             else:
                 warnings.append(f"{record.get('name', '')}: changed geometry exported from its current representation")
+        if source.get("format") == "ocp-brep":
+            decode_base64(source["data"])
+            geometry = editable_ocp_brep(source)
         if geometry is None:
             geometry = geometry_to_rhino(record["geometry"], warnings)
         attributes.Name = record.get("name", "")
@@ -532,17 +544,21 @@ def export_3dm(request):
             layers[layer_name] = document.Layers.Add(layer)
         attributes.LayerIndex = layers[layer_name]
         if source.get("format") == "ocp-brep":
-            decode_base64(source["data"])
-            source_factor = unit_scale_to_mm({"units": source.get("preview_units") or 2}, warnings)
-            factor = unit_scale_to_mm(metadata, warnings) / source_factor
-            if factor != 1:
-                geometry.Transform(rhino.Transform.Scale(rhino.Point3d(0, 0, 0), 1 / factor))
-                warnings.append(f"{attributes.Name or '(unnamed)'}: BREP preview converted into destination document units")
-            attributes.SetUserString(OCP_USER_STRING, source["data"])
-            if not isinstance(geometry, rhino.Mesh):
-                raise BridgeError("OpenCascade export requires its mesh preview")
-            attributes.SetUserString(OCP_PREVIEW_HASH, mesh_fingerprint(geometry))
-            warnings.append(f"{attributes.Name or '(unnamed)'}: exported as a Rhino mesh with embedded exact OpenCascade BREP; use STEP for editable B-rep exchange")
+            destination = unit_scale_to_mm(metadata, warnings)
+            if isinstance(geometry, rhino.Brep):
+                if destination != 1 and not geometry.Transform(rhino.Transform.Scale(rhino.Point3d(0, 0, 0), 1 / destination)):
+                    raise BridgeError("Native Rhino B-rep could not be converted to destination document units")
+            else:
+                source_factor = unit_scale_to_mm({"units": source.get("preview_units") or 2}, warnings)
+                factor = destination / source_factor
+                if factor != 1:
+                    geometry.Transform(rhino.Transform.Scale(rhino.Point3d(0, 0, 0), 1 / factor))
+                    warnings.append(f"{attributes.Name or '(unnamed)'}: BREP preview converted into destination document units")
+                attributes.SetUserString(OCP_USER_STRING, source["data"])
+                if not isinstance(geometry, rhino.Mesh):
+                    raise BridgeError("OpenCascade export requires its mesh preview")
+                attributes.SetUserString(OCP_PREVIEW_HASH, mesh_fingerprint(geometry))
+                warnings.append(f"{attributes.Name or '(unnamed)'}: exported as a Rhino mesh with embedded exact OpenCascade BREP; use STEP for editable B-rep exchange")
         identifier = document.Objects.Add(geometry, attributes)
         if not identifier.int:
             raise BridgeError("Rhino could not add an object to the output document")
