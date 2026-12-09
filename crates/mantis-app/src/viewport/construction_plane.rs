@@ -2,9 +2,38 @@ use super::{Camera, CameraView, ViewportPanel};
 use crate::workspace::validate_construction_plane;
 use mantis_kernel::{Mat4, Plane, Vec3};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 pub type ConstructionPlanes = BTreeMap<CameraView, Plane>;
+
+#[derive(Default)]
+pub(super) struct ConstructionPlaneHistory {
+    previous: VecDeque<Option<Plane>>,
+    next: Vec<Option<Plane>>,
+}
+
+impl ConstructionPlaneHistory {
+    pub fn record(&mut self, current: Option<Plane>) {
+        const MAX_PLANE_HISTORY: usize = 64;
+        if self.previous.len() == MAX_PLANE_HISTORY {
+            self.previous.pop_front();
+        }
+        self.previous.push_back(current);
+        self.next.clear();
+    }
+
+    pub fn undo(&mut self, current: Option<Plane>) -> Option<Option<Plane>> {
+        let plane = self.previous.pop_back()?;
+        self.next.push(current);
+        Some(plane)
+    }
+
+    pub fn redo(&mut self, current: Option<Plane>) -> Option<Option<Plane>> {
+        let plane = self.next.pop()?;
+        self.previous.push_back(current);
+        Some(plane)
+    }
+}
 
 const MAX_NAMED_CPLANES: usize = 64;
 const NAMED_CPLANE_HELP: &str =
@@ -222,7 +251,8 @@ pub(super) fn from_command(
         }
         _ => {
             return Err(
-                "Use CPlane 3Point, Origin, View, World, Elevation, Through, or Reset.".into(),
+                "Use CPlane 3Point, Origin, View, World, Elevation, Through, Reset, Undo, or Redo."
+                    .into(),
             )
         }
     };
@@ -271,6 +301,50 @@ mod tests {
             .set_construction_plane(&["Elevation", "1e12"])
             .is_err());
         assert_eq!(viewport.construction_plane(), aligned);
+    }
+
+    #[test]
+    fn construction_plane_undo_and_redo_follow_each_view_independently() {
+        let mut viewport = ViewportPanel::new();
+        viewport.view_command("SetView", &["World", "Top"]).unwrap();
+        viewport
+            .set_construction_plane(&["Elevation", "2"])
+            .unwrap();
+        assert_eq!(viewport.construction_plane().origin, Vec3::Z * 2.0);
+        viewport
+            .view_command("SetView", &["World", "Perspective"])
+            .unwrap();
+        assert!(viewport.set_construction_plane(&["Undo"]).is_err());
+        viewport.view_command("SetView", &["World", "Top"]).unwrap();
+        let camera = viewport.camera;
+        viewport
+            .set_construction_plane(&["Elevation", "3"])
+            .unwrap();
+        viewport.set_construction_plane(&["Undo"]).unwrap();
+        assert_eq!(viewport.construction_plane().origin, Vec3::Z * 2.0);
+        viewport.set_construction_plane(&["Redo"]).unwrap();
+        assert_eq!(viewport.construction_plane().origin, Vec3::Z * 5.0);
+        viewport.set_construction_plane(&["Undo"]).unwrap();
+        viewport
+            .set_construction_plane(&["Through", "1", "2", "8"])
+            .unwrap();
+        assert!(viewport.set_construction_plane(&["Redo"]).is_err());
+        assert_eq!(viewport.construction_plane().origin, Vec3::Z * 8.0);
+        assert_eq!(viewport.camera, camera);
+
+        viewport.plan_command(&[]).unwrap();
+        assert!(viewport.set_construction_plane(&["Undo"]).is_err());
+        viewport
+            .set_construction_plane(&["Elevation", "1"])
+            .unwrap();
+        viewport.set_construction_plane(&["Undo"]).unwrap();
+        assert_eq!(viewport.construction_plane().origin, Vec3::Z * 8.0);
+        viewport.view_command("SetView", &["World", "Top"]).unwrap();
+        viewport.set_construction_plane(&["Undo"]).unwrap();
+        assert_eq!(viewport.construction_plane().origin, Vec3::Z * 2.0);
+        viewport.set_construction_plane(&["Undo"]).unwrap();
+        assert_eq!(viewport.explicit_construction_plane(), None);
+        assert!(viewport.set_construction_plane(&["Undo"]).is_err());
     }
 
     #[test]

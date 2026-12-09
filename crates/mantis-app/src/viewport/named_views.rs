@@ -120,7 +120,17 @@ impl ViewportPanel {
                     .0
                     .get(&key)
                     .ok_or_else(|| format!("Named view ‘{name}’ was not found."))?;
-                self.camera = (&view.camera).into();
+                let camera = Camera::from(&view.camera);
+                if let Some(plan) = camera.plan {
+                    if self
+                        .camera
+                        .plan
+                        .is_none_or(|previous| previous.projection_plane != plan.projection_plane)
+                    {
+                        self.construction_plane_history.remove(&None);
+                    }
+                }
+                self.camera = camera;
                 let plane = view.construction_plane;
                 let display = view.name.clone();
                 self.apply_construction_plane(plane);
