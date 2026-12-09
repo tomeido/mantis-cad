@@ -152,6 +152,7 @@ pub struct CadIo {
     curve_degree: u32,
     curve_knot_parameter: f64,
     knot_tolerance: f64,
+    surface_direction: usize,
     refine_copy: bool,
     untrim_holes: String,
     untrim_keep_curves: bool,
@@ -245,6 +246,7 @@ impl Default for CadIo {
             curve_degree: 3,
             curve_knot_parameter: 0.5,
             knot_tolerance: 0.00001,
+            surface_direction: 0,
             refine_copy: false,
             untrim_holes: String::new(),
             untrim_keep_curves: false,
@@ -360,11 +362,14 @@ impl CadIo {
                             ("cone", "B-rep Cone"), ("torus", "B-rep Torus"), ("transform_brep", "Transform B-reps"),
                             ("measure_brep", "Measure B-reps"), ("insert_surface_knots", "Insert Surface Knots"),
                             ("elevate_surface_degree", "Increase Surface Degree"), ("elevate_curve_degree", "Increase Curve Degree"),
-                            ("remove_curve_knot", "Remove Curve Knot"), ("remove_surface_knots", "Remove Surface Knots")];
+                            ("remove_curve_knot", "Remove Curve Knot"), ("remove_surface_knots", "Remove Surface Knots"),
+                            ("reorient_surface", "Surface Direction")];
                         const SWEEP_TRANSITIONS: &[(&str, &str)] = &[
                             ("miter", "Miter"), ("round", "Round"), ("transformed", "Transformed")
                         ];
                         const ISO_DIRECTIONS: &[(&str, &str)] = &[("u", "U"), ("v", "V"), ("both", "U and V")];
+                        const SURFACE_DIRECTIONS: &[(&str, &str)] = &[("reverse_u", "Reverse U"),
+                            ("reverse_v", "Reverse V"), ("swap_uv", "Swap U and V"), ("flip_normal", "Flip normal")];
                         const TRANSFORMS: &[(&str, &str)] = &[("move", "Move"), ("rotate", "Rotate 3D"), ("scale", "Scale")];
                         const CENTROIDS: &[(&str, &str)] = &[("none", "No point"), ("area", "Area centroid"), ("volume", "Volume centroid")];
                         const DRAWING_VIEWS: &[&str] = &["Construction plane", "Top", "Front", "Right"];
@@ -699,6 +704,19 @@ impl CadIo {
                                 ui.add(egui::DragValue::new(&mut self.knot_tolerance).range(0.0000001..=1e6).speed(0.00001));
                             });
                         }
+                        if operation == "reorient_surface" {
+                            ui.horizontal(|ui| {
+                                ui.label("Change");
+                                egui::ComboBox::from_id_salt("brep_surface_direction")
+                                    .selected_text(SURFACE_DIRECTIONS[self.surface_direction].1)
+                                    .show_ui(ui, |ui| {
+                                        for (index, (_, label)) in SURFACE_DIRECTIONS.iter().enumerate() {
+                                            ui.selectable_value(&mut self.surface_direction, index, *label);
+                                        }
+                                    });
+                            });
+                            ui.checkbox(&mut self.refine_copy, "Keep original visible");
+                        }
                         if operation == "untrim_holes" {
                             ui.label("Hole indices (0-based, empty for all)");
                             ui.add(egui::TextEdit::singleline(&mut self.untrim_holes).hint_text("0, 1"));
@@ -725,6 +743,7 @@ impl CadIo {
                             "elevate_curve_degree" => "Select curves to increase their degree while keeping their shape.",
                             "remove_curve_knot" => "Select NURBS curves. The closest interior knot is removed if the curve stays within tolerance.",
                             "remove_surface_knots" => "Select a standalone NURBS face. The closest interior knots are removed within tolerance.",
+                            "reorient_surface" => "Select a standalone NURBS face to change its UV directions or flip its normal.",
                             "untrim_holes" => "Select one B-rep to create a face with selected holes removed.",
                             "extract_surfaces" => "Select one B-rep. Turning off Copy faces separates the faces from the original.",
                             "pipe_curves" => "Select one or more rail curves to create pipes.",
@@ -837,6 +856,8 @@ impl CadIo {
                                         parameters["tolerance"] = json!(self.knot_tolerance);
                                     } else if operation == "remove_surface_knots" {
                                         parameters["tolerance"] = json!(self.knot_tolerance);
+                                    } else if operation == "reorient_surface" {
+                                        parameters["surface_direction"] = json!(SURFACE_DIRECTIONS[self.surface_direction].0);
                                     }
                                     let request = json!({"operation":operation,"objects":objects,"document":document,"parameters":parameters});
                                     let hide_input = match operation {
@@ -851,7 +872,7 @@ impl CadIo {
                                         "extract_surfaces" => !self.extract_copy,
                                         "transform_brep" => !self.transform_copy,
                                         "insert_surface_knots" | "elevate_surface_degree" | "elevate_curve_degree"
-                                            | "remove_curve_knot" | "remove_surface_knots" => !self.refine_copy,
+                                            | "remove_curve_knot" | "remove_surface_knots" | "reorient_surface" => !self.refine_copy,
                                         "duplicate_edges" | "duplicate_borders" | "project_to_brep" | "split_surface_curves"
                                             | "make_brep_drawing" | "section_brep" | "contour_brep" | "planar_srf"
                                             | "intersect_objects" | "pull_to_brep" | "extract_isocurves" | "untrim_holes"

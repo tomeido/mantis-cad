@@ -1786,6 +1786,46 @@ class CompatibilityTests(unittest.TestCase):
         with self.assertRaisesRegex(common.BridgeError, "no interior U knots"):
             ocp.brep(dict(request, objects=[original]))
 
+    def test_surface_direction_changes_uv_independently_of_the_face_normal(self):
+        def face_surface(record):
+            face = ocp.TopoDS.Face_s(ocp.decode_shape(record["source"]["data"]))
+            return face, ocp.BRep_Tool.Surface_s(face)
+
+        def normal(face, surface, u, v):
+            du, dv = ocp.gp_Vec(), ocp.gp_Vec()
+            surface.D1(u, v, ocp.gp_Pnt(), du, dv)
+            direction = du.Crossed(dv).Normalized()
+            return direction.Reversed() if face.Orientation() == ocp.TopAbs_REVERSED else direction
+
+        source = self.quarter_annulus_surface()
+        original_face, original = face_surface(source)
+        a, b, c, d = original.Bounds()
+        u, v = a + .29 * (b - a), c + .63 * (d - c)
+        location = original.Value(u, v)
+        outward = normal(original_face, original, u, v)
+        modes = {"reverse_u": (original.UReversedParameter(u), v),
+                 "reverse_v": (u, original.VReversedParameter(v)), "swap_uv": (v, u), "flip_normal": (u, v)}
+        records = []
+        for mode, uv in modes.items():
+            output = ocp.brep({"operation": "reorient_surface", "objects": [source],
+                               "parameters": {"surface_direction": mode}})
+            record, = output["objects"]
+            records.append(record)
+            face, surface = face_surface(record)
+            self.assertLess(surface.Value(*uv).Distance(location), 1e-12)
+            self.assertAlmostEqual(normal(face, surface, *uv).Dot(outward), -1 if mode == "flip_normal" else 1)
+            self.assertAlmostEqual(output["metrics"]["area"], 2 * math.pi, delta=1e-7)
+
+        path = self.root / "reoriented-nurbs.3dm"
+        bridge.export_3dm({"path": str(path), "objects": records})
+        objects = rhino.File3dm.Read(str(path)).Objects
+        self.assertTrue(all(isinstance(item.Geometry, rhino.Brep) for item in objects))
+        swapped = objects[2].Geometry.Faces[0].ToNurbsSurface()
+        self.assertEqual((swapped.OrderU, swapped.OrderV), (original.VDegree() + 1, original.UDegree() + 1))
+        flipped = objects[3].Geometry.Faces[0]
+        orientation = -1 if flipped.OrientationIsReversed else 1
+        self.assertAlmostEqual(orientation * flipped.NormalAt(u, v).Z, -outward.Z())
+
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
         bridge.export_3dm({"path": str(path), "objects": [self.skewed_prism()]})
