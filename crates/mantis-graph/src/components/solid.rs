@@ -195,6 +195,33 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         Arc::new(FnComponent {
+            type_name: "unweld_mesh",
+            label: "Unweld Mesh",
+            category: "Surface",
+            inputs: || {
+                vec![
+                    PortSpec::item("mesh", ValueKind::Mesh),
+                    PortSpec::item_default(
+                        "angle",
+                        ValueKind::Number,
+                        Value::Number(30.0_f64.to_radians()),
+                    ),
+                    PortSpec::item_default("modify_normals", ValueKind::Bool, Value::Bool(true)),
+                ]
+            },
+            outputs: mesh_output,
+            eval: |inputs, _| {
+                let mesh = util::mesh(inputs, 0, "mesh")?;
+                let angle = util::finite(inputs, 1, "angle")?;
+                let modify_normals = util::boolean(inputs, 2, "modify normals")?;
+                Ok(vec![Value::Mesh(Arc::new(solid::unweld_mesh(
+                    &mesh,
+                    angle,
+                    modify_normals,
+                )?))])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "split_disjoint_mesh",
             label: "Split Disjoint Mesh",
             category: "Surface",
