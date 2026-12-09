@@ -6,6 +6,7 @@ import io
 from itertools import combinations, pairwise
 import math
 
+from OCP.Approx import Approx_IsoParametric
 from OCP.BRep import BRep_Builder, BRep_Tool
 from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Curve2d, BRepAdaptor_Surface
 from OCP.BRepAlgoAPI import (BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse, BRepAlgoAPI_Section,
@@ -36,7 +37,7 @@ from OCP.BRepBndLib import BRepBndLib
 from OCP.Bnd import Bnd_Box
 from OCP.GProp import GProp_GProps
 from OCP.Geom import Geom_BezierSurface, Geom_BSplineCurve, Geom_BSplineSurface, Geom_TrimmedCurve
-from OCP.GeomAPI import GeomAPI_ProjectPointOnCurve
+from OCP.GeomAPI import GeomAPI_PointsToBSplineSurface, GeomAPI_ProjectPointOnCurve
 from OCP.GeomAbs import (GeomAbs_Arc, GeomAbs_BSplineCurve, GeomAbs_BSplineSurface, GeomAbs_C1,
                          GeomAbs_Circle, GeomAbs_Cone, GeomAbs_Cylinder, GeomAbs_Intersection,
                          GeomAbs_Line, GeomAbs_OffsetCurve, GeomAbs_Plane,
@@ -1164,13 +1165,31 @@ def surface_from_corners(inputs):
     return valid(face.Face())
 
 
-def surface_control_point_grid(inputs, parameters):
+def ordered_point_grid(inputs, parameters, operation):
     counts = parameters.get("counts", [4, 4])
     if not isinstance(counts, list) or len(counts) != 2 or any(type(count) is not int or count < 2 for count in counts):
-        raise BridgeError("Control Point Grid requires at least two control points in each direction")
+        raise BridgeError(f"{operation} requires at least two points in each direction")
     nu, nv = counts
     if len(inputs) != nu * nv:
-        raise BridgeError(f"Select {nu * nv} points for the {nu} by {nv} control grid")
+        raise BridgeError(f"Select {nu * nv} points for the {nu} by {nv} grid")
+    points = surface_input_points(inputs, operation)
+    grid = TColgp_Array2OfPnt(1, nu, 1, nv)
+    for index, point in enumerate(points):
+        v, u = divmod(index, nu)
+        grid.SetValue(u + 1, v + 1, point)
+    return grid, counts
+
+
+def face_from_point_grid(surface):
+    tolerance = Precision.Confusion_s()
+    face = BRepBuilderAPI_MakeFace(surface, tolerance)
+    if not face.IsDone() or surface_area(face.Face()) <= tolerance**2:
+        raise BridgeError("The grid must enclose a surface with nonzero area")
+    return valid(face.Face())
+
+
+def surface_control_point_grid(inputs, parameters):
+    poles, counts = ordered_point_grid(inputs, parameters, "Control Point Grid")
     degrees = parameters.get("degrees", [min(3, count - 1) for count in counts])
     maximum = Geom_BSplineSurface.MaxDegree_s()
     if not isinstance(degrees, list) or len(degrees) != 2 or any(
@@ -1182,20 +1201,21 @@ def surface_control_point_grid(inputs, parameters):
         spans = count - degree
         return spline_knots([0.] * (degree + 1) + [i / spans for i in range(1, spans)] + [1.] * (degree + 1))
 
-    points = surface_input_points(inputs, "Control Point Grid")
-    poles = TColgp_Array2OfPnt(1, nu, 1, nv)
-    for index, point in enumerate(points):
-        v, u = divmod(index, nu)
-        poles.SetValue(u + 1, v + 1, point)
+    nu, nv = counts
     pu, pv = degrees
     uk, um = clamped_knots(nu, pu)
     vk, vm = clamped_knots(nv, pv)
     surface = Geom_BSplineSurface(poles, uk, vk, um, vm, pu, pv, False, False)
-    tolerance = Precision.Confusion_s()
-    face = BRepBuilderAPI_MakeFace(surface, tolerance)
-    if not face.IsDone() or surface_area(face.Face()) <= tolerance**2:
-        raise BridgeError("The control grid must enclose a surface with nonzero area")
-    return valid(face.Face())
+    return face_from_point_grid(surface)
+
+
+def surface_through_point_grid(inputs, parameters):
+    points, _ = ordered_point_grid(inputs, parameters, "Surface through Point Grid")
+    interpolation = GeomAPI_PointsToBSplineSurface()
+    interpolation.Interpolate(points, Approx_IsoParametric)
+    if not interpolation.IsDone():
+        raise BridgeError("OpenCascade could not interpolate the point grid")
+    return face_from_point_grid(interpolation.Surface())
 
 
 def extract_isocurves(inputs, parameters, warnings, document):
@@ -2609,6 +2629,8 @@ def brep(request):
         shape = surface_from_corners(inputs)
     elif operation == "surface_control_point_grid":
         shape = surface_control_point_grid(inputs, parameters)
+    elif operation == "surface_through_point_grid":
+        shape = surface_through_point_grid(inputs, parameters)
     elif operation == "untrim_holes":
         return untrim_face_holes(inputs, parameters, warnings, request.get("document"))
     elif operation == "extract_surfaces":
