@@ -1505,6 +1505,31 @@ class CompatibilityTests(unittest.TestCase):
         imported = bridge.import_3dm({"path": str(path)})
         self.assertEqual(imported["objects"][1]["source"]["data"], records[1]["source"]["data"])
 
+    def test_export_3dm_writes_editable_full_cones_and_toruses(self):
+        parameters = {"origin": p(1, 2, 3), "direction": p(1, 0, 0), "radius": 3, "height": 4}
+        cone, = ocp.brep({"operation": "cone", "parameters": parameters})["objects"]
+        frustum, = ocp.brep({"operation": "cone", "parameters": dict(parameters, end_radius=1)})["objects"]
+        open_cone, = ocp.brep({"operation": "cone", "parameters": dict(parameters, solid=False)})["objects"]
+        torus, = ocp.brep({"operation": "torus", "parameters": {
+            "center": p(2, 3, 4), "direction": p(0, 1, 0), "major_radius": 4, "minor_radius": 1}})["objects"]
+        path = self.root / "editable-revolved-primitives.3dm"
+        exported = bridge.export_3dm({"path": str(path), "objects": [cone, frustum, open_cone, torus]})
+        self.assertFalse(any("Rhino mesh" in warning for warning in exported["warnings"]))
+        document = rhino.File3dm.Read(str(path))
+        shapes = [item.Geometry for item in document.Objects]
+        self.assertTrue(all(isinstance(shape, rhino.Brep) for shape in shapes))
+        self.assertEqual([shape.IsSolid for shape in shapes], [True, True, False, True])
+        self.assertAlmostEqual(shapes[0].GetBoundingBox().Min.X, 1)
+        self.assertAlmostEqual(shapes[0].GetBoundingBox().Max.X, 5)
+        bounds = shapes[3].GetBoundingBox()
+        self.assertAlmostEqual(bounds.Min.Y, 2)
+        self.assertAlmostEqual(bounds.Max.Y, 4)
+        imported = bridge.import_3dm({"path": str(path)})
+        measured = [ocp.metrics(ocp.shape_from_record(record, [], imported["document"]))
+                    for record in imported["objects"]]
+        for actual, expected in zip(measured, (12 * math.pi, 52 * math.pi / 3, 0, 8 * math.pi**2)):
+            self.assertAlmostEqual(actual["volume"], expected, delta=1e-5)
+
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
         bridge.export_3dm({"path": str(path), "objects": [self.box()]})
