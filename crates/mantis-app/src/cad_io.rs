@@ -76,6 +76,10 @@ pub struct CadIo {
     normal: [f64; 3],
     radius: f64,
     chamfer_distance: f64,
+    offset_distance: f64,
+    offset_tolerance: f64,
+    offset_round: bool,
+    offset_keep_input: bool,
     height: f64,
     keep_positive: bool,
     edges: String,
@@ -98,6 +102,10 @@ impl Default for CadIo {
             normal: [0., 0., 1.],
             radius: 1.,
             chamfer_distance: 1.,
+            offset_distance: 1.,
+            offset_tolerance: 0.00001,
+            offset_round: false,
+            offset_keep_input: true,
             height: 10.,
             keep_positive: false,
             edges: String::new(),
@@ -180,7 +188,8 @@ impl CadIo {
                         const OPS: &[(&str, &str)] = &[("box", "B-rep Box"), ("sphere", "B-rep Sphere"),
                             ("cylinder", "B-rep Cylinder"), ("union", "Boolean Union"),
                             ("difference", "Boolean Difference"), ("intersection", "Boolean Intersection"),
-                            ("trim", "Trim with plane"), ("fillet", "Fillet edges"), ("chamfer", "Chamfer edges")];
+                            ("trim", "Trim with plane"), ("fillet", "Fillet edges"), ("chamfer", "Chamfer edges"),
+                            ("offset", "Offset surface")];
                         egui::ComboBox::from_id_salt("brep_operation").selected_text(OPS[self.operation].1)
                             .show_ui(ui, |ui| { for (index, (_, label)) in OPS.iter().enumerate() {
                                 ui.selectable_value(&mut self.operation, index, *label);
@@ -197,6 +206,18 @@ impl CadIo {
                                 ui.label("Chamfer distance");
                                 ui.add(egui::DragValue::new(&mut self.chamfer_distance).speed(0.1).range(0.00001..=1e6));
                             });
+                        }
+                        if operation == "offset" {
+                            ui.horizontal(|ui| {
+                                ui.label("Offset distance");
+                                ui.add(egui::DragValue::new(&mut self.offset_distance).speed(0.1).range(-1e6..=1e6));
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Tolerance");
+                                ui.add(egui::DragValue::new(&mut self.offset_tolerance).speed(0.00001).range(0.000001..=1e6));
+                            });
+                            ui.checkbox(&mut self.offset_round, "Round outside corners");
+                            ui.checkbox(&mut self.offset_keep_input, "Keep input visible");
                         }
                         if operation == "cylinder" {
                             ui.horizontal(|ui| { ui.label("Height"); ui.add(egui::DragValue::new(&mut self.height).speed(0.1).range(0.00001..=1e6)); });
@@ -227,12 +248,15 @@ impl CadIo {
                             };
                             match records.and_then(|r| edges.map(|e| (r, e))).and_then(|(r,e)| graph_revision(&doc.graph).map(|rev| (r,e,rev))) {
                                 Ok(((objects, document), edges, revision)) => {
+                                    let distance = if operation == "offset" { self.offset_distance } else { self.chamfer_distance };
                                     let parameters = json!({"origin": xyz(self.origin), "center":xyz(self.origin),
                                         "size":xyz(self.size), "direction":xyz(self.normal), "normal":xyz(self.normal),
-                                        "radius":self.radius, "distance":self.chamfer_distance, "height":self.height,
+                                        "radius":self.radius, "distance":distance, "height":self.height,
+                                        "tolerance":self.offset_tolerance, "corner":if self.offset_round {"round"} else {"sharp"},
                                         "keep":if self.keep_positive {"positive"} else {"negative"}, "edges":edges});
                                     let request = json!({"operation":operation,"objects":objects,"document":document,"parameters":parameters});
-                                    let hide = if self.operation >= 3 { selection.iter().copied().collect() } else { Vec::new() };
+                                    let hide_input = self.operation >= 3 && (operation != "offset" || !self.offset_keep_input);
+                                    let hide = if hide_input { selection.iter().copied().collect() } else { Vec::new() };
                                     self.start(workspace, hide, JobContext::Brep(revision), move |cancel| bridge("brep", request, cancel).map(Outcome::Geometry));
                                 }
                                 Err(error) => self.status = error,

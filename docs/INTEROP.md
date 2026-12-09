@@ -147,9 +147,13 @@ Series 개수, Divide Curve 분할 수, NURBS 차수, List Item 인덱스에 실
   거리 단위는 mm이며 모서리 번호를 비워 두면 전체에 적용합니다.
   [Rhino ChamferEdge 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/chamferedge.htm)
   모서리 번호를 비워 두면 전체 모서리에 적용합니다.
+- **Offset surface**는 선택한 B-rep의 면을 법선 방향으로 지정 거리만큼 이동합니다.
+  음수 거리는 반대 방향으로 이동합니다. 바깥 모서리를 둥글게 연결하고 공차를
+  조절할 수 있습니다. **Keep input visible**이 켜져 있으면 원본도 함께 표시합니다.
+  [Rhino OffsetSrf 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/offsetsrf.htm)
 
-연산 결과는 독립 형상으로 추가되며, 입력 형상은 미리보기를 끕니다.
-실행 취소로 결과와 입력 미리보기를 복원할 수 있습니다. 입력 슬라이더를
+연산 결과는 독립 형상으로 추가됩니다. 입력을 숨긴 연산은 실행 취소로
+원본 미리보기를 복원할 수 있습니다. 입력 슬라이더를
 나중에 바꾸더라도 이미 생성한 독립 B-rep 결과를 자동으로 다시 계산하지는
 않습니다. 실시간 연결 계산에는 아래 메시 노드를 사용할 수 있습니다.
 
