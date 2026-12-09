@@ -2304,6 +2304,40 @@ class CompatibilityTests(unittest.TestCase):
         with self.assertRaisesRegex(common.BridgeError, "second chamfer distance"):
             ocp.brep(dict(request, parameters=dict(parameters, second_distance=0)))
 
+    def test_connect_planar_surfaces_extends_and_trims_to_a_shared_step_edge(self):
+        def face(corners, name):
+            points = [{"geometry": {"kind": "point", "point": p(*coordinates)}} for coordinates in corners]
+            record, = ocp.brep({"operation": "surface_from_corners", "objects": points})["objects"]
+            return dict(record, name=name, layer="Design")
+
+        def wall(start, y=0):
+            return face([(4, y, start), (4, y + 2, start), (4, y + 2, 4), (4, y, 4)], "Wall")
+
+        for floor_end, wall_start in [(3, 1), (5, -1)]:
+            floor = face([(0, 0, 0), (floor_end, 0, 0), (floor_end, 2, 0), (0, 2, 0)], "Floor")
+            request = {"operation": "connect_planar_surfaces", "objects": [floor, wall(wall_start)],
+                       "parameters": {"boundary_edges": [1, 0], "join": False}}
+            separate = ocp.brep(request)
+            first, second = separate["objects"]
+            self.assertEqual([record["name"] for record in (first, second)], ["Floor", "Wall"])
+            self.assertAlmostEqual(separate["metrics"]["area"], 16.)
+            floor_points = first["geometry"]["mesh"]["positions"]
+            wall_points = second["geometry"]["mesh"]["positions"]
+            self.assertAlmostEqual(max(point["x"] for point in floor_points), 4.)
+            self.assertAlmostEqual(min(point["z"] for point in wall_points), 0.)
+            joined = ocp.brep(dict(request, parameters=dict(request["parameters"], join=True)))
+            self.assertEqual(joined["objects"][0]["layer"], "Design")
+            path = self.root / f"connected-{floor_end}.step"
+            ocp.export_step({"objects": joined["objects"], "path": str(path)})
+            restored = ocp.import_step({"path": str(path)})
+            self.assertEqual((restored["metrics"]["faces"], restored["metrics"]["edges"]), (2, 7))
+            self.assertAlmostEqual(restored["metrics"]["area"], 16.)
+
+        with self.assertRaisesRegex(common.BridgeError, "shared edge"):
+            ocp.brep(dict(request, objects=[floor, wall(1, y=3)]))
+        with self.assertRaisesRegex(common.BridgeError, "intersect along a line"):
+            ocp.brep(dict(request, objects=[floor, floor]))
+
     def test_surface_through_point_grid_interpolates_every_input_sample(self):
         coordinates = [p(x, y, x*x/4 + y*y/3) for y in (0, 1, 3) for x in (0, 2, 5)]
         points = [{"geometry": {"kind": "point", "point": coordinate}} for coordinate in coordinates]

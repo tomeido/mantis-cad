@@ -2212,6 +2212,96 @@ def fillet_or_chamfer_surfaces(operation, inputs, parameters, warnings, document
     return {"objects": objects, "warnings": warnings, "metrics": metrics(result)}
 
 
+def planar_quadrilateral(record, index, warnings, document):
+    parts = list(shape_parts(shape_from_record(record, warnings, document)))
+    if len(parts) != 1 or parts[0].ShapeType() != TopAbs_FACE:
+        raise BridgeError("Select two standalone planar faces")
+    face = TopoDS.Face_s(parts[0])
+    plane = BRepAdaptor_Surface(face)
+    edges = unique_edges(face)
+    if (plane.GetType() != GeomAbs_Plane or len(edges) != 4 or len(list(explore(face, TopAbs_WIRE))) != 1
+            or any(BRepAdaptor_Curve(edge).GetType() != GeomAbs_Line for edge in edges)):
+        raise BridgeError("Each face must have one boundary made from four straight edges")
+    wire = BRepTools_WireExplorer(BRepTools.OuterWire_s(face), face)
+    corners, selected = [], None
+    while wire.More():
+        if wire.Current().IsSame(edges[index]):
+            selected = len(corners)
+        corners.append(BRep_Tool.Pnt_s(wire.CurrentVertex()))
+        wire.Next()
+    if len(corners) != 4 or selected is None:
+        raise BridgeError("OpenCascade could not trace the selected boundary")
+    return face, plane.Plane(), corners, selected
+
+
+def connect_planar_boundary(face, plane, corners, selected, target):
+    normal = gp_Vec(target.Axis().Direction().XYZ())
+    moving_indices = (selected, (selected + 1) % 4)
+    fixed_indices = ((selected - 1) % 4, (selected + 2) % 4)
+    for moving, fixed in zip(moving_indices, fixed_indices):
+        start = corners[moving]
+        direction = gp_Vec(start, corners[fixed])
+        denominator = direction.Dot(normal)
+        if abs(denominator) <= 1e-12 * direction.Magnitude():
+            raise BridgeError("A side of the selected boundary cannot reach the other face's plane")
+        parameter = gp_Vec(start, target.Location()).Dot(normal) / denominator
+        if parameter >= 1 - 1e-10:
+            raise BridgeError("The cut would cross the opposite edge. Choose the boundary on the other side")
+        result = start.Translated(direction.Multiplied(parameter))
+        if not all(math.isfinite(coordinate) and abs(coordinate) <= 1e12 for coordinate in result.Coord()):
+            raise BridgeError("The connected face would exceed the supported coordinate range")
+        corners[moving] = result
+    polygon = BRepBuilderAPI_MakePolygon()
+    for point in corners:
+        polygon.Add(point)
+    polygon.Close()
+    if not polygon.IsDone():
+        raise BridgeError("The connection produced a degenerate boundary")
+    builder = BRepBuilderAPI_MakeFace(polygon.Wire(), True)
+    if not builder.IsDone():
+        raise BridgeError("OpenCascade could not rebuild the connected face")
+    result = builder.Face()
+    original = plane.Axis().Direction()
+    if face.Orientation() == TopAbs_REVERSED:
+        original.Reverse()
+    if BRepAdaptor_Surface(result).Plane().Axis().Direction().Dot(original) < 0:
+        result.Reverse()
+    return valid(result)
+
+
+def connect_planar_surfaces(inputs, parameters, warnings, document):
+    if len(inputs) != 2:
+        raise BridgeError("Connect Planar Surfaces needs two standalone planar faces")
+    indices = parameters.get("boundary_edges", [1, 0])
+    if (not isinstance(indices, list) or len(indices) != 2
+            or any(type(index) is not int or not 0 <= index < 4 for index in indices)):
+        raise BridgeError("Enter one boundary edge index from 0 to 3 for each face")
+    join = parameters.get("join", True)
+    if type(join) is not bool:
+        raise BridgeError("Join must be true or false")
+    tolerance = number(parameters.get("tolerance", 1e-5), "seam tolerance", positive=True)
+    first, second = (planar_quadrilateral(record, index, warnings, document)
+                     for record, index in zip(inputs, indices))
+    if first[1].Axis().Direction().IsParallel(second[1].Axis().Direction(), 1e-10):
+        raise BridgeError("The two face planes must intersect along a line")
+    adjusted = [connect_planar_boundary(*first, second[1]), connect_planar_boundary(*second, first[1])]
+    sewing = sew_shapes(adjusted, tolerance)
+    if not sewing.NbContigousEdges() or sewing.NbMultipleEdges() or sewing.NbDeletedFaces():
+        raise BridgeError("The selected boundaries do not meet along a shared edge")
+    deflection = parameters.get("deflection", 0.05)
+    if join:
+        result = valid(sewing.SewedShape())
+        record = shape_record(result, "Connected planar surfaces", deflection)
+        if inputs[0].get("layer") and inputs[0].get("layer") == inputs[1].get("layer"):
+            record["layer"] = inputs[0]["layer"]
+        return {"objects": [record], "warnings": warnings, "metrics": metrics(result)}
+    objects = [shape_record(piece, source.get("name") or "Connected planar face", deflection)
+               for piece, source in zip(adjusted, inputs)]
+    for record, source in zip(objects, inputs):
+        record["layer"] = source.get("layer") or record["layer"]
+    return {"objects": objects, "warnings": warnings, "metrics": metrics(compound(adjusted))}
+
+
 def surface_properties(shape):
     props = GProp_GProps()
     faces = []
@@ -3104,6 +3194,8 @@ def brep(request):
         return join_open_surfaces(inputs, parameters, warnings, request.get("document"))
     elif operation in ("fillet_surfaces", "chamfer_surfaces"):
         return fillet_or_chamfer_surfaces(operation, inputs, parameters, warnings, request.get("document"))
+    elif operation == "connect_planar_surfaces":
+        return connect_planar_surfaces(inputs, parameters, warnings, request.get("document"))
     elif operation == "loft":
         shape = loft_profiles(inputs, parameters, warnings, request.get("document"))
     elif operation == "extrude_curve":
