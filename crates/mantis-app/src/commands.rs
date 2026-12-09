@@ -375,6 +375,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Enter U and V point counts, then U and V degrees. Select the control points in graph rows or append their XYZ coordinates.",
     },
     CommandSpec {
+        name: "SrfPtGrid",
+        component: "surface_point_grid",
+        example: "SrfPtGrid 4 3 3 2",
+        help: "Create a surface through each point. Enter U and V point counts and degrees. Select points in graph rows or append their XYZ coordinates.",
+    },
+    CommandSpec {
         name: "EdgeSrf",
         component: "edge_surface",
         example: "EdgeSrf 32",
@@ -2495,8 +2501,8 @@ fn execute_with_context(
             })
             .collect::<Result<Vec<_>, _>>()?
     };
-    let control_grid = spec.name == "SrfControlPtGrid";
-    if control_grid {
+    let point_grid = matches!(spec.name, "SrfControlPtGrid" | "SrfPtGrid");
+    if point_grid {
         let [nu, nv, du, dv, coordinates @ ..] = nums.as_slice() else {
             return Err("Enter U and V point counts, followed by U and V degrees.".into());
         };
@@ -2513,7 +2519,7 @@ fn execute_with_context(
         let point_count = (*nu * *nv) as usize;
         if !coordinates.is_empty() && (coordinates.len() != 3 * point_count || point_count > 256) {
             return Err(
-                "Enter exactly one XYZ triple per control point, with at most 256 typed points."
+                "Enter exactly one XYZ triple per grid point, with at most 256 typed points."
                     .into(),
             );
         }
@@ -2553,7 +2559,7 @@ fn execute_with_context(
         "Trim" => arity(&[1, 2])?,
         "Sweep1" | "Sweep2" | "EdgeSrf" => arity(&[0, 1, 2])?,
         "SrfPt" => arity(&[0, 9, 12])?,
-        "SrfControlPtGrid" => {}
+        "SrfControlPtGrid" | "SrfPtGrid" => {}
         "Project" => arity(&[0, 3, 4])?,
         "Pull" => arity(&[0, 1])?,
         "UnifyMeshNormals" => arity(&[0, 1])?,
@@ -2709,7 +2715,7 @@ fn execute_with_context(
     ]
     .contains(&spec.name)
         || (matches!(spec.name, "Distance" | "SrfPt") && !nums.is_empty())
-        || (control_grid && nums.len() > 4);
+        || (point_grid && nums.len() > 4);
     let mut selected = ordered_selection(doc, selection);
     if !creation {
         if selected.is_empty() {
@@ -2945,7 +2951,8 @@ fn execute_with_context(
         vec![Some(target)]
     } else if binary {
         vec![Some(selected[0])]
-    } else if matches!(spec.name, "Loft" | "EdgeSrf" | "SrfPt" | "SrfControlPtGrid")
+    } else if matches!(spec.name, "Loft" | "EdgeSrf" | "SrfPt")
+        || point_grid
         || curve_edit
         || planar_regions
         || mesh_join
@@ -3089,7 +3096,7 @@ fn execute_with_context(
                     recipe.number(id, 2, tolerance, "edge tolerance");
                 }
             }
-            "SrfControlPtGrid" => {
+            "SrfControlPtGrid" | "SrfPtGrid" => {
                 let labels = ["U point count", "V point count", "U degree", "V degree"];
                 for (i, (&value, label)) in nums[..4].iter().zip(labels).enumerate() {
                     recipe.number(id, i as u16 + 1, value, label);
@@ -4142,6 +4149,24 @@ mod tests {
         assert!(execute(&mut d, &points, "SrfControlPtGrid 3 2 2 1").is_err());
         assert!(execute(&mut d, &empty, "SrfControlPtGrid 2 2 1 1 0 0 0").is_err());
         assert_eq!(d.graph, before);
+    }
+
+    #[test]
+    fn point_grid_command_interpolates_the_coordinates_in_one_edit() {
+        let mut d = doc();
+        let empty = BTreeSet::new();
+        let original = d.graph.clone();
+        let output = run(
+            &mut d,
+            &empty,
+            "SrfPtGrid 3 2 2 1 0 0 0 2 0 2 4 0 0 0 2 0 2 2 4 4 2 0",
+        );
+        let value = first(&mut d, &output);
+        let mesh = value.as_mesh().unwrap();
+        assert!((mesh.positions[144].z - 3.0).abs() < 1e-12);
+        assert!(mesh.positions[280].distance(Vec3::new(2.0, 2.0, 4.0)) < 1e-12);
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, original);
     }
 
     #[test]
@@ -6020,8 +6045,12 @@ mod tests {
         for spec in COMMANDS {
             let mut d = doc();
             let selection = match spec.name {
-                "SrfControlPtGrid" => {
-                    let (u_count, v_count) = (3, 2);
+                "SrfControlPtGrid" | "SrfPtGrid" => {
+                    let (u_count, v_count) = if spec.name == "SrfControlPtGrid" {
+                        (3, 2)
+                    } else {
+                        (4, 3)
+                    };
                     (0..v_count)
                         .flat_map(|v| (0..u_count).map(move |u| (u, v)))
                         .flat_map(|(u, v)| {

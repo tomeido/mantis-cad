@@ -136,6 +136,7 @@ const FROZEN_TYPE_NAMES: &[&str] = &[
     "edge_surface",
     "surface_from_corners",
     "surface_control_grid",
+    "surface_point_grid",
     "sweep_one",
     "sweep_two",
     "pipe",
