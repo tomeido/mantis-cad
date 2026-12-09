@@ -1953,6 +1953,44 @@ def join_open_surfaces(inputs, parameters, warnings, document):
     return {"objects": objects, "warnings": warnings, "metrics": metrics(result)}
 
 
+def fillet_adjacent_surfaces(inputs, parameters, warnings, document):
+    if len(inputs) != 2:
+        raise BridgeError("Fillet Adjacent Surfaces requires two separate faces")
+    shapes = [list(shape_parts(shape_from_record(record, warnings, document))) for record in inputs]
+    if any(len(parts) != 1 or parts[0].ShapeType() != TopAbs_FACE for parts in shapes):
+        raise BridgeError("Select two standalone B-rep faces")
+    radius = number(parameters.get("radius", 1), "fillet radius", positive=True)
+    tolerance = number(parameters.get("tolerance", 1e-5), "seam tolerance", positive=True)
+    trim = parameters.get("trim", True)
+    if type(trim) is not bool:
+        raise BridgeError("Trim must be true or false")
+    sewing = sew_shapes([parts[0] for parts in shapes], tolerance)
+    if sewing.NbContigousEdges() != 1 or sewing.NbMultipleEdges() or sewing.NbDeletedFaces():
+        raise BridgeError("The two faces must share one boundary edge at the seam tolerance")
+    shell = valid(sewing.SewedShape())
+    seam = sewing.ContigousEdge(1)
+    builder = BRepFilletAPI_MakeFillet(shell)
+    builder.Add(radius, seam)
+    builder.Build()
+    if not builder.IsDone():
+        raise BridgeError("OpenCascade could not round the shared edge. Try a smaller radius")
+    if trim:
+        results = [valid(builder.Shape())]
+    else:
+        results = [valid(face) for face in builder.Generated(seam) if face.ShapeType() == TopAbs_FACE]
+        if not results:
+            raise BridgeError("OpenCascade produced no standalone fillet surface")
+    deflection = parameters.get("deflection", 0.05)
+    label = "Joined surface fillet" if trim else "Fillet surface"
+    objects = [shape_record(result, label, deflection) for result in results]
+    input_layer = inputs[0].get("layer")
+    if input_layer and input_layer == inputs[1].get("layer"):
+        for record in objects:
+            record["layer"] = input_layer
+    result = results[0] if len(results) == 1 else compound(results)
+    return {"objects": objects, "warnings": warnings, "metrics": metrics(result)}
+
+
 def surface_properties(shape):
     props = GProp_GProps()
     faces = []
@@ -2843,6 +2881,8 @@ def brep(request):
         return split_closed_solid(inputs, parameters, warnings, request.get("document"))
     elif operation == "join_surfaces":
         return join_open_surfaces(inputs, parameters, warnings, request.get("document"))
+    elif operation == "fillet_surfaces":
+        return fillet_adjacent_surfaces(inputs, parameters, warnings, request.get("document"))
     elif operation == "loft":
         shape = loft_profiles(inputs, parameters, warnings, request.get("document"))
     elif operation == "extrude_curve":
