@@ -386,6 +386,7 @@ impl Drawing {
                 Snap::Intersections => "Snap to intersections",
                 Snap::NearCurves => "Snap along curves",
                 Snap::Perpendicular => "Snap perpendicular to curves",
+                Snap::Tangent => "Snap tangent to curves",
             };
             egui::ComboBox::from_id_salt("viewport_snap")
                 .selected_text(selected)
@@ -416,6 +417,10 @@ impl Drawing {
                     .on_hover_text(
                         "Snap the next pick perpendicular to a curve from the previous point",
                     );
+                    ui.selectable_value(&mut self.snap, Snap::Tangent, "Tangent to curves")
+                        .on_hover_text(
+                            "Snap the next pick tangent to a smooth curve from the previous point",
+                        );
                     ui.separator();
                     ui.checkbox(&mut settings.project_object_snaps, "Project to CPlane")
                         .on_hover_text("Place object snaps on the active construction plane");
@@ -737,9 +742,20 @@ impl Drawing {
             None
         } else if self.snap == Snap::Intersections {
             self.intersection_snaps.nearest(project, pointer)
-        } else if self.snap == Snap::Perpendicular {
+        } else if matches!(self.snap, Snap::Perpendicular | Snap::Tangent) {
             self.points.last().and_then(|reference| {
-                snapping::perpendicular(project, &self.snap_targets, pointer, *reference)
+                let relation = if self.snap == Snap::Perpendicular {
+                    snapping::CurveRelation::Perpendicular
+                } else {
+                    snapping::CurveRelation::Tangent
+                };
+                snapping::constrained_curve_point(
+                    project,
+                    &self.snap_targets,
+                    pointer,
+                    relation,
+                    *reference,
+                )
             })
         } else {
             snapping::nearest(project, &self.snap_targets, pointer)

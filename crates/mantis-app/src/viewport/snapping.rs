@@ -23,6 +23,7 @@ pub(super) enum Snap {
     Intersections,
     NearCurves,
     Perpendicular,
+    Tangent,
 }
 
 pub(super) enum SnapTarget {
@@ -83,7 +84,7 @@ pub(super) fn targets(mode: Snap, items: &[SceneItem], plane: Plane) -> Vec<Snap
                 }
             }
             (Snap::Quadrants, SceneGeom::Curve(curve)) => add_quadrants(&mut targets, curve, plane),
-            (Snap::NearCurves | Snap::Perpendicular, SceneGeom::Curve(curve)) => {
+            (Snap::NearCurves | Snap::Perpendicular | Snap::Tangent, SceneGeom::Curve(curve)) => {
                 add_curve_targets(&mut targets, curve);
             }
             _ => {}
@@ -340,49 +341,62 @@ pub(super) fn nearest(
     nearest_target(project, targets, pointer, None)
 }
 
-pub(super) fn perpendicular(
+#[derive(Clone, Copy)]
+pub(super) enum CurveRelation {
+    Perpendicular,
+    Tangent,
+}
+
+pub(super) fn constrained_curve_point(
     project: &ViewportProjection,
     targets: &[SnapTarget],
     pointer: egui::Pos2,
+    relation: CurveRelation,
     reference: Vec3,
 ) -> Option<Vec3> {
-    nearest_target(project, targets, pointer, Some(reference))
+    nearest_target(project, targets, pointer, Some((relation, reference)))
 }
 
 fn nearest_target(
     project: &ViewportProjection,
     targets: &[SnapTarget],
     pointer: egui::Pos2,
-    perpendicular_from: Option<Vec3>,
+    constraint: Option<(CurveRelation, Vec3)>,
 ) -> Option<Vec3> {
     let mut best: Option<(bool, f32, f64, Vec3)> = None;
     for target in targets {
         let (point, guide) = match target {
             SnapTarget::Point { point, guide } => (*point, guide.as_slice()),
             SnapTarget::Segment([start, end]) => {
-                let point = if let Some(reference) = perpendicular_from {
-                    let direction = *end - *start;
-                    let parameter = (reference - *start).dot(direction) / direction.length_sq();
-                    (0.0..=1.0)
-                        .contains(&parameter)
-                        .then(|| *start + direction * parameter)
-                } else {
-                    screen_segment_hit(project, pointer, *start, *end, SNAP_DISTANCE)
+                let point = match constraint {
+                    Some((CurveRelation::Perpendicular, reference)) => {
+                        let direction = *end - *start;
+                        let parameter = (reference - *start).dot(direction) / direction.length_sq();
+                        (0.0..=1.0)
+                            .contains(&parameter)
+                            .then(|| *start + direction * parameter)
+                    }
+                    Some((CurveRelation::Tangent, _)) => None,
+                    None => screen_segment_hit(project, pointer, *start, *end, SNAP_DISTANCE),
                 };
                 let Some(point) = point else { continue };
                 (point, &[][..])
             }
             SnapTarget::Curve(curve) => {
-                let point = if let Some(reference) = perpendicular_from {
-                    curve.perpendicular_point(project, pointer, reference)
-                } else {
-                    curve.point_near(project, pointer)
+                let point = match constraint {
+                    Some((CurveRelation::Perpendicular, reference)) => {
+                        curve.perpendicular_point(project, pointer, reference)
+                    }
+                    Some((CurveRelation::Tangent, reference)) => {
+                        curve.tangent_point(project, pointer, reference)
+                    }
+                    None => curve.point_near(project, pointer),
                 };
                 let Some(point) = point else { continue };
                 (point, &[][..])
             }
         };
-        if perpendicular_from.is_some_and(|reference| reference.distance(point) <= 1e-9) {
+        if constraint.is_some_and(|(_, reference)| reference.distance(point) <= 1e-9) {
             continue;
         }
         let Some(screen) = project.point(point) else {
@@ -485,6 +499,16 @@ mod tests {
 
     #[test]
     fn perpendicular_snap_uses_3d_feet_on_segments_arcs_and_splines() {
+        let perpendicular =
+            |project: &ViewportProjection, targets: &[SnapTarget], pointer, reference| {
+                constrained_curve_point(
+                    project,
+                    targets,
+                    pointer,
+                    CurveRelation::Perpendicular,
+                    reference,
+                )
+            };
         let camera = Camera {
             view: CameraView::Top,
             ..Camera::default()
@@ -552,6 +576,70 @@ mod tests {
         let pointer = project.point(foot).unwrap() + egui::vec2(4.0, 4.0);
         let point = perpendicular(&project, &targets, pointer, reference).unwrap();
         assert!(point.distance(foot) < 1e-6, "{point:?}");
+    }
+
+    #[test]
+    fn tangent_snap_uses_curve_contacts_and_rejects_non_tangent_references() {
+        let camera = Camera {
+            view: CameraView::Top,
+            ..Camera::default()
+        };
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let project = ViewportProjection::new(&camera, rect);
+        let plane = Plane::world_xy_at(Vec3::Z * 3.0);
+        let circle = Curve::Circle { plane, radius: 3.0 };
+        let targets = [SnapTarget::Curve(CurveSnap::new(circle))];
+        let anchor = Vec3::new(5.0, 0.0, 3.0);
+        let tangent = |targets: &[SnapTarget], pointer, reference| {
+            constrained_curve_point(
+                &project,
+                targets,
+                pointer,
+                CurveRelation::Tangent,
+                reference,
+            )
+        };
+        for expected in [Vec3::new(1.8, 2.4, 3.0), Vec3::new(1.8, -2.4, 3.0)] {
+            let pointer = project.point(expected).unwrap() + egui::vec2(5.0, -2.0);
+            assert!(
+                tangent(&targets, pointer, anchor)
+                    .unwrap()
+                    .distance(expected)
+                    < 1e-9
+            );
+            assert!(tangent(&targets, pointer, anchor + Vec3::Z).is_none());
+            assert!(tangent(&targets, pointer, plane.origin).is_none());
+        }
+        let arc = Curve::Arc {
+            plane,
+            radius: 3.0,
+            start_angle: 0.0,
+            end_angle: 1.2,
+        };
+        let targets = [SnapTarget::Curve(CurveSnap::new(arc))];
+        let pointer = project.point(Vec3::new(1.8, -2.4, 3.0)).unwrap();
+        assert!(tangent(&targets, pointer, anchor).is_none());
+
+        let spline = Curve::Nurbs(
+            mantis_kernel::curve::NurbsCurve::from_points(
+                &[
+                    Vec3::new(-3.0, 0.0, 1.0),
+                    Vec3::new(-1.0, 3.0, 2.0),
+                    Vec3::new(1.0, 3.0, 3.0),
+                    Vec3::new(3.0, 0.0, 4.0),
+                ],
+                3,
+                false,
+            )
+            .unwrap(),
+        );
+        let parameter = 0.37;
+        let expected = spline.point_at(parameter);
+        let reference = expected + spline.tangent_at(parameter) * 2.0;
+        let targets = [SnapTarget::Curve(CurveSnap::new(spline))];
+        let pointer = project.point(expected).unwrap() + egui::vec2(3.0, 3.0);
+        let point = tangent(&targets, pointer, reference).unwrap();
+        assert!(point.distance(expected) < 1e-5, "{point:?}");
     }
 
     #[test]

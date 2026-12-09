@@ -3,6 +3,12 @@ use super::{screen_segment_hit, ViewportProjection, CURVE_SEGS};
 use mantis_kernel::{Curve, Plane, Vec3};
 use std::f64::consts::{PI, TAU};
 
+struct CircularCurve {
+    plane: Plane,
+    radius: f64,
+    interval: Option<[f64; 2]>,
+}
+
 pub(super) struct CurveSnap {
     curve: Curve,
     samples: Vec<(f64, Vec3)>,
@@ -42,10 +48,12 @@ impl CurveSnap {
 
     pub fn point_near(&self, project: &ViewportProjection, pointer: egui::Pos2) -> Option<Vec3> {
         let mut best = None;
-        let measure = |point| {
+        let measure = |parameter| {
             project
-                .point(point)
-                .map_or(f32::INFINITY, |screen| screen.distance_sq(pointer))
+                .point(self.curve.point_at(parameter))
+                .map_or(f64::INFINITY, |screen| {
+                    f64::from(screen.distance_sq(pointer))
+                })
         };
         for pair in self.samples.windows(2) {
             let [(start, a), (end, b)] = [pair[0], pair[1]];
@@ -54,19 +62,8 @@ impl CurveSnap {
             if screen_segment_hit(project, pointer, a, b, SNAP_DISTANCE + 4.0).is_none() {
                 continue;
             }
-            let mut lo = start;
-            let mut hi = end;
-            for _ in 0..20 {
-                let third = (hi - lo) / 3.0;
-                let left = lo + third;
-                let right = hi - third;
-                if measure(self.curve.point_at(left)) <= measure(self.curve.point_at(right)) {
-                    hi = right;
-                } else {
-                    lo = left;
-                }
-            }
-            for point in [a, b, self.curve.point_at((lo + hi) * 0.5)] {
+            let minimum = minimum_parameter(start, end, 20, measure);
+            for point in [a, b, self.curve.point_at(minimum)] {
                 consider_point(&mut best, project, pointer, point);
             }
         }
@@ -79,19 +76,15 @@ impl CurveSnap {
         pointer: egui::Pos2,
         reference: Vec3,
     ) -> Option<Vec3> {
-        let circular = match self.curve {
-            Curve::Circle { plane, radius } => Some((plane, radius, None)),
-            Curve::Arc {
-                plane,
-                radius,
-                start_angle,
-                end_angle,
-            } => Some((plane, radius, Some([start_angle, end_angle]))),
-            _ => None,
-        };
-        if let Some((plane, radius, interval)) = circular {
-            return self
-                .circular_perpendicular(project, pointer, reference, plane, radius, interval);
+        if let Some(circle) = self.circular_curve() {
+            let offset = reference - circle.plane.origin;
+            let u = offset.dot(circle.plane.x_axis);
+            let v = offset.dot(circle.plane.y_axis);
+            if u.hypot(v) <= circle.radius.abs() * 1e-12 {
+                return self.point_near(project, pointer);
+            }
+            let angle = v.atan2(u);
+            return circle.closest_point(project, pointer, [angle, angle + PI], reference);
         }
         let error = |parameter| {
             let point = self.curve.point_at(parameter);
@@ -127,25 +120,90 @@ impl CurveSnap {
         best.map(|(_, _, point)| point)
     }
 
-    fn circular_perpendicular(
+    pub fn tangent_point(
         &self,
         project: &ViewportProjection,
         pointer: egui::Pos2,
         reference: Vec3,
-        plane: Plane,
-        radius: f64,
-        interval: Option<[f64; 2]>,
     ) -> Option<Vec3> {
-        let offset = reference - plane.origin;
-        let u = offset.dot(plane.x_axis);
-        let v = offset.dot(plane.y_axis);
-        if u.hypot(v) <= radius.abs() * 1e-12 {
-            return self.point_near(project, pointer);
+        if let Some(circle) = self.circular_curve() {
+            let offset = reference - circle.plane.origin;
+            let u = offset.dot(circle.plane.x_axis);
+            let v = offset.dot(circle.plane.y_axis);
+            let radial = u.hypot(v);
+            if radial <= circle.radius.abs()
+                || offset.dot(circle.plane.normal()).abs() > radial.max(1.0) * 1e-10
+            {
+                return None;
+            }
+            let angle = v.atan2(u);
+            let delta = (circle.radius / radial).acos();
+            return circle.closest_point(
+                project,
+                pointer,
+                [angle - delta, angle + delta],
+                reference,
+            );
         }
-        let angle = v.atan2(u);
+        let error = |parameter| {
+            let tangent = self.curve.tangent_at(parameter);
+            let offset = self.curve.point_at(parameter) - reference;
+            if tangent.length_sq() == 0.0 || offset.length_sq() <= 1e-18 {
+                return f64::INFINITY;
+            }
+            offset.normalized().cross(tangent).length_sq()
+        };
         let mut best = None;
-        for angle in [angle, angle + PI] {
-            let angle = if let Some([start, end]) = interval {
+        for pair in self.samples.windows(2) {
+            let [(start, a), (end, b)] = [pair[0], pair[1]];
+            if screen_segment_hit(project, pointer, a, b, SNAP_DISTANCE + 4.0).is_none() {
+                continue;
+            }
+            // Collinearity has a nonnegative error, so minimize it locally
+            // and accept only points that align with the source curve tangent.
+            let minimum = minimum_parameter(start, end, 36, error);
+            for parameter in [start, end, minimum] {
+                if error(parameter) <= 1e-14 {
+                    consider_point(&mut best, project, pointer, self.curve.point_at(parameter));
+                }
+            }
+        }
+        best.map(|(_, _, point)| point)
+    }
+
+    fn circular_curve(&self) -> Option<CircularCurve> {
+        match self.curve {
+            Curve::Circle { plane, radius } => Some(CircularCurve {
+                plane,
+                radius,
+                interval: None,
+            }),
+            Curve::Arc {
+                plane,
+                radius,
+                start_angle,
+                end_angle,
+            } => Some(CircularCurve {
+                plane,
+                radius,
+                interval: Some([start_angle, end_angle]),
+            }),
+            _ => None,
+        }
+    }
+}
+
+impl CircularCurve {
+    fn closest_point(
+        &self,
+        project: &ViewportProjection,
+        pointer: egui::Pos2,
+        angles: [f64; 2],
+        reference: Vec3,
+    ) -> Option<Vec3> {
+        let mut best = None;
+        for angle in angles {
+            let angle = if let Some([start, end]) = self.interval {
                 let Some(angle) = angle_on_arc(angle, start, end) else {
                     continue;
                 };
@@ -154,8 +212,11 @@ impl CurveSnap {
                 angle
             };
             let (sin, cos) = angle.sin_cos();
-            let point = plane.origin + (plane.x_axis * cos + plane.y_axis * sin) * radius;
-            consider_point(&mut best, project, pointer, point);
+            let point = self.plane.origin
+                + (self.plane.x_axis * cos + self.plane.y_axis * sin) * self.radius;
+            if reference.distance(point) > 1e-9 {
+                consider_point(&mut best, project, pointer, point);
+            }
         }
         best.map(|(_, _, point)| point)
     }
@@ -168,6 +229,25 @@ pub(super) fn angle_on_arc(angle: f64, start: f64, end: f64) -> Option<f64> {
         offset = 0.0;
     }
     (offset <= span.abs() + 1e-10).then(|| start + span.signum() * offset.min(span.abs()))
+}
+
+fn minimum_parameter(
+    mut left: f64,
+    mut right: f64,
+    iterations: usize,
+    measure: impl Fn(f64) -> f64,
+) -> f64 {
+    for _ in 0..iterations {
+        let third = (right - left) / 3.0;
+        let a = left + third;
+        let b = right - third;
+        if measure(a) <= measure(b) {
+            right = b;
+        } else {
+            left = a;
+        }
+    }
+    (left + right) * 0.5
 }
 
 fn refine_perpendicular(
