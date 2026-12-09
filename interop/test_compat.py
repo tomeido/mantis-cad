@@ -1131,6 +1131,42 @@ class CompatibilityTests(unittest.TestCase):
         with self.assertRaisesRegex(common.BridgeError, "non-self-intersecting"):
             ocp.brep(dict(request, objects=[bow_tie]))
 
+    def test_brep_intersect_objects_finds_points_overlaps_and_solid_crossings(self):
+        def line(name, a, b):
+            return {"name": name, "geometry": {"kind": "curve", "curve": {"Line": {"a": a, "b": b}}}}
+
+        horizontal = line("Horizontal", p(-1, 1, 1), p(3, 1, 1))
+        vertical = line("Vertical", p(1, 1, 0), p(1, 1, 2))
+        request = {"operation": "intersect_objects", "objects": [horizontal, vertical]}
+        crossing, = ocp.brep(request)["objects"]
+        self.assertEqual(crossing["name"], "Intersection Horizontal × Vertical")
+        self.assertEqual(crossing["geometry"], {"kind": "point", "point": p(1, 1, 1)})
+        partial = line("Partial", p(2, 1, 1), p(4, 1, 1))
+        overlap, = ocp.brep(dict(request, objects=[horizontal, partial]))["objects"]
+        limits = overlap["geometry"]["curve"]["Line"]
+        self.assertCountEqual(limits.values(), [p(2, 1, 1), p(3, 1, 1)])
+        solid_points = ocp.brep(dict(request, objects=[horizontal, self.box()]))["objects"]
+        self.assertCountEqual([record["geometry"]["point"] for record in solid_points], [p(0, 1, 1), p(2, 1, 1)])
+        separate = line("Separate", p(0, 5, 0), p(3, 5, 0))
+        with self.assertRaisesRegex(common.BridgeError, "did not intersect"):
+            ocp.brep(dict(request, objects=[horizontal, separate]))
+
+    def test_brep_intersect_objects_preserves_curved_intersections_through_3dm(self):
+        sphere, = ocp.brep({"operation": "sphere", "parameters": {"radius": 2}})["objects"]
+        plane = ocp.gp_Pln(ocp.gp_Pnt(0, 0, 1), ocp.gp_Dir(0, 0, 1))
+        face = ocp.BRepBuilderAPI_MakeFace(plane, -3, 3, -3, 3).Face()
+        request = {"operation": "intersect_objects", "objects": [sphere, ocp.shape_record(face, "Plane")]}
+        result = ocp.brep(request)
+        path = self.root / "intersection.3dm"
+        bridge.export_3dm({"path": str(path), "objects": result["objects"]})
+        record, = bridge.import_3dm({"path": str(path)})["objects"]
+        curve = bridge.curve_to_rhino(record["geometry"]["curve"])
+        self.assertTrue(curve.IsClosed)
+        for fraction in (0.0, 0.3, 0.6):
+            point = curve.PointAt(curve.Domain.T0 + fraction * (curve.Domain.T1 - curve.Domain.T0))
+            self.assertAlmostEqual(point.Z, 1)
+            self.assertAlmostEqual(math.hypot(point.X, point.Y), math.sqrt(3))
+
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
         bridge.export_3dm({"path": str(path), "objects": [self.box()]})

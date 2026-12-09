@@ -3,7 +3,7 @@
 import base64
 from collections import Counter
 import io
-from itertools import pairwise
+from itertools import combinations, pairwise
 import math
 
 from OCP.BRep import BRep_Builder, BRep_Tool
@@ -769,7 +769,10 @@ def section_geometry(shape, plane, warnings):
     section.Build()
     if not section.IsDone():
         raise BridgeError("OpenCascade could not intersect the B-rep with the section plane")
-    result = section.Shape()
+    return intersection_geometry(section.Shape(), warnings)
+
+
+def intersection_geometry(result, warnings):
     edges, wires = TopTools_HSequenceOfShape(), TopTools_HSequenceOfShape()
     endpoints = TopTools_IndexedMapOfShape()
     for edge in unique_edges(result):
@@ -789,6 +792,43 @@ def section_geometry(shape, plane, warnings):
         if not endpoints.Contains(vertex):
             point = BRep_Tool.Pnt_s(TopoDS.Vertex_s(vertex))
             yield {"kind": "point", "point": {"x": point.X(), "y": point.Y(), "z": point.Z()}}
+
+
+def intersect_objects(inputs, warnings, document):
+    import rhino_bridge
+
+    if not 2 <= len(inputs) <= 32:
+        raise BridgeError("Intersect requires 2–32 curves or B-rep objects")
+    targets = []
+    for index, record in enumerate(inputs, 1):
+        geometry = record["geometry"]
+        if geometry.get("kind") == "curve":
+            scale = rhino_bridge.unit_scale_to_mm(document, warnings)
+            shape = curve_wire(geometry["curve"], scale)
+        else:
+            shape = shape_from_record(record, warnings, document)
+        bounds = Bnd_Box()
+        BRepBndLib.Add_s(shape, bounds, False)
+        targets.append((record.get("name") or str(index), shape, bounds))
+
+    objects = []
+    for (first_name, first, first_bounds), (second_name, second, second_bounds) in combinations(targets, 2):
+        if first_bounds.IsOut(second_bounds):
+            continue
+        section = BRepAlgoAPI_Section(first, second, False)
+        section.SetRunParallel(False)
+        section.Approximation(True)
+        section.Build()
+        name = f"Intersection {first_name} × {second_name}"[:1024]
+        if not section.IsDone():
+            raise BridgeError(f"OpenCascade could not compute {name}")
+        for geometry in intersection_geometry(section.Shape(), warnings):
+            objects.append({"name": name, "layer": "MantisCAD BRep", "geometry": geometry})
+            if len(objects) > 10000:
+                raise BridgeError("Intersect exceeds the result geometry limit")
+    if not objects:
+        raise BridgeError("The selected objects did not intersect")
+    return {"objects": objects, "warnings": warnings}
 
 
 def section_breps(inputs, parameters, warnings, document, contour):
@@ -1609,6 +1649,8 @@ def brep(request):
         return split_surface_curves(inputs, parameters, warnings, request.get("document"))
     elif operation == "make_brep_drawing":
         return make_brep_drawing(inputs, parameters, warnings, request.get("document"))
+    elif operation == "intersect_objects":
+        return intersect_objects(inputs, warnings, request.get("document"))
     elif operation in ("section_brep", "contour_brep"):
         return section_breps(inputs, parameters, warnings, request.get("document"),
                              operation == "contour_brep")
