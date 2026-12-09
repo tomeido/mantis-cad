@@ -1585,6 +1585,32 @@ impl ViewportPanel {
         if !options.is_empty() {
             return Err(format!("{command} takes no arguments."));
         }
+        if matches!(command, "SelOpenMesh" | "SelClosedMesh" | "SelNonManifold") {
+            let mut matching = BTreeSet::new();
+            for item in self.scene.iter().filter(|item| !item.locked) {
+                let SceneGeom::Mesh(mesh) = &item.geom else {
+                    continue;
+                };
+                let report = mantis_kernel::solid::check_mesh_topology(mesh, 1e-7)
+                    .map_err(|error| format!("{command}: {error}"))?;
+                let matches = match command {
+                    "SelOpenMesh" => report.boundary_edges > 0,
+                    "SelNonManifold" => report.non_manifold_edges > 0,
+                    _ => {
+                        report.triangles > 0
+                            && report.boundary_edges == 0
+                            && report.invalid_vertices == 0
+                            && report.invalid_triangles == 0
+                            && report.degenerate_triangles == 0
+                            && report.duplicate_triangles == 0
+                    }
+                };
+                if matches {
+                    matching.insert(item.node);
+                }
+            }
+            return Ok(matching);
+        }
         Ok(self
             .scene
             .iter()
@@ -3057,6 +3083,71 @@ mod tests {
         assert_eq!(viewport.construction_plane_face, None);
         viewport.set_construction_plane(&["Undo"]).unwrap();
         assert_eq!(viewport.construction_plane(), Plane::world_xy());
+    }
+
+    #[test]
+    fn mesh_topology_selection_uses_welded_edges_and_skips_locked_meshes() {
+        let mut viewport = ViewportPanel::new();
+        let closed_node = NodeId(17);
+        let open_node = NodeId(18);
+        let locked_node = NodeId(19);
+        let non_manifold_node = NodeId(20);
+        let closed_non_manifold_node = NodeId(21);
+        let closed = Mesh::box_mesh(&Plane::world_xy(), 2.0, 3.0, 4.0);
+        let mut open = closed.clone();
+        open.indices.remove(0);
+        let non_manifold = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y, -Vec3::Y, Vec3::Z],
+            indices: vec![[0, 1, 2], [1, 0, 3], [0, 1, 4]],
+            ..Mesh::default()
+        };
+        let closed_non_manifold = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z, -Vec3::Y, -Vec3::Z],
+            // Two tetrahedra share only the first edge.
+            indices: vec![
+                [0, 1, 2],
+                [0, 3, 1],
+                [1, 3, 2],
+                [2, 3, 0],
+                [0, 1, 4],
+                [0, 5, 1],
+                [1, 5, 4],
+                [4, 5, 0],
+            ],
+            ..Mesh::default()
+        };
+        viewport.scene = [
+            (closed_node, closed, false),
+            (open_node, open.clone(), false),
+            (locked_node, open, true),
+            (non_manifold_node, non_manifold, false),
+            (closed_non_manifold_node, closed_non_manifold, false),
+        ]
+        .into_iter()
+        .map(|(node, mesh, locked)| SceneItem {
+            node,
+            geom: SceneGeom::Mesh(Arc::new(mesh)),
+            locked,
+        })
+        .collect();
+        assert_eq!(
+            viewport
+                .select_objects(&BTreeSet::new(), "SelClosedMesh", &[])
+                .unwrap(),
+            BTreeSet::from([closed_node, closed_non_manifold_node])
+        );
+        assert_eq!(
+            viewport
+                .select_objects(&BTreeSet::new(), "SelOpenMesh", &[])
+                .unwrap(),
+            BTreeSet::from([open_node, non_manifold_node])
+        );
+        assert_eq!(
+            viewport
+                .select_objects(&BTreeSet::new(), "SelNonManifold", &[])
+                .unwrap(),
+            BTreeSet::from([non_manifold_node, closed_non_manifold_node])
+        );
     }
 
     #[test]

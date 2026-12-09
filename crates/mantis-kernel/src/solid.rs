@@ -18,7 +18,7 @@ mod mesh_parts;
 mod offset;
 mod sections;
 pub use edges::{mesh_border, mesh_edge_segments, mesh_wireframe, MeshEdgeKind};
-pub use mesh_check::{check_mesh, MeshCheck};
+pub use mesh_check::{check_mesh, check_mesh_topology, MeshCheck};
 pub use mesh_normals::{flip_mesh, rebuild_mesh_normals, unify_mesh_normals};
 pub use mesh_parts::{join_meshes, split_disjoint_mesh};
 pub use offset::offset_mesh;
@@ -68,13 +68,19 @@ struct Weld {
     points: Vec<Vec3>,
     cells: BTreeMap<(i64, i64, i64), Vec<u32>>,
     tolerance: f64,
+    vertex_limit: usize,
 }
 impl Weld {
     fn new(tolerance: f64) -> Self {
+        Self::with_vertex_limit(tolerance, MAX_FRAGMENTS * 4)
+    }
+
+    fn with_vertex_limit(tolerance: f64, vertex_limit: usize) -> Self {
         Self {
             points: Vec::new(),
             cells: BTreeMap::new(),
             tolerance,
+            vertex_limit: vertex_limit.min(u32::MAX as usize),
         }
     }
     fn add(&mut self, point: Vec3) -> Result<u32, String> {
@@ -105,7 +111,7 @@ impl Weld {
         if let Some(id) = found {
             return Ok(id);
         }
-        if self.points.len() >= MAX_FRAGMENTS * 4 {
+        if self.points.len() >= self.vertex_limit {
             return Err("mesh solid vertex limit exceeded".into());
         }
         let id = self.points.len() as u32;
