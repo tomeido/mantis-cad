@@ -444,13 +444,18 @@ def split_closed_solid(inputs, parameters, warnings, document):
 
 
 def shape_parts(shape):
-    if shape.ShapeType() == TopAbs_COMPOUND:
-        children = TopoDS_Iterator(shape)
+    pending = [shape]
+    while pending:
+        part = pending.pop()
+        if part.ShapeType() != TopAbs_COMPOUND:
+            yield part
+            continue
+        children = TopoDS_Iterator(part)
+        components = []
         while children.More():
-            yield from shape_parts(children.Value())
+            components.append(children.Value())
             children.Next()
-    else:
-        yield shape
+        pending.extend(reversed(components))
 
 
 def joined_surface_parts(shape):
