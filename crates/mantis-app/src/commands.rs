@@ -117,6 +117,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Simplify linear curves within a model-unit tolerance. Add Copy to show the original curves.",
     },
     CommandSpec {
+        name: "InsertKnot",
+        component: "insert_curve_knot",
+        example: "InsertKnot 0.35",
+        help: "Add a curve control point at a normalized parameter between 0 and 1 while preserving its shape. Add Copy to show the original.",
+    },
+    CommandSpec {
         name: "CloseCrv",
         component: "close_curve",
         example: "CloseCrv",
@@ -2144,7 +2150,7 @@ fn execute_with_context(
     let mut curve_boolean_mode = 0;
     let keep_input_visible = matches!(
         spec.name,
-        "Rotate3D" | "Mirror" | "Scale" | "SetPt" | "ReducePolyline"
+        "Rotate3D" | "Mirror" | "Scale" | "SetPt" | "ReducePolyline" | "InsertKnot"
     ) && args
         .last()
         .is_some_and(|value| value.eq_ignore_ascii_case("copy"));
@@ -2503,7 +2509,7 @@ fn execute_with_context(
         "Weld" => arity(&[1, 2])?,
         "Unweld" | "ReduceMesh" => arity(&[1])?,
         "Smooth" => arity(&[0, 1, 2])?,
-        "ReducePolyline" => arity(&[1])?,
+        "ReducePolyline" | "InsertKnot" => arity(&[1])?,
         "OffsetMesh" => arity(&[1, 2, 3])?,
         "PlanarSrf" => arity(&[0, 1])?,
         "Cap" | "FillMeshHoles" => arity(&[0, 1])?,
@@ -2927,6 +2933,7 @@ fn execute_with_context(
             | "Distribute"
             | "CloseCrv"
             | "ReducePolyline"
+            | "InsertKnot"
             | "Mirror"
             | "Flip"
             | "CullDegenerateMeshFaces"
@@ -3330,6 +3337,9 @@ fn execute_with_context(
             "ReducePolyline" => {
                 recipe.number(id, 1, nums[0], "reduction tolerance");
             }
+            "InsertKnot" => {
+                recipe.number(id, 1, nums[0], "knot parameter");
+            }
             "CloseCrv" => {
                 if let Some(&tolerance) = nums.first() {
                     recipe.number(id, 1, tolerance, "closing tolerance");
@@ -3668,6 +3678,7 @@ fn execute_with_context(
         "Distribute",
         "CloseCrv",
         "ReducePolyline",
+        "InsertKnot",
         "Mirror",
         "ProjectToCPlane",
         "Reverse",
@@ -4005,6 +4016,31 @@ mod tests {
         assert!(d.graph.nodes[results.first().unwrap()].preview());
         d.undo_pending().unwrap();
         assert_eq!(d.graph, original);
+    }
+
+    #[test]
+    fn insert_knot_preserves_curve_shape_and_models_as_one_undoable_edit() {
+        let mut d = doc();
+        let input = run(&mut d, &BTreeSet::new(), "Curve 0 0 0 1 3 0 4 2 0 5 0 0");
+        let source = *input.first().unwrap();
+        let original = d.graph.clone();
+        let original_curve = first(&mut d, &input).as_curve().unwrap();
+        let output = run(&mut d, &input, "InsertKnot 0.4");
+        let result = first(&mut d, &output);
+        let curve = result.as_curve().unwrap();
+        let mantis_kernel::Curve::Nurbs(refined) = curve.as_ref() else {
+            panic!("Expected an editable NURBS curve");
+        };
+        assert_eq!(refined.control_points.len(), 5);
+        assert!(original_curve.point_at(0.23).distance(curve.point_at(0.23)) < 1e-12);
+        assert!(!d.graph.nodes[&source].preview());
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, original);
+        run(&mut d, &input, "InsertKnot 0.4 Copy");
+        assert!(d.graph.nodes[&source].preview());
+        let copied = d.graph.clone();
+        assert!(execute(&mut d, &input, "InsertKnot 1").is_err());
+        assert_eq!(d.graph, copied);
     }
 
     #[test]
@@ -5877,6 +5913,7 @@ mod tests {
                     &BTreeSet::new(),
                     "Polyline 0 0 0 1 0.02 0 2 0 0 2 2 0",
                 ),
+                "InsertKnot" => run(&mut d, &BTreeSet::new(), "Line 0 0 0 4 0 0"),
                 "Distribute" => ["Point 0 0 0", "Point 1 1 0", "Point 5 2 0"]
                     .into_iter()
                     .flat_map(|command| run(&mut d, &BTreeSet::new(), command))

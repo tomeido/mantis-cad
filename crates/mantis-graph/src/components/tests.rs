@@ -109,6 +109,7 @@ const FROZEN_TYPE_NAMES: &[&str] = &[
     "join_curves",
     "close_curve",
     "reduce_polyline",
+    "insert_curve_knot",
     "block_definition",
     "block_instance",
     "explode_curves",
