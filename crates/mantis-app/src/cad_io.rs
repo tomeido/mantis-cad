@@ -151,6 +151,7 @@ pub struct CadIo {
     surface_degree: [u32; 2],
     refit_degrees: [u32; 2],
     refit_tolerance: f64,
+    refit_curve_degree: u32,
     curve_degree: u32,
     curve_knot_parameter: f64,
     knot_tolerance: f64,
@@ -250,6 +251,7 @@ impl Default for CadIo {
             surface_degree: [0; 2],
             refit_degrees: [3; 2],
             refit_tolerance: 0.01,
+            refit_curve_degree: 3,
             curve_degree: 3,
             curve_knot_parameter: 0.5,
             knot_tolerance: 0.00001,
@@ -376,7 +378,7 @@ impl CadIo {
                             ("reorient_surface", "Surface Direction"), ("surface_from_corners", "Surface from Corners"),
                             ("surface_control_point_grid", "Control Point Grid"), ("surface_through_point_grid", "Surface through Point Grid"),
                             ("surface_from_edge_curves", "Surface from Edge Curves"), ("refit_nurbs_surface", "Refit Surface"),
-                            ("split_surface_at_isocurves", "Split at Isocurves")];
+                            ("split_surface_at_isocurves", "Split at Isocurves"), ("refit_curves", "Refit Curves")];
                         const SWEEP_TRANSITIONS: &[(&str, &str)] = &[
                             ("miter", "Miter"), ("round", "Round"), ("transformed", "Transformed")
                         ];
@@ -706,11 +708,22 @@ impl CadIo {
                             });
                             ui.checkbox(&mut self.refine_copy, "Keep original visible");
                         }
-                        if operation == "elevate_curve_degree" {
+                        if matches!(operation, "elevate_curve_degree" | "refit_curves") {
                             ui.horizontal(|ui| {
                                 ui.label("Target degree");
-                                ui.add(egui::DragValue::new(&mut self.curve_degree).range(1..=25));
+                                let (degree, maximum) = if operation == "refit_curves" {
+                                    (&mut self.refit_curve_degree, 11)
+                                } else {
+                                    (&mut self.curve_degree, 25)
+                                };
+                                ui.add(egui::DragValue::new(degree).range(1..=maximum));
                             });
+                            if operation == "refit_curves" {
+                                ui.horizontal(|ui| {
+                                    ui.label("Tolerance (mm)");
+                                    ui.add(egui::DragValue::new(&mut self.refit_tolerance).range(0.0000001..=1e6).speed(0.001));
+                                });
+                            }
                             ui.checkbox(&mut self.refine_copy, "Keep original visible");
                         }
                         if operation == "remove_curve_knot" {
@@ -784,6 +797,7 @@ impl CadIo {
                             "elevate_surface_degree" => "Select a standalone NURBS face. Enter 0 to keep the degree in that direction.",
                             "refit_nurbs_surface" => "Select a standalone NURBS face with four complete UV sides to reduce its control-point count.",
                             "elevate_curve_degree" => "Select curves to increase their degree while keeping their shape.",
+                            "refit_curves" => "Select curves to fit nonrational NURBS curves at the specified degree and tolerance.",
                             "remove_curve_knot" => "Select NURBS curves. The closest interior knot is removed if the curve stays within tolerance.",
                             "remove_surface_knots" => "Select a standalone NURBS face. The closest interior knots are removed within tolerance.",
                             "reorient_surface" => "Select a standalone NURBS face to change its UV directions or flip its normal.",
@@ -830,7 +844,7 @@ impl CadIo {
                                         "offset" => self.offset_tolerance,
                                         "join_surfaces" => self.join_tolerance,
                                         "loft" => self.loft_tolerance,
-                                        "refit_nurbs_surface" => self.refit_tolerance,
+                                        "refit_nurbs_surface" | "refit_curves" => self.refit_tolerance,
                                         "sweep_one" | "sweep_two" => self.sweep_tolerance,
                                         "cap_planar_holes" => self.cap_tolerance,
                                         "planar_srf" => 0.0000001,
@@ -902,6 +916,8 @@ impl CadIo {
                                         parameters["degree_v"] = json!(self.refit_degrees[1]);
                                     } else if operation == "elevate_curve_degree" {
                                         parameters["degree"] = json!(self.curve_degree);
+                                    } else if operation == "refit_curves" {
+                                        parameters["degree"] = json!(self.refit_curve_degree);
                                     } else if operation == "remove_curve_knot" {
                                         parameters["knot_parameter"] = json!(self.curve_knot_parameter);
                                         parameters["tolerance"] = json!(self.knot_tolerance);
@@ -928,7 +944,7 @@ impl CadIo {
                                         "extract_surfaces" => !self.extract_copy,
                                         "surface_control_point_grid" | "surface_through_point_grid" => !self.grid_keep_points,
                                         "transform_brep" => !self.transform_copy,
-                                        "insert_surface_knots" | "split_surface_at_isocurves" | "elevate_surface_degree" | "elevate_curve_degree"
+                                        "insert_surface_knots" | "split_surface_at_isocurves" | "elevate_surface_degree" | "elevate_curve_degree" | "refit_curves"
                                             | "remove_curve_knot" | "remove_surface_knots" | "reorient_surface" | "refit_nurbs_surface" => !self.refine_copy,
                                         "duplicate_edges" | "duplicate_borders" | "project_to_brep" | "split_surface_curves"
                                             | "make_brep_drawing" | "section_brep" | "contour_brep" | "planar_srf"
@@ -1056,6 +1072,9 @@ impl CadIo {
                     .metrics
                     .as_ref()
                     .map(|m| {
+                        if let Some(deviation) = m.get("curve_refit_deviation").and_then(Json::as_f64) {
+                            return format!(" Estimated maximum deviation {deviation:.3e} mm.");
+                        }
                         if let Some((before, after, deviation)) = m.get("surface_refit").and_then(|fit| {
                             Some((fit.get("before")?.as_u64()?, fit.get("after")?.as_u64()?, fit.get("deviation")?.as_f64()?))
                         }) {
