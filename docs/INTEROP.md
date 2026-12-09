@@ -156,6 +156,13 @@ Series 개수, Divide Curve 분할 수, NURBS 차수, List Item 인덱스에 실
   [Rhino Move](https://docs.mcneel.com/rhino/8/help/en-us/commands/move.htm),
   [Rhino Rotate3D](https://docs.mcneel.com/rhino/8/help/en-us/commands/rotate3d.htm),
   [Rhino Scale](https://docs.mcneel.com/rhino/8/help/en-us/commands/scale.htm)
+- **Measure B-reps**는 B-rep과 닫힌 평면 곡선의 면적·면적 중심, 닫힌 솔리드의
+  부피·부피 중심을 표시합니다. 여러 개를 선택하면 합계와 각 형상의 수치를 볼 수
+  있으며, **Add point**에서 선택 전체의 면적 중심이나 부피 중심에 점을 만들 수 있습니다.
+  [Rhino Area](https://docs.mcneel.com/rhino/8/help/en-us/commands/area.htm),
+  [Rhino Volume](https://docs.mcneel.com/rhino/8/help/en-us/commands/volume.htm),
+  [Rhino AreaCentroid](https://docs.mcneel.com/rhino/8/help/en-us/commands/areacentroid.htm),
+  [Rhino VolumeCentroid](https://docs.mcneel.com/rhino/8/help/en-us/commands/volumecentroid.htm)
 - **Boolean Union / Difference / Intersection:** 그래프에서 대상 형상을
   선택합니다. Difference는 위쪽, 같은 높이에서는 왼쪽 노드를 본체로 삼습니다.
 - **Trim with plane:** 평면 원점과 법선, 보존할 쪽을 지정합니다.

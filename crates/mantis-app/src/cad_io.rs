@@ -39,6 +39,23 @@ struct BridgeResponse {
     written: usize,
     #[serde(default)]
     metrics: Option<Json>,
+    #[serde(default)]
+    measurements: Option<BrepMeasurements>,
+}
+
+#[derive(Deserialize)]
+struct BrepMeasurements {
+    total: BrepMeasurement,
+    objects: Vec<BrepMeasurement>,
+}
+
+#[derive(Deserialize)]
+struct BrepMeasurement {
+    name: String,
+    area: f64,
+    area_centroid: Vec3,
+    volume: Option<f64>,
+    volume_centroid: Option<Vec3>,
 }
 
 enum Outcome {
@@ -89,6 +106,8 @@ pub struct CadIo {
     transform_angle: f64,
     transform_factors: [f64; 3],
     transform_copy: bool,
+    measure_centroid: usize,
+    measurements: Option<BrepMeasurements>,
     chamfer_distance: f64,
     offset_distance: f64,
     offset_tolerance: f64,
@@ -175,6 +194,8 @@ impl Default for CadIo {
             transform_angle: 45.,
             transform_factors: [1.; 3],
             transform_copy: false,
+            measure_centroid: 0,
+            measurements: None,
             chamfer_distance: 1.,
             offset_distance: 1.,
             offset_tolerance: 0.00001,
@@ -326,12 +347,14 @@ impl CadIo {
                             ("intersect_objects", "B-rep Intersect"), ("pull_to_brep", "Pull onto B-rep face"),
                             ("extract_isocurves", "Extract B-rep isocurves"), ("untrim_holes", "B-rep Untrim Holes"),
                             ("extract_surfaces", "Extract B-rep Surfaces"), ("pipe_curves", "B-rep Pipe"),
-                            ("cone", "B-rep Cone"), ("torus", "B-rep Torus"), ("transform_brep", "Transform B-reps")];
+                            ("cone", "B-rep Cone"), ("torus", "B-rep Torus"), ("transform_brep", "Transform B-reps"),
+                            ("measure_brep", "Measure B-reps")];
                         const SWEEP_TRANSITIONS: &[(&str, &str)] = &[
                             ("miter", "Miter"), ("round", "Round"), ("transformed", "Transformed")
                         ];
                         const ISO_DIRECTIONS: &[(&str, &str)] = &[("u", "U"), ("v", "V"), ("both", "U and V")];
                         const TRANSFORMS: &[(&str, &str)] = &[("move", "Move"), ("rotate", "Rotate 3D"), ("scale", "Scale")];
+                        const CENTROIDS: &[(&str, &str)] = &[("none", "No point"), ("area", "Area centroid"), ("volume", "Volume centroid")];
                         const DRAWING_VIEWS: &[&str] = &["Construction plane", "Top", "Front", "Right"];
                         egui::ComboBox::from_id_salt("brep_operation").selected_text(OPS[self.operation].1)
                             .show_ui(ui, |ui| { for (index, (_, label)) in OPS.iter().enumerate() {
@@ -420,6 +443,18 @@ impl CadIo {
                                 }
                             }
                             ui.checkbox(&mut self.transform_copy, "Keep original visible");
+                        }
+                        if operation == "measure_brep" {
+                            ui.horizontal(|ui| {
+                                ui.label("Add point");
+                                egui::ComboBox::from_id_salt("brep_measure_centroid")
+                                    .selected_text(CENTROIDS[self.measure_centroid].1)
+                                    .show_ui(ui, |ui| {
+                                        for (index, (_, label)) in CENTROIDS.iter().enumerate() {
+                                            ui.selectable_value(&mut self.measure_centroid, index, *label);
+                                        }
+                                    });
+                            });
                         }
                         if operation == "shell" {
                             ui.horizontal(|ui| {
@@ -639,9 +674,11 @@ impl CadIo {
                             "extract_surfaces" => "Select one B-rep. Turning off Copy faces separates the faces from the original.",
                             "pipe_curves" => "Select one or more rail curves to create pipes.",
                             "transform_brep" => "Select the B-reps to transform.",
+                            "measure_brep" => "Select B-reps or closed planar curves to measure.",
                             _ => "Creates an independent result with an exact B-rep and a mesh preview. Mesh inputs become faceted B-reps.",
                         });
-                        if ui.add_enabled(doc.editable(), egui::Button::new("Run B-rep operation")).clicked() {
+                        let can_run = doc.editable() || (operation == "measure_brep" && self.measure_centroid == 0);
+                        if ui.add_enabled(can_run, egui::Button::new("Run B-rep operation")).clicked() {
                             let mut owners = Vec::new();
                             let records = if primitive { Ok((Vec::new(), None)) }
                                 else if operation == "cap_planar_holes" {
@@ -716,6 +753,7 @@ impl CadIo {
                                         "major_radius":self.torus_major_radius, "minor_radius":self.torus_minor_radius,
                                         "transform":TRANSFORMS[self.transform_mode].0, "offset":xyz(self.transform_offset),
                                         "angle":self.transform_angle, "factors":xyz(self.transform_factors),
+                                        "centroid":CENTROIDS[self.measure_centroid].0,
                                         "distance":distance, "height":self.height,
                                         "tolerance":tolerance, "corner":if self.offset_round {"round"} else {"sharp"},
                                         "solid":create_solid, "ruled":self.loft_ruled, "both_sides":self.extrude_both_sides,
@@ -749,7 +787,7 @@ impl CadIo {
                                         "duplicate_edges" | "duplicate_borders" | "project_to_brep" | "split_surface_curves"
                                             | "make_brep_drawing" | "section_brep" | "contour_brep" | "planar_srf"
                                             | "intersect_objects" | "pull_to_brep" | "extract_isocurves" | "untrim_holes"
-                                            | "pipe_curves" => false,
+                                            | "pipe_curves" | "measure_brep" => false,
                                         _ => !primitive,
                                     };
                                     let hide = if !hide_input { Vec::new() } else if operation == "cap_planar_holes" {
@@ -771,6 +809,21 @@ impl CadIo {
                     });
                 }
                 if !self.status.is_empty() { ui.separator(); ui.label(&self.status); }
+                if let Some(measurements) = &self.measurements {
+                    egui::ScrollArea::vertical().id_salt("brep_measurements").max_height(190.).show(ui, |ui| {
+                        let total = (measurements.objects.len() > 1).then_some(&measurements.total);
+                        for measurement in total.into_iter().chain(&measurements.objects) {
+                            ui.strong(&measurement.name);
+                            let center = measurement.area_centroid;
+                            ui.label(format!("Area {:.6} mm² · Centroid ({:.6}, {:.6}, {:.6}) mm",
+                                measurement.area, center.x, center.y, center.z));
+                            if let (Some(volume), Some(center)) = (measurement.volume, measurement.volume_centroid) {
+                                ui.label(format!("Volume {:.6} mm³ · Centroid ({:.6}, {:.6}, {:.6}) mm",
+                                    volume, center.x, center.y, center.z));
+                            }
+                        }
+                    });
+                }
                 if !self.warnings.is_empty() {
                     egui::ScrollArea::vertical().max_height(160.).show(ui, |ui| {
                         for warning in &self.warnings { ui.colored_label(egui::Color32::from_rgb(230,190,95), warning); }
@@ -808,6 +861,7 @@ impl CadIo {
         });
         self.status = "Working…".into();
         self.warnings.clear();
+        self.measurements = None;
     }
 
     fn poll(&mut self, doc: &mut Document, workspace: &str) -> Option<BTreeSet<NodeId>> {
@@ -847,6 +901,11 @@ impl CadIo {
             }
             Ok(Outcome::Geometry(response)) => {
                 self.warnings = response.warnings;
+                self.measurements = response.measurements;
+                if response.objects.is_empty() && self.measurements.is_some() {
+                    self.status = "Measurement complete.".into();
+                    return None;
+                }
                 let summary = response
                     .metrics
                     .as_ref()

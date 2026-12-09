@@ -1432,6 +1432,37 @@ class CompatibilityTests(unittest.TestCase):
         with self.assertRaisesRegex(common.BridgeError, "Scale factors must be positive"):
             ocp.brep(dict(request, parameters=dict(request["parameters"], factors=p(1, 0, 1))))
 
+    def test_brep_measurement_reports_weighted_totals_and_a_volume_centroid_point(self):
+        first = self.box()
+        second = self.box(origin=p(10, 0, 0), size=p(1, 1, 1))
+        result = ocp.brep({"operation": "measure_brep", "objects": [first, second],
+                           "parameters": {"centroid": "volume"}})
+        first_row, second_row = result["measurements"]["objects"]
+        self.assertAlmostEqual(first_row["volume"], 24)
+        self.assertAlmostEqual(second_row["volume"], 1)
+        total = result["measurements"]["total"]
+        self.assertAlmostEqual(total["area"], 58)
+        self.assertAlmostEqual(total["volume"], 25)
+        self.assertLess(math.dist(common.xyz(total["area_centroid"]), (115 / 58, 81 / 58, 107 / 58)), 1e-10)
+        self.assertLess(math.dist(common.xyz(total["volume_centroid"]), (1.38, 1.46, 1.94)), 1e-10)
+        placed, = result["objects"]
+        self.assertEqual(placed["geometry"], {"kind": "point", "point": total["volume_centroid"]})
+
+    def test_brep_measurement_accepts_closed_planar_curves_and_unavailable_volume(self):
+        center = p(3, 4, 5)
+        plane = {"origin": center, "x_axis": p(1), "y_axis": p(0, 1)}
+        record = {"geometry": {"kind": "curve", "curve": {"Circle": {"radius": 2, "plane": plane}}}}
+        request = {"operation": "measure_brep", "objects": [record]}
+        result = ocp.brep(dict(request, parameters={"centroid": "area"}))
+        total = result["measurements"]["total"]
+        self.assertAlmostEqual(total["area"], 4 * math.pi)
+        self.assertNotIn("volume", total)
+        self.assertLess(math.dist(common.xyz(total["area_centroid"]), common.xyz(center)), 1e-10)
+        self.assertEqual(result["objects"][0]["geometry"]["point"], total["area_centroid"])
+        unavailable = ocp.brep(dict(request, parameters={"centroid": "volume"}))
+        self.assertEqual(unavailable["objects"], [])
+        self.assertTrue(any("no closed volume" in warning for warning in unavailable["warnings"]))
+
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
         bridge.export_3dm({"path": str(path), "objects": [self.box()]})
