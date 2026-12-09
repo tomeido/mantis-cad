@@ -174,6 +174,7 @@ pub struct CadIo {
     surface_match_continuity: usize,
     match_tangent_scale: f64,
     blend_tangent_scales: [f64; 2],
+    blend_surface_continuities: [usize; 2],
     grid_counts: [u32; 2],
     grid_degrees: [u32; 2],
     grid_keep_points: bool,
@@ -292,6 +293,7 @@ impl Default for CadIo {
             surface_match_continuity: 0,
             match_tangent_scale: 1.,
             blend_tangent_scales: [0.5; 2],
+            blend_surface_continuities: [1; 2],
             grid_counts: [4; 2],
             grid_degrees: [3; 2],
             grid_keep_points: true,
@@ -885,12 +887,21 @@ impl CadIo {
                             }
                             ui.checkbox(&mut self.reverse_surface_reference, "Reverse second boundary direction");
                             if operation == "blend_surface_boundaries" {
-                                ui.horizontal(|ui| {
-                                    for (label, scale) in ["First tangent scale", "Second tangent scale"].into_iter().zip(&mut self.blend_tangent_scales) {
+                                for (label, (continuity, scale)) in ["First continuity", "Second continuity"].into_iter()
+                                    .zip(self.blend_surface_continuities.iter_mut().zip(&mut self.blend_tangent_scales)) {
+                                    ui.horizontal(|ui| {
                                         ui.label(label);
-                                        ui.add(egui::DragValue::new(scale).range(0.000001..=1e6).speed(0.05));
-                                    }
-                                });
+                                        egui::ComboBox::from_id_salt(label).selected_text(SURFACE_MATCH_CONTINUITY[*continuity].1)
+                                            .show_ui(ui, |ui| {
+                                                for (index, (_, label)) in SURFACE_MATCH_CONTINUITY.iter().enumerate() {
+                                                    ui.selectable_value(continuity, index, *label);
+                                                }
+                                            });
+                                        ui.label("Tangent scale");
+                                        ui.add_enabled(*continuity != 0,
+                                            egui::DragValue::new(scale).range(0.000001..=1e6).speed(0.05));
+                                    });
+                                }
                             } else {
                                 ui.horizontal(|ui| {
                                     ui.label("Continuity");
@@ -1113,6 +1124,8 @@ impl CadIo {
                                         parameters["reverse_reference"] = json!(self.reverse_surface_reference);
                                         if operation == "blend_surface_boundaries" {
                                             parameters["tangent_scales"] = json!(self.blend_tangent_scales);
+                                            parameters["continuities"] = json!(self.blend_surface_continuities
+                                                .map(|continuity| SURFACE_MATCH_CONTINUITY[continuity].0));
                                         } else if self.surface_match_continuity != 0 {
                                             parameters["continuity"] = json!(SURFACE_MATCH_CONTINUITY[self.surface_match_continuity].0);
                                             parameters["tangent_scale"] = json!(self.match_tangent_scale);

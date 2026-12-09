@@ -2300,6 +2300,56 @@ class CompatibilityTests(unittest.TestCase):
         with self.assertRaisesRegex(common.BridgeError, "one tangent scale for each"):
             ocp.brep(dict(request, parameters={"tangent_scales": [.5]}))
 
+    def test_blend_surface_boundaries_supports_independent_curvature_continuity(self):
+        def patch(coordinates):
+            points = [{"geometry": {"kind": "point", "point": p(*xyz)}} for xyz in coordinates]
+            result = ocp.brep({"operation": "surface_control_point_grid", "objects": points,
+                               "parameters": {"counts": [3, 3], "degrees": [2, 2]}})
+            return ocp.standalone_nurbs_face(result["objects"], [], None, "Blend fixture")
+
+        face, first = patch([(x, y, .1 * x * x + .2 * y) for y in (0, 1, 2) for x in (0, 1.5, 3)])
+        first.InsertUKnot(.38, 1, 0, False)
+        first.SetPole(first.NbUPoles(), 2, first.Pole(first.NbUPoles(), 2), .97)
+        source = ocp.shape_record(ocp.refined_nurbs_face(face, first), "First patch")
+        face, second = patch([(6 + d, y, .4 + .3 * d - .08 * d * d + .15 * y)
+                              for d in (0, 1, 2) for y in (2, 1, 0)])
+        second.InsertVKnot(.23, 1, 0, False)
+        second.SetPole(2, 1, second.Pole(2, 1), .96)
+        target = ocp.shape_record(ocp.refined_nurbs_face(face, second), "Second patch")
+
+        def derivatives(surface, u, v):
+            point = ocp.gp_Pnt()
+            vectors = [ocp.gp_Vec() for _ in range(5)]
+            surface.D2(u, v, point, *vectors)
+            return point, *vectors
+
+        for each, degree in [(["curvature", "curvature"], 5), (["position", "curvature"], 3),
+                             (["position", "position"], 1)]:
+            request = {"operation": "blend_surface_boundaries", "objects": [source, target],
+                       "parameters": {"moving_side": "u_max", "reference_side": "v_min",
+                                      "reverse_reference": True, "continuities": each,
+                                      "tangent_scales": [.39, .56]}}
+            result = ocp.brep(request)
+            path = self.root / f"surface-blend-degree-{degree}.3dm"
+            bridge.export_3dm({"path": str(path), "objects": result["objects"]})
+            imported = bridge.import_3dm({"path": str(path)})
+            _, blend = ocp.standalone_nurbs_face(imported["objects"], [], imported["document"], "Reopened blend")
+            self.assertEqual(blend.UDegree(), degree)
+            for step in range(21):
+                t = step / 20
+                start, start_du, _, start_duu, _, _ = derivatives(blend, 0, t)
+                end, end_du, _, end_duu, _, _ = derivatives(blend, 1, t)
+                a, du, _, duu, _, _ = derivatives(first, 1, t)
+                b, _, dv, _, dvv, _ = derivatives(second, 1 - t, 0)
+                self.assertLess(start.Distance(a), 1e-10)
+                self.assertLess(end.Distance(b), 1e-10)
+                if each[0] == "curvature":
+                    self.assertLess(start_du.Subtracted(du.Multiplied(.39)).Magnitude(), 1e-9)
+                    self.assertLess(start_duu.Subtracted(duu.Multiplied(.39 ** 2)).Magnitude(), 1e-8)
+                if each[1] == "curvature":
+                    self.assertLess(end_du.Subtracted(dv.Multiplied(.56)).Magnitude(), 1e-9)
+                    self.assertLess(end_duu.Subtracted(dvv.Multiplied(.56 ** 2)).Magnitude(), 1e-8)
+
     def test_fillet_adjacent_surfaces_creates_exact_rounded_patch_and_joined_step(self):
         def face(corners):
             points = [{"geometry": {"kind": "point", "point": p(*xyz)}} for xyz in corners]
