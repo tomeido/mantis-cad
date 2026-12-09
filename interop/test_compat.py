@@ -625,6 +625,42 @@ class CompatibilityTests(unittest.TestCase):
         with self.assertRaisesRegex(common.BridgeError, "nonzero sweep"):
             ocp.brep(dict(request, parameters={"sweep_angle": 0}))
 
+    def test_brep_sweep_one_rail_connects_multiple_sections_and_round_trips_step(self):
+        rail = {"geometry": {"kind": "curve", "curve": {"Line": {"a": p(), "b": p(0, 0, 6)}}}}
+        profiles = []
+        for radius, z in ((2, 0), (1, 6)):
+            circle = rhino.Circle(rhino.Point3d(0, 0, z), radius)
+            curve = bridge.curve_from_rhino(rhino.NurbsCurve.CreateFromCircle(circle))
+            profiles.append({"geometry": {"kind": "curve", "curve": curve}})
+        request = {"operation": "sweep_one", "objects": [rail, *profiles]}
+        result = ocp.brep(dict(request, parameters={"solid": True}))
+        self.assertEqual(len(result["objects"]), 1)
+        self.assertEqual(result["objects"][0]["source"]["format"], "ocp-brep")
+        self.assertAlmostEqual(result["metrics"]["volume"], 14 * math.pi, places=5)
+        target = self.root / "one-rail-sweep.step"
+        ocp.export_step({"path": str(target), "objects": result["objects"]})
+        imported = ocp.import_step({"path": str(target)})
+        self.assertAlmostEqual(imported["metrics"]["volume"], 14 * math.pi, places=5)
+        tip = {"geometry": {"kind": "point", "point": p(0, 0, 6)}}
+        tapered = ocp.brep(dict(request, objects=[rail, profiles[0], tip], parameters={"solid": True}))
+        self.assertAlmostEqual(tapered["metrics"]["volume"], 8 * math.pi, places=5)
+
+    def test_brep_sweep_one_rail_keeps_a_fixed_frame_on_a_curved_rail(self):
+        middle = rhino.Point3d(5 / math.sqrt(2), 5 / math.sqrt(2), 0)
+        start = rhino.Point3d(5, 0, 0)
+        arc = rhino.Arc(start, middle, rhino.Point3d(0, 5, 0))
+        rail = {"geometry": {"kind": "curve", "curve": bridge.curve_from_rhino(
+            rhino.NurbsCurve.CreateFromArc(arc))}}
+        circle = rhino.Circle(1)
+        circle.Plane = rhino.Plane(start, rhino.Vector3d(1, 0, 0), rhino.Vector3d(0, 0, 1))
+        profile = {"geometry": {"kind": "curve", "curve": bridge.curve_from_rhino(
+            rhino.NurbsCurve.CreateFromCircle(circle))}}
+        request = {"operation": "sweep_one", "objects": [rail, profile]}
+        result = ocp.brep(dict(request, parameters={"solid": True, "fixed_axis": p(0, 0, 1)}))
+        self.assertAlmostEqual(result["metrics"]["volume"], 5 * math.pi ** 2 / 2, places=4)
+        with self.assertRaisesRegex(common.BridgeError, "corner transition"):
+            ocp.brep(dict(request, parameters={"transition": "invalid"}))
+
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
         bridge.export_3dm({"path": str(path), "objects": [self.box()]})

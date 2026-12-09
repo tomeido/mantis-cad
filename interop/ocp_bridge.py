@@ -12,15 +12,17 @@ from OCP.BRepAlgoAPI import (BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fu
 from OCP.BRepBuilderAPI import (BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace,
                                BRepBuilderAPI_MakePolygon, BRepBuilderAPI_MakeSolid,
                                BRepBuilderAPI_MakeVertex, BRepBuilderAPI_MakeWire,
-                               BRepBuilderAPI_Sewing, BRepBuilderAPI_Transform)
+                               BRepBuilderAPI_RightCorner, BRepBuilderAPI_RoundCorner,
+                               BRepBuilderAPI_Sewing, BRepBuilderAPI_Transform,
+                               BRepBuilderAPI_Transformed)
 from OCP.BRepCheck import BRepCheck_Analyzer
 from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer, BRepFilletAPI_MakeFillet
 from OCP.BRepGProp import BRepGProp
 from OCP.BRepLib import BRepLib
 from OCP.BRepMesh import BRepMesh_IncrementalMesh
 from OCP.BRepOffset import BRepOffset_Skin
-from OCP.BRepOffsetAPI import (BRepOffsetAPI_MakeOffsetShape, BRepOffsetAPI_MakeThickSolid,
-                               BRepOffsetAPI_ThruSections)
+from OCP.BRepOffsetAPI import (BRepOffsetAPI_MakeOffsetShape, BRepOffsetAPI_MakePipeShell,
+                               BRepOffsetAPI_MakeThickSolid, BRepOffsetAPI_ThruSections)
 from OCP.BRepPrimAPI import (BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder,
                             BRepPrimAPI_MakeHalfSpace, BRepPrimAPI_MakePrism,
                             BRepPrimAPI_MakeRevol, BRepPrimAPI_MakeSphere)
@@ -660,6 +662,58 @@ def revolve_curves(inputs, parameters, warnings, document):
     return {"objects": objects, "warnings": warnings, "metrics": metrics(result)}
 
 
+def sweep_one_rail(inputs, parameters, warnings, document):
+    import rhino_bridge
+    if not 2 <= len(inputs) <= 64:
+        raise BridgeError("Sweep1 requires one rail and 1–63 ordered profiles")
+    rail = inputs[0]["geometry"]
+    if rail.get("kind") != "curve":
+        raise BridgeError("The first selected Sweep1 input must be a rail curve")
+    tolerance = number(parameters.get("tolerance", 1e-5), "sweep tolerance", positive=True)
+    solid = parameters.get("solid", False)
+    perpendicular = parameters.get("perpendicular", False)
+    if type(solid) is not bool or type(perpendicular) is not bool:
+        raise BridgeError("Sweep solid and perpendicular options must be boolean")
+    transitions = {"miter": BRepBuilderAPI_RightCorner, "round": BRepBuilderAPI_RoundCorner,
+                   "transformed": BRepBuilderAPI_Transformed}
+    transition = parameters.get("transition", "miter")
+    if not isinstance(transition, str) or transition not in transitions:
+        raise BridgeError("Sweep corner transition must be miter, round, or transformed")
+    scale = rhino_bridge.unit_scale_to_mm(document, warnings)
+    builder = BRepOffsetAPI_MakePipeShell(curve_wire(rail["curve"], scale))
+    fixed_axis = parameters.get("fixed_axis")
+    builder.SetMode(False if fixed_axis is None else gp_Dir(*xyz(vector(fixed_axis))))
+    builder.SetTransitionMode(transitions[transition])
+    builder.SetTolerance(tolerance, tolerance)
+
+    closed = None
+    for index, record in enumerate(inputs[1:], 1):
+        geometry = record["geometry"]
+        kind = geometry.get("kind")
+        if kind == "point" and index in (1, len(inputs) - 1):
+            position = gp_Pnt(*(value * scale for value in xyz(geometry["point"])))
+            builder.Add(BRepBuilderAPI_MakeVertex(position).Vertex())
+        elif kind == "curve":
+            wire = curve_wire(geometry["curve"], scale)
+            wire_closed = BRep_Tool.IsClosed_s(wire)
+            if closed is not None and closed != wire_closed:
+                raise BridgeError("Sweep profiles must all be open or all be closed")
+            closed = wire_closed
+            builder.Add(wire, False, perpendicular)
+        else:
+            raise BridgeError("Sweep1 needs profile curves and optional points at either end")
+    if closed is None or not builder.IsReady():
+        raise BridgeError("Sweep1 needs a profile curve")
+    if solid and not closed:
+        raise BridgeError("A capped sweep requires closed profile curves")
+    builder.Build()
+    if not builder.IsDone():
+        raise BridgeError("OpenCascade could not sweep the selected profiles along the rail")
+    if solid and not builder.MakeSolid():
+        raise BridgeError("OpenCascade could not cap the sweep")
+    return valid(builder.Shape())
+
+
 def brep(request):
     operation = request.get("operation")
     parameters = request.get("parameters") or {}
@@ -699,6 +753,8 @@ def brep(request):
         return extrude_curves(inputs, parameters, warnings, request.get("document"))
     elif operation == "revolve_curve":
         return revolve_curves(inputs, parameters, warnings, request.get("document"))
+    elif operation == "sweep_one":
+        shape = sweep_one_rail(inputs, parameters, warnings, request.get("document"))
     elif operation in ("trim", "split_plane"):
         if len(inputs) != 1:
             raise BridgeError("Plane trim requires one object" if operation == "trim" else "Plane split requires one closed solid")
