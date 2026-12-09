@@ -27,7 +27,19 @@ pub fn check_mesh(mesh: &Mesh, tolerance: f64) -> Result<MeshCheck, String> {
             "Mesh Check supports up to {MAX_TRIANGLES} triangles and {max_vertices} vertices."
         ));
     }
+    inspect_mesh(mesh, Weld::new(tolerance))
+}
 
+/// Inspect loaded mesh topology at its full resolution for object selection.
+pub fn check_mesh_topology(mesh: &Mesh, tolerance: f64) -> Result<MeshCheck, String> {
+    tolerance_valid(tolerance)?;
+    inspect_mesh(
+        mesh,
+        Weld::with_vertex_limit(tolerance, mesh.vertex_count()),
+    )
+}
+
+fn inspect_mesh(mesh: &Mesh, mut weld: Weld) -> Result<MeshCheck, String> {
     let mut counters = MeshCheck {
         vertices: mesh.vertex_count(),
         triangles: mesh.triangle_count(),
@@ -35,7 +47,6 @@ pub fn check_mesh(mesh: &Mesh, tolerance: f64) -> Result<MeshCheck, String> {
         missing_normals: mesh.normals.len() != mesh.vertex_count(),
         ..Default::default()
     };
-    let mut weld = Weld::new(tolerance);
     let mut vertices = Vec::with_capacity(mesh.positions.len());
     for &point in &mesh.positions {
         let vertex = if point.is_finite()
@@ -59,7 +70,7 @@ pub fn check_mesh(mesh: &Mesh, tolerance: f64) -> Result<MeshCheck, String> {
             continue;
         };
         let [origin, left, right] = [a, b, c].map(|index| weld.points[index as usize]);
-        if (left - origin).cross(right - origin).length() <= tolerance * tolerance {
+        if (left - origin).cross(right - origin).length() <= weld.tolerance * weld.tolerance {
             counters.degenerate_triangles += 1;
             continue;
         }
@@ -90,6 +101,17 @@ pub fn check_mesh(mesh: &Mesh, tolerance: f64) -> Result<MeshCheck, String> {
 mod tests {
     use super::*;
     use crate::{Plane, Vec3};
+
+    #[test]
+    fn topology_selection_can_inspect_loaded_meshes_above_the_diagnostic_limit() {
+        let mut mesh = Mesh::box_mesh(&Plane::world_xy(), 2.0, 2.0, 2.0);
+        mesh.positions.resize(MAX_TRIANGLES + 1, Vec3::ZERO);
+        assert!(check_mesh(&mesh, 1e-7).is_err());
+        let report = check_mesh_topology(&mesh, 1e-7).unwrap();
+        assert_eq!(report.triangles, 12);
+        assert_eq!(report.boundary_edges, 0);
+        assert_eq!(report.non_manifold_edges, 0);
+    }
 
     #[test]
     fn finds_bad_faces_and_edges_without_counting_flat_shading_seams() {

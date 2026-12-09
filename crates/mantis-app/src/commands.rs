@@ -690,6 +690,9 @@ const VIEW_COMMANDS: &[CommandSpec] = &[
     CommandSpec { name: "SelOpenCrv", component: "", example: "SelOpenCrv", help: "Select visible open curves." },
     CommandSpec { name: "SelClosedCrv", component: "", example: "SelClosedCrv", help: "Select visible closed curves." },
     CommandSpec { name: "SelMesh", component: "", example: "SelMesh", help: "Select visible meshes." },
+    CommandSpec { name: "SelOpenMesh", component: "", example: "SelOpenMesh", help: "Select visible meshes with open boundary edges." },
+    CommandSpec { name: "SelClosedMesh", component: "", example: "SelClosedMesh", help: "Select visible meshes with no open boundary edges." },
+    CommandSpec { name: "SelNonManifold", component: "", example: "SelNonManifold", help: "Select visible meshes with edges shared by more than two faces." },
     CommandSpec { name: "SelPt", component: "", example: "SelPt", help: "Select visible points." },
     CommandSpec {
         name: "Hide", component: "", example: "Hide",
@@ -1055,6 +1058,9 @@ impl CommandPalette {
                             | "SelOpenCrv"
                             | "SelClosedCrv"
                             | "SelMesh"
+                            | "SelOpenMesh"
+                            | "SelClosedMesh"
+                            | "SelNonManifold"
                             | "SelPt"
                     ) =>
                 {
