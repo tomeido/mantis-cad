@@ -25,6 +25,8 @@ mod interpolation;
 pub use interpolation::KnotSpacing;
 #[path = "curve_rebuild.rs"]
 mod rebuild;
+#[path = "curve_reduce_polyline.rs"]
+mod reduce_polyline;
 #[path = "curve_trim.rs"]
 mod trim;
 pub use intersection::{curve_intersections, CurveIntersection};
