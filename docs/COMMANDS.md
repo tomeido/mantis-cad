@@ -373,6 +373,8 @@ XZ, YZ, XY에 해당하는 평면을 사용합니다.
 인스턴스를 배치하고 월드 Z축 회전과 균일 배율을 적용합니다.
 정의에 연결된 원본을 편집하면 기존 인스턴스에도 반영됩니다.
 `BlockManager`에서 블록 정의의 이름을 바꾸면 연결된 인스턴스의 이름도 바뀝니다.
+MantisCAD에서 만든 블록을 `.3dm`으로 내보내면 Rhino의 블록 정의와 인스턴스로
+저장됩니다. 삽입 위치, 회전, 배율과 인스턴스 레이어가 함께 저장됩니다.
 [Rhino Block 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/block.htm)
 
 `JoinCopy`는 원래 곡선이나 메시의 미리보기도 남깁니다. `SplitDisjointMesh`는 공차 안에서

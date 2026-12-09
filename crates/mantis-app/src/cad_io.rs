@@ -1,6 +1,7 @@
 //! Native CAD exchange and optional exact B-rep engine. Workers never mutate
 //! the document: a successful response is validated and inserted as one edit.
 
+mod block_export;
 mod model_layers;
 
 use crate::viewport::layers;
@@ -481,6 +482,7 @@ enum ExportPayload {
         objects: Vec<GeometryRecord>,
         document: Option<Json>,
         layers: BTreeMap<String, ExportLayer>,
+        blocks: block_export::Blocks,
     },
 }
 
@@ -496,12 +498,13 @@ fn prepare_geometry_export(
     rhino: bool,
 ) -> Result<ExportPayload, String> {
     let mut layers = BTreeMap::new();
-    let (objects, document) =
+    let (objects, document, blocks) =
         collect_geometry_records(doc, selected, rhino.then_some(&mut layers))?;
     Ok(ExportPayload::Geometry {
         objects,
         document,
         layers,
+        blocks,
     })
 }
 
@@ -539,6 +542,7 @@ fn export_file(
                 objects,
                 document,
                 layers,
+                blocks,
             },
         ) => {
             let r = bridge(
@@ -547,7 +551,7 @@ fn export_file(
                 } else {
                     "export_step"
                 },
-                json!({"path":path,"objects":objects,"document":document,"layer_styles":layers,"overwrite":false}),
+                json!({"path":path,"objects":objects,"document":document,"layer_styles":layers,"blocks":blocks,"overwrite":false}),
                 cancel,
             )?;
             Ok(Outcome::Export(
@@ -713,14 +717,15 @@ fn collect_records(
     doc: &mut Document,
     selected: Option<&BTreeSet<NodeId>>,
 ) -> Result<(Vec<GeometryRecord>, Option<Json>), String> {
-    collect_geometry_records(doc, selected, None)
+    let (objects, document, _) = collect_geometry_records(doc, selected, None)?;
+    Ok((objects, document))
 }
 
 fn collect_geometry_records(
     doc: &mut Document,
     selected: Option<&BTreeSet<NodeId>>,
     mut layer_styles: Option<&mut BTreeMap<String, ExportLayer>>,
-) -> Result<(Vec<GeometryRecord>, Option<Json>), String> {
+) -> Result<(Vec<GeometryRecord>, Option<Json>, block_export::Blocks), String> {
     doc.evaluate();
     if selected.is_some_and(BTreeSet::is_empty) {
         return Err("Select geometry nodes first, or turn off Selected geometry only.".into());
@@ -743,6 +748,14 @@ fn collect_geometry_records(
             .then(a.id.cmp(&b.id))
     });
     let mut objects = Vec::new();
+    let mut blocks = block_export::Blocks::default();
+    let connections: Option<block_export::Connections> = layer_styles.is_some().then(|| {
+        graph
+            .edges
+            .iter()
+            .map(|edge| (edge.to, edge.from))
+            .collect()
+    });
     let mut budget = MAX_IO;
     let document_text = inherited_document(graph, nodes.iter().map(|n| n.id))?;
     let document = document_text
@@ -767,20 +780,27 @@ fn collect_geometry_records(
             continue;
         }
         let start = objects.len();
+        let mut placement = if let Some(connections) = &connections {
+            blocks.placement(doc, graph, node, connections, &mut budget)?
+        } else {
+            None
+        };
         let imported = (node.type_name == "imported_geometry")
             .then(|| node.params.get("data").and_then(ParamValue::as_text))
             .flatten();
         if let Some(data) = imported {
             spend_geometry(&mut budget, data.len())?;
             objects.push(GeometryRecord::from_json(data)?);
-        } else if let Some(values) = doc.last_eval.outputs.get(&node.id) {
-            for value in values {
-                collect_value(value, &node.type_name, &mut objects, &mut budget, 0)?;
+        } else if placement.is_none() {
+            if let Some(values) = doc.last_eval.outputs.get(&node.id) {
+                for value in values {
+                    collect_value(value, &node.type_name, &mut objects, &mut budget, 0)?;
+                }
             }
         }
         if let Some(styles) = layer_styles
             .as_deref_mut()
-            .filter(|_| objects.len() > start)
+            .filter(|_| objects.len() > start || placement.is_some())
         {
             if node.params.contains_key(layers::LAYER_MEMBERSHIP) {
                 let label = if let Some(layer) = layers::membership(graph, node) {
@@ -810,20 +830,29 @@ fn collect_geometry_records(
                 for object in &mut objects[start..] {
                     object.layer.clone_from(&label);
                 }
+                if let Some(placement) = &mut placement {
+                    placement.layer = label;
+                }
             }
         }
+        if let Some(placement) = placement {
+            blocks.placements.push(placement);
+        }
     }
-    if objects.is_empty() {
+    if objects.is_empty() && blocks.placements.is_empty() {
         return Err("No geometry to export or operate on.".into());
     }
     let mut bytes = 0usize;
-    for record in &objects {
+    for record in objects
+        .iter()
+        .chain(blocks.definitions.values().flat_map(|block| &block.members))
+    {
         bytes += record.to_json()?.len();
         if bytes > MAX_IO {
             return Err("Selected geometry exceeds 64 MiB.".into());
         }
     }
-    Ok((objects, document))
+    Ok((objects, document, blocks))
 }
 
 /// Units and definition tables follow geometry through ordinary graph
@@ -1180,6 +1209,50 @@ mod tests {
         }
     }
     #[test]
+    fn rhino_export_shares_authored_block_definitions_and_retains_placements() {
+        let mut d =
+            Document::new(Identity::from_secret_hex("block export", &"31".repeat(32)).unwrap());
+        let run = |doc: &mut Document, selected: &BTreeSet<NodeId>, command| {
+            crate::commands::execute(doc, selected, command)
+                .unwrap()
+                .selection
+        };
+        let empty = BTreeSet::new();
+        let source = run(&mut d, &empty, "Line 1 2 0 3 2 0");
+        let initial = run(&mut d, &source, "Block 1 2 0 Bracket");
+        let inserted = run(&mut d, &empty, "Insert 11 2 0 Bracket Rotation=90 Scale=2");
+        let selected: BTreeSet<_> = initial.union(&inserted).copied().collect();
+        let ExportPayload::Geometry {
+            objects, blocks, ..
+        } = prepare_geometry_export(&mut d, Some(&selected), true).unwrap()
+        else {
+            panic!("expected geometry export")
+        };
+        assert!(objects.is_empty());
+        assert_eq!(blocks.definitions.len(), 1);
+        assert_eq!(blocks.definitions.values().next().unwrap().members.len(), 1);
+        let blocks_json = serde_json::to_value(blocks).unwrap();
+        let placements = blocks_json["placements"].as_array().unwrap();
+        assert_eq!(placements.len(), 2);
+        assert_eq!(placements[0]["definition"], placements[1]["definition"]);
+        let placement = placements
+            .iter()
+            .find(|item| item["transform"][3][0] == 11.0)
+            .unwrap();
+        assert_eq!(placement["transform"][3][1], 2.0);
+        assert_eq!(placement["transform"][0][1], 2.0);
+
+        let ExportPayload::Geometry {
+            objects, blocks, ..
+        } = prepare_geometry_export(&mut d, Some(&selected), false).unwrap()
+        else {
+            panic!("expected geometry export")
+        };
+        assert_eq!(objects.len(), 2);
+        assert!(blocks.placements.is_empty());
+    }
+
+    #[test]
     fn rhino_export_uses_the_model_layer_without_rewriting_the_archived_object() {
         let mut d = doc();
         let source = record();
@@ -1255,6 +1328,7 @@ mod tests {
             objects,
             document,
             layers: styles,
+            ..
         } = prepare_geometry_export(&mut d, None, true).unwrap()
         else {
             panic!("expected a geometry export");
