@@ -333,10 +333,8 @@ impl CadIo {
     ) -> Option<BTreeSet<NodeId>> {
         let mut new_selection = self.poll(doc, workspace);
         if let Some(path) = ctx.input(|i| i.raw.dropped_files.iter().find_map(|f| f.path.clone())) {
-            if matches!(
-                extension(&path).as_str(),
-                "3dm" | "gh" | "ghx" | "step" | "stp"
-            ) {
+            let ext = extension(&path);
+            if matches!(ext.as_str(), "gh" | "ghx") || geometry_file_commands(&ext).is_some() {
                 self.import_path = path.to_string_lossy().into();
                 self.tab = 0;
                 self.open = true;
@@ -362,7 +360,7 @@ impl CadIo {
                 let idle = self.job.is_none();
                 ui.add_enabled_ui(idle, |ui| match self.tab {
                     0 => {
-                        ui.label("Open Rhino .3dm, Grasshopper .gh/.ghx or STEP files.");
+                        ui.label("Open Rhino .3dm, Grasshopper .gh/.ghx, STEP or IGES files.");
                         ui.label("File path (you can also drop a file onto the window)");
                         ui.add(egui::TextEdit::singleline(&mut self.import_path).desired_width(f32::INFINITY));
                         ui.weak("Supported objects and connections are added to this workspace. Import is one Undo step.");
@@ -372,9 +370,9 @@ impl CadIo {
                         }
                     }
                     1 => {
-                        ui.label("Save .3dm, .ghx, .gh or .step by entering the matching extension.");
+                        ui.label("Use a .3dm, .ghx, .gh, .step or .igs filename.");
                         ui.add(egui::TextEdit::singleline(&mut self.export_path).desired_width(f32::INFINITY));
-                        ui.checkbox(&mut self.selected_only, "Selected geometry only (.3dm / STEP)");
+                        ui.checkbox(&mut self.selected_only, "Selected geometry only (.3dm / STEP / IGES)");
                         ui.weak("Grasshopper export includes the graph. Unsupported nodes are reported. Existing files are protected.");
                         if ui.button("Export file").clicked() {
                             let path = PathBuf::from(self.export_path.trim());
@@ -1423,6 +1421,16 @@ fn extension(path: &Path) -> String {
         .to_string_lossy()
         .to_ascii_lowercase()
 }
+
+fn geometry_file_commands(extension: &str) -> Option<[&'static str; 2]> {
+    match extension {
+        "3dm" => Some(["import_3dm", "export_3dm"]),
+        "step" | "stp" => Some(["import_step", "export_step"]),
+        "igs" | "iges" => Some(["import_iges", "export_iges"]),
+        _ => None,
+    }
+}
+
 fn default_export_path() -> String {
     let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
     let base = home.map(PathBuf::from).unwrap_or_default();
@@ -1471,17 +1479,11 @@ fn import_file(path: &Path, cancel: Arc<AtomicBool>) -> Result<Outcome, String> 
                 String::from_utf8(xml).map_err(|_| "GH archive converter returned invalid XML.")?;
             grasshopper::import_ghx(&xml).map(Outcome::Graph)
         }
-        "3dm" | "step" | "stp" => bridge(
-            if ext == "3dm" {
-                "import_3dm"
-            } else {
-                "import_step"
-            },
-            json!({"path":path}),
-            cancel,
-        )
-        .map(Outcome::Geometry),
-        _ => Err("Choose a .3dm, .gh, .ghx, .step or .stp file.".into()),
+        ext => {
+            let [import, _] = geometry_file_commands(ext)
+                .ok_or("Choose a Rhino, Grasshopper, STEP or IGES file.")?;
+            bridge(import, json!({"path":path}), cancel).map(Outcome::Geometry)
+        }
     }
 }
 
@@ -1546,7 +1548,7 @@ fn export_file(
             ))
         }
         (
-            ext @ ("3dm" | "step" | "stp"),
+            ext,
             ExportPayload::Geometry {
                 objects,
                 document,
@@ -1554,12 +1556,10 @@ fn export_file(
                 blocks,
             },
         ) => {
+            let [_, export] = geometry_file_commands(ext)
+                .ok_or("Use a .3dm, .step, .stp, .igs or .iges filename.")?;
             let r = bridge(
-                if ext == "3dm" {
-                    "export_3dm"
-                } else {
-                    "export_step"
-                },
+                export,
                 json!({"path":path,"objects":objects,"document":document,"layer_styles":layers,"blocks":blocks,"overwrite":false}),
                 cancel,
             )?;
@@ -1568,7 +1568,7 @@ fn export_file(
                 r.warnings,
             ))
         }
-        _ => Err("Use a .3dm, .ghx, .gh or .step filename.".into()),
+        _ => Err("Use a .ghx or .gh filename for a Grasshopper graph.".into()),
     }
 }
 
@@ -1609,7 +1609,7 @@ fn addon_roots() -> Vec<PathBuf> {
 
 fn bridge(action: &str, request: Json, cancel: Arc<AtomicBool>) -> Result<BridgeResponse, String> {
     let root = addon_roots().into_iter().find(|root| root.join("compat.py").is_file())
-        .ok_or("Install the optional CAD compatibility pack to open .3dm/STEP files and run B-rep operations. See docs/INTEROP.md.")?;
+        .ok_or("Install the optional CAD compatibility pack for Rhino, STEP, IGES and B-rep operations. See docs/INTEROP.md.")?;
     let python = std::env::var_os("MANTIS_COMPAT_PYTHON").map(PathBuf::from).or_else(|| {
         ["python/python.exe", ".venv/bin/python", ".venv/Scripts/python.exe"]
             .iter().map(|p| root.join(p)).find(|p| p.is_file())
