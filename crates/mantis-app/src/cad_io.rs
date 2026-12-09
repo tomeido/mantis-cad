@@ -120,6 +120,8 @@ pub struct CadIo {
     iso_ignore_trims: bool,
     untrim_holes: String,
     untrim_keep_curves: bool,
+    extract_faces: String,
+    extract_copy: bool,
     drawing_view: usize,
     drawing_hidden: bool,
     drawing_tangent: bool,
@@ -189,6 +191,8 @@ impl Default for CadIo {
             iso_ignore_trims: false,
             untrim_holes: String::new(),
             untrim_keep_curves: false,
+            extract_faces: "0".into(),
+            extract_copy: true,
             drawing_view: 0,
             drawing_hidden: false,
             drawing_tangent: false,
@@ -290,7 +294,8 @@ impl CadIo {
                             ("section_brep", "B-rep Section"), ("contour_brep", "B-rep Contour"),
                             ("sweep_two", "B-rep Sweep 2 Rails"), ("planar_srf", "B-rep Planar Surface"),
                             ("intersect_objects", "B-rep Intersect"), ("pull_to_brep", "Pull onto B-rep face"),
-                            ("extract_isocurves", "Extract B-rep isocurves"), ("untrim_holes", "B-rep Untrim Holes")];
+                            ("extract_isocurves", "Extract B-rep isocurves"), ("untrim_holes", "B-rep Untrim Holes"),
+                            ("extract_surfaces", "Extract B-rep Surfaces")];
                         const SWEEP_TRANSITIONS: &[(&str, &str)] = &[
                             ("miter", "Miter"), ("round", "Round"), ("transformed", "Transformed")
                         ];
@@ -506,6 +511,11 @@ impl CadIo {
                             ui.add(egui::TextEdit::singleline(&mut self.untrim_holes).hint_text("0, 1"));
                             ui.checkbox(&mut self.untrim_keep_curves, "Keep removed trim curves");
                         }
+                        if operation == "extract_surfaces" {
+                            ui.label("Face indices (0-based, empty for all)");
+                            ui.add(egui::TextEdit::singleline(&mut self.extract_faces).hint_text("0, 1"));
+                            ui.checkbox(&mut self.extract_copy, "Copy faces");
+                        }
                         ui.weak(match operation {
                             "duplicate_edges" => "Copies the edges of one object as editable curves.",
                             "duplicate_borders" => "Copies the free boundaries of the selected B-reps as editable curves.",
@@ -518,6 +528,7 @@ impl CadIo {
                             "pull_to_brep" => "Select source points or curves and one target B-rep.",
                             "extract_isocurves" => "Select one B-rep. The curves follow the selected face's UV directions.",
                             "untrim_holes" => "Select one B-rep to create a face with selected holes removed.",
+                            "extract_surfaces" => "Select one B-rep. Turning off Copy faces separates the faces from the original.",
                             _ => "Creates an independent result with an exact B-rep and a mesh preview. Mesh inputs become faceted B-reps.",
                         });
                         if ui.add_enabled(doc.editable(), egui::Button::new("Run B-rep operation")).clicked() {
@@ -532,6 +543,7 @@ impl CadIo {
                                 "fillet" | "chamfer" | "duplicate_edges" => parse_indices(&self.edges, "edge"),
                                 "shell" => parse_indices(&self.shell_faces, "face"),
                                 "untrim_holes" => parse_indices(&self.untrim_holes, "hole"),
+                                "extract_surfaces" => parse_indices(&self.extract_faces, "face"),
                                 _ => Ok(Vec::new()),
                             };
                             match records.and_then(|r| indices.map(|e| (r, e))).and_then(|(r,e)| graph_revision(&doc.graph).map(|rev| (r,e,rev))) {
@@ -542,7 +554,7 @@ impl CadIo {
                                         _ => self.chamfer_distance,
                                     };
                                     let index_key = match operation {
-                                        "shell" => "faces",
+                                        "shell" | "extract_surfaces" => "faces",
                                         "untrim_holes" => "holes",
                                         _ => "edges",
                                     };
@@ -598,6 +610,7 @@ impl CadIo {
                                         "iso_direction":ISO_DIRECTIONS[self.iso_direction].0, "u":self.iso_u, "v":self.iso_v,
                                         "ignore_trims":self.iso_ignore_trims,
                                         "keep_trim_curves":self.untrim_keep_curves,
+                                        "copy":self.extract_copy,
                                         "keep":if self.keep_positive {"positive"} else {"negative"}, (index_key):indices});
                                     let request = json!({"operation":operation,"objects":objects,"document":document,"parameters":parameters});
                                     let hide_input = match operation {
@@ -609,6 +622,7 @@ impl CadIo {
                                         "revolve_curve" => !self.revolve_keep_input,
                                         "sweep_one" | "sweep_two" => !self.sweep_keep_input,
                                         "cap_planar_holes" => !self.cap_keep_input,
+                                        "extract_surfaces" => !self.extract_copy,
                                         "duplicate_edges" | "duplicate_borders" | "project_to_brep" | "split_surface_curves"
                                             | "make_brep_drawing" | "section_brep" | "contour_brep" | "planar_srf"
                                             | "intersect_objects" | "pull_to_brep" | "extract_isocurves" | "untrim_holes" => false,
