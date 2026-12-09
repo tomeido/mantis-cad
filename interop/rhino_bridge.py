@@ -235,6 +235,63 @@ def preview(geometry, warnings, name):
     return {"kind": "mesh", "mesh": {"positions": [], "normals": [], "indices": []}}
 
 
+def block_preview(document, reference, warnings, name, budget):
+    items, limitations = [], set()
+    inspected = 0
+
+    def visit(geometry, placement, ancestors):
+        nonlocal inspected
+        if inspected >= 4096 or len(items) >= 1024 or budget["objects"] <= 0 or budget["bytes"] <= 0:
+            limitations.add("preview size limit reached")
+            return False
+        inspected += 1
+        budget["objects"] -= 1
+        if isinstance(geometry, rhino.InstanceReference):
+            key = geometry.ParentIdefId
+            if key in ancestors or len(ancestors) >= 16:
+                limitations.add("nested block depth or cycle limit reached")
+                return True
+            definition = document.InstanceDefinitions.FindId(key)
+            if definition is None:
+                limitations.add("embedded block definition is missing")
+                return True
+            nested = (*ancestors, key)
+            local = rhino.Transform.Multiply(placement, geometry.Xform)
+            for identifier in definition.GetObjectIds():
+                member = document.Objects.FindId(identifier)
+                if member is None:
+                    limitations.add("block member is missing")
+                elif not visit(member.Geometry, local, nested):
+                    return False
+            return True
+
+        try:
+            duplicate = geometry.Duplicate()
+            if duplicate is None or not duplicate.Transform(placement):
+                limitations.add("a member could not be transformed")
+                return True
+            member = preview(duplicate, [], name)
+        except (BridgeError, RuntimeError, ValueError):
+            limitations.add("a member has no supported preview")
+            return True
+        if member["kind"] == "mesh" and not member["mesh"]["positions"]:
+            limitations.add("a member has no supported preview")
+            return True
+        size = len(canonical(member).encode("utf-8"))
+        if size > budget["bytes"]:
+            budget["bytes"] = 0
+            limitations.add("preview size limit reached")
+            return False
+        budget["bytes"] -= size
+        items.append(member)
+        return True
+
+    visit(reference, rhino.Transform.Identity(), ())
+    if limitations:
+        warnings.append(f"{name or '(unnamed block)'}: {', '.join(sorted(limitations))}; the Rhino reference is preserved")
+    return {"kind": "collection", "items": items}
+
+
 def model_layer_styles(document):
     styles = {}
     for layer in sorted(document.Layers, key=lambda item: item.FullPath):
@@ -253,6 +310,7 @@ def import_3dm(request):
     if document is None:
         raise BridgeError("The file is not a readable .3dm document")
     objects, warnings = [], []
+    block_budget = {"objects": MAX_OBJECTS * 4, "bytes": 16 * 1024 * 1024}
     for obj in document.Objects:
         if obj.Attributes.IsInstanceDefinitionObject:
             continue  # Kept in the preserved document's definition tables.
@@ -260,7 +318,10 @@ def import_3dm(request):
             raise BridgeError("The document exceeds 10000 visible objects")
         attributes = obj.Attributes
         layer = document.Layers.FindIndex(attributes.LayerIndex) if hasattr(document.Layers, "FindIndex") else document.Layers[attributes.LayerIndex]
-        geometry = preview(obj.Geometry, warnings, attributes.Name)
+        if isinstance(obj.Geometry, rhino.InstanceReference):
+            geometry = block_preview(document, obj.Geometry, warnings, attributes.Name, block_budget)
+        else:
+            geometry = preview(obj.Geometry, warnings, attributes.Name)
         # CommonObject.Decode currently returns an untyped CommonObject for
         # ObjectAttributes. A small compressed real .3dm retains all attributes
         # and geometry without reconstructing a lossy subset of their fields.

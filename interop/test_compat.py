@@ -81,6 +81,53 @@ class CompatibilityTests(unittest.TestCase):
         self.assertTrue(result["preserved_document"])
         self.assertEqual(source.read_bytes(), output.read_bytes())
 
+    def test_imported_nested_blocks_preview_placed_members_and_keep_native_references(self):
+        doc = rhino.File3dm()
+        origin = rhino.Point3d(0, 0, 0)
+        attributes = rhino.ObjectAttributes()
+        members = (rhino.LineCurve(origin, rhino.Point3d(2, 0, 0)),
+                   rhino.Point(rhino.Point3d(1, 1, 1)))
+        inner = doc.InstanceDefinitions.Add("Inner", "", "", "", origin, members, (attributes, attributes))
+        definition = doc.InstanceDefinitions[inner]
+        scale = rhino.Transform.Scale(origin, 2)
+        nested = rhino.InstanceReference(definition.Id, scale)
+        outer = doc.InstanceDefinitions.Add("Outer", "", "", "", origin, (nested,), (attributes,))
+        outer_id = doc.InstanceDefinitions[outer].Id
+        first = rhino.Transform.Identity()
+        first.M00, first.M10, first.M01, first.M11 = 0, 1, -3, 0
+        first.M03, first.M13 = 10, 20
+        attributes.Name = "Rotated"
+        self.assertTrue(doc.Objects.AddInstanceObject(rhino.InstanceReference(outer_id, first), attributes).int)
+        attributes.Name = "Translated"
+        second = rhino.Transform.Translation(50, 0, 0)
+        self.assertTrue(doc.Objects.AddInstanceObject(rhino.InstanceReference(outer_id, second), attributes).int)
+        source = self.root / "nested-blocks.3dm"
+        self.assertTrue(doc.Write(str(source), 8))
+
+        imported = bridge.import_3dm({"path": str(source)})
+        self.assertEqual(imported["warnings"], [])
+        placements = {item["name"]: item["geometry"] for item in imported["objects"]}
+        self.assertEqual(set(placements), {"Rotated", "Translated"})
+        for name, start, end, point in [
+            ("Rotated", p(10, 20), p(10, 24), p(4, 22, 2)),
+            ("Translated", p(50), p(54), p(52, 2, 2)),
+        ]:
+            self.assertEqual(placements[name]["kind"], "collection")
+            items = {item["kind"]: item for item in placements[name]["items"]}
+            self.assertEqual(items["curve"]["curve"]["Line"], {"a": start, "b": end})
+            self.assertEqual(items["point"]["point"], point)
+
+        output = self.root / "nested-roundtrip.3dm"
+        self.assertTrue(bridge.export_3dm(dict(imported, path=str(output)))["preserved_document"])
+        self.assertEqual(source.read_bytes(), output.read_bytes())
+        subset = self.root / "nested-selection.3dm"
+        bridge.export_3dm(dict(imported, path=str(subset), objects=imported["objects"][:1]))
+        reopened = rhino.File3dm.Read(str(subset))
+        references = [item.Geometry for item in reopened.Objects if not item.Attributes.IsInstanceDefinitionObject]
+        self.assertEqual(len(references), 1)
+        self.assertIsInstance(references[0], rhino.InstanceReference)
+        self.assertEqual(references[0].ParentIdefId, outer_id)
+
     def test_authored_block_placements_remain_native_rhino_instances(self):
         member = {
             "name": "Bracket member",
