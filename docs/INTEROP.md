@@ -150,6 +150,8 @@ Series 개수, Divide Curve 분할 수, NURBS 차수, List Item 인덱스에 실
 - **Offset surface**는 선택한 B-rep의 면을 법선 방향으로 지정 거리만큼 이동합니다.
   음수 거리는 반대 방향으로 이동합니다. 바깥 모서리를 둥글게 연결하고 공차를
   조절할 수 있습니다. **Keep input visible**이 켜져 있으면 원본도 함께 표시합니다.
+  **Create solid**는 열린 면의 경계에 옆면을 붙여 두께가 있는 솔리드를 만듭니다.
+  닫힌 입력에서는 원래 외피와 오프셋 외피 사이의 재료를 솔리드로 만듭니다.
   [Rhino OffsetSrf 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/offsetsrf.htm)
 
 연산 결과는 독립 형상으로 추가됩니다. 입력을 숨긴 연산은 실행 취소로
