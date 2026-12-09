@@ -258,6 +258,7 @@ pub struct PlanCamera {
 pub struct Camera {
     pub view: CameraView,
     pub plan: Option<PlanCamera>,
+    pub orientation: Option<Plane>,
     pub target: Vec3,
     pub distance: f64,
     /// Radians around +Z, 0 = looking from +X.
@@ -271,6 +272,7 @@ impl Default for Camera {
         Camera {
             view: CameraView::default(),
             plan: None,
+            orientation: None,
             target: Vec3::ZERO,
             distance: 14.0,
             yaw: 0.9,
@@ -281,6 +283,11 @@ impl Default for Camera {
 
 impl Camera {
     const MAX_PITCH: f64 = 1.55; // < pi/2, keeps look_at well-conditioned
+
+    fn view_plane(&self) -> Option<Plane> {
+        self.orientation
+            .or_else(|| self.plan.map(|plan| plan.projection_plane))
+    }
 
     /// Eye position in world space. Orthographic zoom changes the view width.
     pub fn eye(&self) -> Vec3 {
@@ -294,8 +301,8 @@ impl Camera {
     }
 
     fn forward(&self) -> Vec3 {
-        if let Some(plan) = self.plan {
-            return -plan.projection_plane.normal();
+        if let Some(plane) = self.view_plane() {
+            return -plane.normal();
         }
         self.view.direction().unwrap_or_else(|| {
             let (sp, cp) = self.pitch.sin_cos();
@@ -305,8 +312,8 @@ impl Camera {
     }
 
     pub fn right(&self) -> Vec3 {
-        if let Some(plan) = self.plan {
-            return plan.projection_plane.x_axis;
+        if let Some(plane) = self.view_plane() {
+            return plane.x_axis;
         }
         let up = if matches!(self.view, CameraView::Top | CameraView::Bottom) {
             Vec3::Y
@@ -330,6 +337,15 @@ impl Camera {
     }
 
     pub fn orbit(&mut self, dx: f64, dy: f64) {
+        if let Some(plane) = &mut self.orientation {
+            let yaw = Mat4::rotation_axis(Vec3::ZERO, plane.y_axis, -dx * 0.008);
+            let right = yaw.transform_vector(plane.x_axis).normalized();
+            let pitch = Mat4::rotation_axis(Vec3::ZERO, right, -dy * 0.008);
+            let up = pitch.transform_vector(plane.y_axis);
+            plane.x_axis = right;
+            plane.y_axis = (up - right * right.dot(up)).normalized();
+            return;
+        }
         self.yaw -= dx * 0.008;
         self.pitch = (self.pitch + dy * 0.008).clamp(-Self::MAX_PITCH, Self::MAX_PITCH);
     }
@@ -1665,27 +1681,49 @@ impl ViewportPanel {
         if command == "Plan" {
             return self.plan_command(options);
         }
-        const USAGE: &str =
-            "Use SetView World with Top, Bottom, Front, Back, Right, Left, or Perspective.";
-        let name = match options {
-            [name] => *name,
-            [system, name] if system.eq_ignore_ascii_case("world") => *name,
+        const USAGE: &str = "Use SetView World or SetView CPlane with Top, Bottom, Front, Back, Right, or Left. World also supports Perspective.";
+        let (relative, name) = match options {
+            [name] => (false, *name),
+            [system, name] if system.eq_ignore_ascii_case("world") => (false, *name),
+            [system, name] if system.eq_ignore_ascii_case("cplane") => (true, *name),
             _ => return Err(USAGE.into()),
         };
         let view = CameraView::ALL
             .into_iter()
+            .filter(|view| !relative || !view.is_perspective())
             .find(|view| view.label().eq_ignore_ascii_case(name))
             .ok_or(USAGE)?;
+        if relative {
+            self.set_construction_plane_view(view);
+            return Ok(format!("Viewport aligned to CPlane {}.", view.label()));
+        }
         self.set_camera_view(view);
         Ok(format!("Viewport set to {}.", view.label()))
     }
 
     fn set_camera_view(&mut self, view: CameraView) {
-        if self.camera.view != view || self.camera.plan.is_some() {
+        if self.camera.view != view || self.camera.view_plane().is_some() {
             self.camera.view = view;
             self.camera.plan = None;
+            self.camera.orientation = None;
             self.cancel_drawing();
         }
+    }
+
+    fn set_construction_plane_view(&mut self, view: CameraView) {
+        let plane = self.construction_plane();
+        let basis = construction_plane::transform(&plane);
+        let standard = Camera {
+            view,
+            ..Camera::default()
+        };
+        self.camera.orientation = Some(Plane {
+            origin: plane.origin,
+            x_axis: basis.transform_vector(standard.right()),
+            y_axis: basis.transform_vector(standard.up()),
+        });
+        self.camera.target = plane.origin;
+        self.cancel_drawing();
     }
 
     pub fn plan_command(&mut self, options: &[&str]) -> Result<String, String> {
@@ -1705,6 +1743,7 @@ impl ViewportPanel {
             projection_plane: plane,
             construction_plane: plane,
         });
+        self.camera.orientation = None;
         self.camera.target = plane.origin;
         self.cancel_drawing();
         Ok("Aligned the view to the active construction plane.".into())
@@ -1758,6 +1797,7 @@ impl ViewportPanel {
             });
         }
         let mut world_view = None;
+        let mut relative_view = None;
         let mut plan_view = false;
         let mut named_view = None;
         let mut named_construction_plane = None;
@@ -1765,16 +1805,31 @@ impl ViewportPanel {
         let mut layer_visibility = None;
         let mut surface_display = self.surface_display;
         ui.horizontal_wrapped(|ui| {
+            let view_label = if self.camera.orientation.is_some() {
+                "CPlane"
+            } else if self.camera.plan.is_some() {
+                "Plan"
+            } else {
+                self.camera.view.label()
+            };
             egui::ComboBox::from_id_salt("viewport_orientation")
-                .selected_text(if self.camera.plan.is_some() { "Plan" } else { self.camera.view.label() })
+                .selected_text(view_label)
                 .show_ui(ui, |ui| {
                     for option in CameraView::ALL {
-                        let selected = self.camera.plan.is_none() && self.camera.view == option;
+                        let selected = self.camera.view_plane().is_none() && self.camera.view == option;
                         if ui.selectable_label(selected, option.label()).clicked() {
                             world_view = Some(option);
                         }
                     }
-                    if ui.selectable_label(self.camera.plan.is_some(), "Plan")
+                    ui.menu_button("CPlane", |ui| {
+                        for option in CameraView::ALL.into_iter().filter(|view| !view.is_perspective()) {
+                            if ui.button(option.label()).clicked() {
+                                relative_view = Some(option);
+                                ui.close_menu();
+                            }
+                        }
+                    });
+                    if ui.selectable_label(self.camera.orientation.is_none() && self.camera.plan.is_some(), "Plan")
                         .on_hover_text("Look straight down on the active construction plane")
                         .clicked()
                     {
@@ -1893,6 +1948,8 @@ impl ViewportPanel {
             let _ = self.named_view_command(&["restore", &name]);
         } else if plan_view {
             let _ = self.plan_command(&[]);
+        } else if let Some(view) = relative_view {
+            self.set_construction_plane_view(view);
         } else if let Some(view) = world_view {
             self.set_camera_view(view);
         }
@@ -2612,6 +2669,7 @@ mod tests {
         let mut cam = Camera {
             view: CameraView::Perspective,
             plan: None,
+            orientation: None,
             target: Vec3::ZERO,
             distance: 5.0,
             yaw: 0.0,
@@ -2673,6 +2731,7 @@ mod tests {
         let cam = Camera {
             view: CameraView::Perspective,
             plan: None,
+            orientation: None,
             target: Vec3::new(3.0, -2.0, 5.0),
             distance: 8.0,
             yaw: 1.1,
@@ -2860,6 +2919,65 @@ mod tests {
     }
 
     #[test]
+    fn construction_plane_views_keep_projection_and_the_active_working_plane() {
+        let mut viewport = ViewportPanel::new();
+        let plane = Plane {
+            origin: Vec3::new(2.0, 3.0, 4.0),
+            x_axis: Vec3::Y,
+            y_axis: Vec3::Z,
+        };
+        for projection in [CameraView::Perspective, CameraView::Right] {
+            viewport.set_camera_view(projection);
+            viewport.apply_construction_plane(Some(plane));
+            let distance = viewport.camera.distance;
+            for (name, forward, right, up) in [
+                ("Top", -Vec3::X, Vec3::Y, Vec3::Z),
+                ("Bottom", Vec3::X, -Vec3::Y, Vec3::Z),
+                ("Front", Vec3::Z, Vec3::Y, Vec3::X),
+                ("Back", -Vec3::Z, -Vec3::Y, Vec3::X),
+                ("Right", -Vec3::Y, Vec3::Z, Vec3::X),
+                ("Left", Vec3::Y, -Vec3::Z, Vec3::X),
+            ] {
+                viewport.view_command("SetView", &["CPlane", name]).unwrap();
+                let camera = viewport.camera;
+                assert_eq!(camera.view, projection);
+                assert_eq!(camera.target, plane.origin);
+                assert_eq!(camera.distance, distance);
+                assert_eq!(camera.forward(), forward);
+                assert_eq!(camera.right(), right);
+                assert_eq!(camera.up(), up);
+                assert_eq!(viewport.construction_plane(), plane);
+            }
+            let aligned = viewport.camera;
+            assert!(viewport
+                .view_command("SetView", &["CPlane", "Perspective"])
+                .is_err());
+            assert_eq!(viewport.camera, aligned);
+            if projection.is_perspective() {
+                viewport.camera.orbit(20.0, 15.0);
+                assert!(viewport.camera.eye().distance(aligned.eye()) > 0.01);
+                assert_eq!(viewport.camera.target, aligned.target);
+            }
+            let metadata = crate::workspace::CameraMetadataV1::from(viewport.camera);
+            let restored: crate::workspace::CameraMetadataV1 =
+                serde_json::from_value(serde_json::to_value(&metadata).unwrap()).unwrap();
+            restored.validate().unwrap();
+            assert_eq!(Camera::from(&restored), viewport.camera);
+            viewport.set_camera_view(projection);
+            assert!(viewport.camera.orientation.is_none());
+            assert_eq!(viewport.construction_plane(), plane);
+        }
+        viewport.plan_command(&[]).unwrap();
+        viewport
+            .view_command("SetView", &["CPlane", "Front"])
+            .unwrap();
+        assert_eq!(viewport.camera.forward(), Vec3::Z);
+        assert_eq!(viewport.construction_plane(), plane);
+        viewport.plan_command(&[]).unwrap();
+        assert_eq!(viewport.camera.forward(), -Vec3::X);
+    }
+
+    #[test]
     fn window_zoom_centers_the_region_at_the_camera_target_depth() {
         let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 640.0));
         let window = egui::Rect::from_min_max(egui::pos2(520.0, 180.0), egui::pos2(800.0, 320.0));
@@ -2951,6 +3069,7 @@ mod tests {
             Camera {
                 view: CameraView::Perspective,
                 plan: None,
+                orientation: None,
                 target: Vec3::ZERO,
                 distance: 10.0,
                 yaw: 0.0,

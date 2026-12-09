@@ -653,7 +653,7 @@ const VIEW_COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "SetView", component: "", example: "SetView World Top",
-        help: "Switch to a standard world view. Choose Top, Bottom, Front, Back, Right, Left, or Perspective.",
+        help: "Look from Top, Bottom, Front, Back, Right, or Left. SetView World uses world axes and supports Perspective. SetView CPlane uses the working plane axes and keeps the current projection.",
     },
     CommandSpec {
         name: "NamedView", component: "", example: "NamedView save Detail",

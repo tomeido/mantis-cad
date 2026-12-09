@@ -69,6 +69,8 @@ pub struct CameraMetadataV1 {
     pub view: CameraView,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<PlanCamera>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orientation: Option<mantis_kernel::Plane>,
     pub target: [f64; 3],
     pub distance: f64,
     pub yaw: f64,
@@ -86,6 +88,7 @@ impl From<Camera> for CameraMetadataV1 {
         Self {
             view: camera.view,
             plan: camera.plan,
+            orientation: camera.orientation,
             target: [camera.target.x, camera.target.y, camera.target.z],
             distance: camera.distance,
             yaw: camera.yaw,
@@ -99,6 +102,7 @@ impl From<&CameraMetadataV1> for Camera {
         Self {
             view: metadata.view,
             plan: metadata.plan,
+            orientation: metadata.orientation,
             target: Vec3::new(metadata.target[0], metadata.target[1], metadata.target[2]),
             distance: metadata.distance,
             yaw: metadata.yaw,
@@ -124,6 +128,9 @@ impl CameraMetadataV1 {
             }
             validate_construction_plane(&plan.projection_plane)?;
             validate_construction_plane(&plan.construction_plane)?;
+        }
+        if let Some(orientation) = self.orientation {
+            validate_construction_plane(&orientation)?;
         }
         Ok(())
     }
@@ -939,6 +946,7 @@ mod tests {
         catalog.workspaces[0].view.camera = CameraMetadataV1 {
             view: CameraView::Top,
             plan: None,
+            orientation: None,
             target: [1.25, -3.5, 8.0],
             distance: 42.0,
             yaw: -0.75,
