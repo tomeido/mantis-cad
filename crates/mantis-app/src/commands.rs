@@ -363,6 +363,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "selected curves, ordered by node position top to bottom, then left to right",
     },
     CommandSpec {
+        name: "SrfPt",
+        component: "surface_from_corners",
+        example: "SrfPt 0 0 0 4 0 0 4 2 2 0 2 0",
+        help: "Create a surface from three or four corners in boundary order. Enter XYZ coordinates or select point nodes in graph order.",
+    },
+    CommandSpec {
         name: "EdgeSrf",
         component: "edge_surface",
         example: "EdgeSrf 32",
@@ -2503,6 +2509,7 @@ fn execute_with_context(
         | "ExtractDuplicateMeshFaces" => arity(&[0, 1])?,
         "Trim" => arity(&[1, 2])?,
         "Sweep1" | "Sweep2" | "EdgeSrf" => arity(&[0, 1, 2])?,
+        "SrfPt" => arity(&[0, 9, 12])?,
         "Project" => arity(&[0, 3, 4])?,
         "Pull" => arity(&[0, 1])?,
         "UnifyMeshNormals" => arity(&[0, 1])?,
@@ -2657,7 +2664,7 @@ fn execute_with_context(
         "Random",
     ]
     .contains(&spec.name)
-        || (spec.name == "Distance" && !nums.is_empty());
+        || (matches!(spec.name, "Distance" | "SrfPt") && !nums.is_empty());
     let mut selected = ordered_selection(doc, selection);
     if !creation {
         if selected.is_empty() {
@@ -2893,7 +2900,11 @@ fn execute_with_context(
         vec![Some(target)]
     } else if binary {
         vec![Some(selected[0])]
-    } else if matches!(spec.name, "Loft" | "EdgeSrf") || curve_edit || planar_regions || mesh_join {
+    } else if matches!(spec.name, "Loft" | "EdgeSrf" | "SrfPt")
+        || curve_edit
+        || planar_regions
+        || mesh_join
+    {
         vec![Some(recipe.merge(&selected))]
     } else {
         selected.iter().copied().map(Some).collect()
@@ -3210,7 +3221,7 @@ fn execute_with_context(
                 recipe.vector(id, 0, &nums[..3], "start");
                 recipe.vector(id, 1, &nums[3..], "end");
             }
-            "Polyline" | "Curve" | "InterpCrv" => {
+            "Polyline" | "Curve" | "InterpCrv" | "SrfPt" if creation => {
                 let mut points = Vec::new();
                 for xyz in nums.chunks(3) {
                     let p = recipe.add("point_xyz");
@@ -4016,6 +4027,32 @@ mod tests {
         assert!(d.graph.nodes[results.first().unwrap()].preview());
         d.undo_pending().unwrap();
         assert_eq!(d.graph, original);
+    }
+
+    #[test]
+    fn corner_surface_uses_coordinates_or_selected_points_in_one_edit() {
+        let mut d = doc();
+        let empty = BTreeSet::new();
+        let output = run(&mut d, &empty, "SrfPt 0 0 0 4 0 0 4 2 2 0 2 0");
+        let value = first(&mut d, &output);
+        let mesh = value.as_mesh().unwrap();
+        assert!(mesh
+            .positions
+            .iter()
+            .any(|point| point.distance(mantis_kernel::Vec3::new(2.0, 1.0, 0.5)) < 1e-12));
+        d.undo_pending().unwrap();
+        let points = ["Point 0 0 0", "Point 4 0 0", "Point 0 2 0"]
+            .into_iter()
+            .flat_map(|text| run(&mut d, &empty, text))
+            .collect();
+        let before = d.graph.clone();
+        let output = run(&mut d, &points, "SrfPt");
+        assert!((first(&mut d, &output).as_mesh().unwrap().area() - 4.0).abs() < 1e-12);
+        assert!(points.iter().all(|point| d.graph.nodes[point].preview()));
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, before);
+        assert!(execute(&mut d, &empty, "SrfPt 0 0 0 4 2 0 4 0 0 0 2 0").is_err());
+        assert_eq!(d.graph, before);
     }
 
     #[test]
