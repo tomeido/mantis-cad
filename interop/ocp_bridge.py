@@ -1103,6 +1103,22 @@ def remove_surface_knots(inputs, parameters, warnings, document):
     return refined_nurbs_result(face, surface, inputs[0], parameters, warnings)
 
 
+def reorient_surface(inputs, parameters, warnings, document):
+    face, surface = standalone_nurbs_face(inputs, warnings, document, "Surface Direction")
+    direction = parameters.get("surface_direction", "reverse_u")
+    operations = {"reverse_u": surface.UReverse, "reverse_v": surface.VReverse,
+                  "swap_uv": surface.ExchangeUV, "flip_normal": None}
+    if not isinstance(direction, str) or direction not in operations:
+        raise BridgeError("Surface Direction requires Reverse U, Reverse V, Swap U and V, or Flip Normal")
+    change = operations[direction]
+    if change is not None:
+        change()
+    # A parameter reversal or exchange flips the cross product of the tangents.
+    # Reversing the face preserves its normal in those modes and flips it in Flip Normal mode.
+    face.Reverse()
+    return refined_nurbs_result(face, surface, inputs[0], parameters, warnings)
+
+
 def extract_isocurves(inputs, parameters, warnings, document):
     if len(inputs) != 1:
         raise BridgeError("ExtractIsocurve requires one B-rep object")
@@ -2508,6 +2524,8 @@ def brep(request):
         return remove_curve_knot(inputs, parameters, warnings)
     elif operation == "remove_surface_knots":
         return remove_surface_knots(inputs, parameters, warnings, request.get("document"))
+    elif operation == "reorient_surface":
+        return reorient_surface(inputs, parameters, warnings, request.get("document"))
     elif operation == "untrim_holes":
         return untrim_face_holes(inputs, parameters, warnings, request.get("document"))
     elif operation == "extract_surfaces":
