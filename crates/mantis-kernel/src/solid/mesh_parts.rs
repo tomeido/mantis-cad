@@ -157,7 +157,10 @@ pub fn extract_nonmanifold_mesh_faces(
     Ok(parts)
 }
 
-fn welded_face_data(mesh: &Mesh, tolerance: f64) -> Result<(Vec<Vec3>, Vec<[u32; 3]>), String> {
+pub(super) fn welded_face_data(
+    mesh: &Mesh,
+    tolerance: f64,
+) -> Result<(Vec<Vec3>, Vec<[u32; 3]>), String> {
     tolerance_valid(tolerance)?;
     let mut weld = Weld::with_vertex_limit(tolerance, mesh.vertex_count());
     let vertices = mesh
@@ -171,7 +174,7 @@ fn welded_face_data(mesh: &Mesh, tolerance: f64) -> Result<(Vec<Vec3>, Vec<[u32;
         .map(
             |face| match face.map(|id| vertices.get(id as usize).copied()) {
                 [Some(a), Some(b), Some(c)] => Ok([a, b, c]),
-                _ => Err("Mesh face extraction needs valid face indices.".to_owned()),
+                _ => Err("Mesh operations need valid face indices.".to_owned()),
             },
         )
         .collect::<Result<Vec<_>, _>>()?;
@@ -237,7 +240,7 @@ fn mesh_from_faces(mesh: &Mesh, triangles: Vec<[u32; 3]>, keep_normals: bool) ->
     part
 }
 
-fn valid_vertex_normals(mesh: &Mesh) -> bool {
+pub(super) fn valid_vertex_normals(mesh: &Mesh) -> bool {
     mesh.normals.len() == mesh.positions.len()
         && mesh.normals.iter().all(|normal| normal.is_finite())
 }
