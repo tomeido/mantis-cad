@@ -17,6 +17,7 @@ from OCP.BRepBuilderAPI import (BRepBuilderAPI_FindPlane, BRepBuilderAPI_MakeEdg
                                BRepBuilderAPI_Sewing, BRepBuilderAPI_Transform,
                                BRepBuilderAPI_Transformed)
 from OCP.BRepCheck import BRepCheck_Analyzer
+from OCP.BRepExtrema import BRepExtrema_DistShapeShape
 from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer, BRepFilletAPI_MakeFillet
 from OCP.BRepGProp import BRepGProp
 from OCP.BRepLib import BRepLib
@@ -1029,56 +1030,79 @@ def surface_area(shape):
     return props.Mass()
 
 
-def capped_openings(source, tolerance, warnings):
-    free = ShapeAnalysis_FreeBounds(source, False, True, False)
-    boundaries = list(explore(free.GetClosedWires(), TopAbs_WIRE))
-    loops = []
-    for boundary in boundaries:
-        wire = TopoDS.Wire_s(boundary)
-        plane = BRepBuilderAPI_FindPlane(wire)
-        if not plane.Found():
-            continue
-        builder = BRepBuilderAPI_MakeFace(wire, True)
-        if not builder.IsDone() or not BRepCheck_Analyzer(builder.Face()).IsValid():
-            continue
-        face = builder.Face()
-        box = Bnd_Box()
-        BRepBndLib.Add_s(face, box, False)
-        loops.append((surface_area(face), plane.Plane().Pln(), box, face))
-    loops.sort(key=lambda loop: loop[0], reverse=True)
+def planar_loop(wire):
+    plane = BRepBuilderAPI_FindPlane(wire)
+    if not plane.Found():
+        return None
+    builder = BRepBuilderAPI_MakeFace(wire, True)
+    if not builder.IsDone() or not BRepCheck_Analyzer(builder.Face()).IsValid():
+        return None
+    face = builder.Face()
+    box = Bnd_Box()
+    BRepBndLib.Add_s(face, box, False)
+    return surface_area(face), plane.Plane().Pln(), box, face
+
+
+def same_plane(first, second, tolerance):
+    return (first.Distance(second.Location()) <= tolerance and
+            first.Axis().Direction().IsParallel(second.Axis().Direction(), 1e-7))
+
+
+def nest_planar_loops(loops, tolerance, allow_overlaps=False):
     parents = {}
     holes = [[] for _ in loops]
     for index, (area, plane, box, face) in enumerate(loops):
         area_tolerance = max(1e-14, area * 1e-8)
         for parent in range(index - 1, -1, -1):
-            _, support, outer_box, outer = loops[parent]
-            if (box.IsOut(outer_box) or support.Distance(plane.Location()) > tolerance or
-                    not support.Axis().Direction().IsParallel(plane.Axis().Direction(), 1e-7)):
+            outer_area, support, outer_box, outer = loops[parent]
+            if box.IsOut(outer_box) or not same_plane(support, plane, tolerance):
                 continue
             common = BRepAlgoAPI_Common(outer, face)
             if not common.IsDone():
-                raise BridgeError("OpenCascade could not classify coplanar cap boundaries")
+                raise BridgeError("OpenCascade could not classify coplanar boundaries")
             overlap = surface_area(common.Shape())
             if abs(overlap - area) <= area_tolerance:
+                if allow_overlaps:
+                    if outer_area - area <= area_tolerance:
+                        continue
+                    separation = BRepExtrema_DistShapeShape(BRepTools.OuterWire_s(face),
+                                                              BRepTools.OuterWire_s(outer))
+                    if not separation.IsDone():
+                        raise BridgeError("OpenCascade could not compare nested planar boundaries")
+                    if separation.Value() <= tolerance:
+                        continue
                 parents[index] = parent
                 holes[parent].append(face)
                 break
-            if overlap > area_tolerance:
+            if not allow_overlaps and overlap > area_tolerance:
                 raise BridgeError("Planar cap boundaries overlap without forming nested holes")
+    return parents, holes
+
+
+def trim_planar_loop(face, holes):
+    for hole in holes:
+        cut = BRepAlgoAPI_Cut(face, hole)
+        if not cut.IsDone():
+            raise BridgeError("OpenCascade could not trim an inner planar boundary")
+        face = cut.Shape()
+    pieces = list(explore(face, TopAbs_FACE))
+    if len(pieces) != 1:
+        raise BridgeError("Planar boundaries could not form a single trimmed face")
+    return valid(pieces[0])
+
+
+def capped_openings(source, tolerance, warnings):
+    free = ShapeAnalysis_FreeBounds(source, False, True, False)
+    boundaries = list(explore(free.GetClosedWires(), TopAbs_WIRE))
+    loops = [loop for boundary in boundaries if (loop := planar_loop(TopoDS.Wire_s(boundary))) is not None]
+    loops.sort(key=lambda loop: loop[0], reverse=True)
+    parents, holes = nest_planar_loops(loops, tolerance)
 
     caps, capped_loops = [], set()
     for index, (_, _, _, face) in enumerate(loops):
         if parents.get(index) in capped_loops:
             continue
-        for hole in holes[index]:
-            cut = BRepAlgoAPI_Cut(face, hole)
-            if not cut.IsDone():
-                raise BridgeError("OpenCascade could not trim an inner cap boundary")
-            face = cut.Shape()
-        pieces = list(explore(face, TopAbs_FACE))
-        if len(pieces) != 1:
-            raise BridgeError("Planar cap boundaries could not form a single trimmed face")
-        face = valid(pieces[0])
+        face = trim_planar_loop(face, holes[index])
         covered = BRepAlgoAPI_Common(source, face)
         if not covered.IsDone():
             raise BridgeError("OpenCascade could not check a cap against existing faces")
@@ -1167,6 +1191,37 @@ def curve_wire(value, scale):
     if BRep_Tool.IsClosed_s(result) != curve.IsClosed:
         raise BridgeError("Curve profile closure could not be preserved")
     return result
+
+
+def planar_surfaces(inputs, parameters, warnings, document):
+    import rhino_bridge
+
+    if not 1 <= len(inputs) <= 32:
+        raise BridgeError("PlanarSrf requires 1–32 closed planar boundary curves")
+    tolerance = number(parameters.get("tolerance", 1e-7), "planar tolerance", positive=True)
+    scale = rhino_bridge.unit_scale_to_mm(document, warnings)
+    loops = []
+    for index, record in enumerate(inputs, 1):
+        geometry = record["geometry"]
+        if geometry.get("kind") != "curve":
+            raise BridgeError("PlanarSrf requires closed planar boundary curves")
+        wire = curve_wire(geometry["curve"], scale)
+        loop = planar_loop(wire) if BRep_Tool.IsClosed_s(wire) else None
+        if loop is None:
+            raise BridgeError(f"Boundary {index} must be closed, planar and non-self-intersecting")
+        if loops and not same_plane(loops[0][1], loop[1], tolerance):
+            raise BridgeError("PlanarSrf boundaries must lie in the same plane")
+        loops.append(loop)
+    loops.sort(key=lambda loop: loop[0], reverse=True)
+    parents, holes = nest_planar_loops(loops, tolerance, allow_overlaps=True)
+    filled, faces = set(), []
+    for index, (_, _, _, face) in enumerate(loops):
+        if parents.get(index) not in filled:
+            filled.add(index)
+            faces.append(trim_planar_loop(face, holes[index]))
+    deflection = parameters.get("deflection", 0.05)
+    objects = [shape_record(face, f"Planar surface {index}", deflection) for index, face in enumerate(faces, 1)]
+    return {"objects": objects, "warnings": warnings, "metrics": metrics(compound(faces))}
 
 
 def loft_profiles(inputs, parameters, warnings, document):
@@ -1540,6 +1595,8 @@ def brep(request):
         shape = sweep_one_rail(inputs, parameters, warnings, request.get("document"))
     elif operation == "sweep_two":
         shape = sweep_two_rails(inputs, parameters, warnings, request.get("document"))
+    elif operation == "planar_srf":
+        return planar_surfaces(inputs, parameters, warnings, request.get("document"))
     elif operation == "cap_planar_holes":
         return cap_planar_holes(inputs, parameters, warnings, request.get("document"))
     elif operation == "duplicate_edges":
