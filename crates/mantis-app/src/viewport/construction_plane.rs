@@ -304,6 +304,21 @@ pub(super) fn aligned_to_planar_mesh(mesh: &Mesh, current: Plane) -> Result<Plan
     Ok(plane)
 }
 
+pub(super) fn aligned_to_mesh_face([a, b, c]: [Vec3; 3], current: Plane) -> Option<Plane> {
+    let normal = (b - a).cross(c - a).normalized();
+    if normal == Vec3::ZERO {
+        return None;
+    }
+    let x_axis = projected_axis(normal, [current.x_axis, current.y_axis])?;
+    let plane = Plane {
+        origin: a + ((b - a) + (c - a)) / 3.0,
+        x_axis,
+        y_axis: normal.cross(x_axis),
+    };
+    validate_construction_plane(&plane).ok()?;
+    Some(plane)
+}
+
 pub(super) fn default_plane(view: CameraView) -> Plane {
     let (x_axis, y_axis) = match view {
         CameraView::Front | CameraView::Back => (Vec3::X, -Vec3::Z),

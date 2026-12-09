@@ -541,15 +541,8 @@ pub fn pick_scene(
                 }
             }
             SceneGeom::Mesh(mesh) => {
-                for [a, b, c] in &mesh.indices {
-                    let (Some(a), Some(b), Some(c)) = (
-                        mesh.positions.get(*a as usize),
-                        mesh.positions.get(*b as usize),
-                        mesh.positions.get(*c as usize),
-                    ) else {
-                        continue;
-                    };
-                    if let Some(distance) = triangle_hit(origin, direction, *a, *b, *c) {
+                for [a, b, c] in mesh_triangles(mesh) {
+                    if let Some(distance) = triangle_hit(origin, direction, a, b, c) {
                         hit(origin + direction * distance, item.node);
                     }
                 }
@@ -584,6 +577,40 @@ pub fn pick_scene(
         }
     }
     nearest.map(|(_, node)| node)
+}
+
+fn mesh_triangles(mesh: &Mesh) -> impl Iterator<Item = [Vec3; 3]> + '_ {
+    mesh.indices.iter().filter_map(|&[a, b, c]| {
+        Some([
+            *mesh.positions.get(a as usize)?,
+            *mesh.positions.get(b as usize)?,
+            *mesh.positions.get(c as usize)?,
+        ])
+    })
+}
+
+fn pick_mesh_face(
+    items: &[SceneItem],
+    project: &ViewportProjection,
+    pointer: egui::Pos2,
+) -> Option<(NodeId, [Vec3; 3])> {
+    let (origin, direction) = project.ray(pointer);
+    items
+        .iter()
+        .filter_map(|item| match &item.geom {
+            SceneGeom::Mesh(mesh) => Some((item.node, mesh)),
+            _ => None,
+        })
+        .flat_map(|(node, mesh)| mesh_triangles(mesh).map(move |triangle| (node, triangle)))
+        .filter_map(|(node, triangle @ [a, b, c])| {
+            let distance = triangle_hit(origin, direction, a, b, c)?;
+            let depth = project.depth(origin + direction * distance);
+            (ZNEAR..=ZFAR)
+                .contains(&depth)
+                .then_some((distance, node, triangle))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, node, triangle)| (node, triangle))
 }
 
 fn mesh_edges(mesh: &Mesh) -> impl Iterator<Item = (u32, u32)> + '_ {
@@ -1363,6 +1390,8 @@ enum ZoomWindow {
     Dragging(egui::Pos2),
 }
 
+const CPLANE_FACE_HINT: &str = "Click a face of the selected mesh · Esc cancel";
+
 /// Per-app viewport state (camera + shared GL handle + cached stats).
 pub struct ViewportPanel {
     pub camera: Camera,
@@ -1385,6 +1414,7 @@ pub struct ViewportPanel {
     pub surface_display: SurfaceDisplay,
     pub maximized: bool,
     zoom_window: Option<ZoomWindow>,
+    construction_plane_face: Option<NodeId>,
     stripe_density: f32,
     last_aspect: f64,
     scene: Vec<SceneItem>,
@@ -1412,6 +1442,7 @@ impl ViewportPanel {
             surface_display: SurfaceDisplay::default(),
             maximized: false,
             zoom_window: None,
+            construction_plane_face: None,
             stripe_density: 14.0,
             last_aspect: 1.0,
             scene: Vec::new(),
@@ -1956,7 +1987,7 @@ impl ViewportPanel {
         if let Some(name) = named_construction_plane {
             let _ = self.named_cplane_command(&["restore", &name]);
         }
-        let plane = self.construction_plane();
+        let mut plane = self.construction_plane();
         let rect = ui.available_rect_before_wrap();
         let aspect = f64::from(rect.width()) / f64::from(rect.height());
         if aspect.is_finite() && aspect > 0.0 {
@@ -1971,7 +2002,16 @@ impl ViewportPanel {
         let mut drawing_settings = self.drawing_settings;
         drawing_settings.object_snaps_disabled ^= modifiers.alt;
         let zooming = self.zoom_window.is_some();
+        if zooming
+            || self.drawing.tool != Tool::Select
+            || self
+                .construction_plane_face
+                .is_some_and(|node| !selection.contains(&node))
+        {
+            self.construction_plane_face = None;
+        }
         let can_cancel = zooming
+            || self.construction_plane_face.is_some()
             || (self.drawing.tool != Tool::Select
                 && ui.ctx().memory(|memory| memory.focused().is_none()));
         if can_cancel
@@ -1979,11 +2019,14 @@ impl ViewportPanel {
         {
             if zooming {
                 self.zoom_window = None;
+            } else if self.construction_plane_face.is_some() {
+                self.construction_plane_face = None;
             } else {
                 self.drawing.cancel();
             }
         }
-        if self.zoom_window.is_some() {
+        let face_selection = self.construction_plane_face;
+        if self.zoom_window.is_some() || face_selection.is_some() {
             response = response.on_hover_cursor(egui::CursorIcon::Crosshair);
         }
         let zoom_overlay = self.drag_zoom_window(ui, &response, rect);
@@ -1991,6 +2034,7 @@ impl ViewportPanel {
         let drawing = self.drawing.tool != Tool::Select;
         let transform_frame = (editable
             && !zooming
+            && face_selection.is_none()
             && !drawing
             && self.drawing_settings.show_move_handles
             && !self.selection_bbox.is_empty())
@@ -2031,7 +2075,21 @@ impl ViewportPanel {
             && response.clicked_by(egui::PointerButton::Primary)
         {
             if let Some(pointer) = response.interact_pointer_pos() {
-                if drawing {
+                if let Some(selected) = face_selection {
+                    let chosen = pick_mesh_face(&self.scene, &project, pointer)
+                        .filter(|(node, _)| *node == selected)
+                        .and_then(|(_, triangle)| {
+                            construction_plane::aligned_to_mesh_face(triangle, plane)
+                        });
+                    if let Some(chosen) = chosen {
+                        self.apply_construction_plane(Some(chosen));
+                        plane = chosen;
+                    } else {
+                        event = Some(ViewportEvent::InvalidDraw(
+                            "Click a visible face of the selected mesh.",
+                        ));
+                    }
+                } else if drawing {
                     event = match self.drawing.candidate(
                         &plane,
                         &project,
@@ -2090,7 +2148,7 @@ impl ViewportPanel {
             }
             let fit_key = ui.input(|i| i.key_pressed(egui::Key::F))
                 && ui.ctx().memory(|m| m.focused().is_none());
-            if (!drawing && response.double_clicked()) || fit_key {
+            if (!drawing && face_selection.is_none() && response.double_clicked()) || fit_key {
                 let bbox = self.stats.bbox;
                 self.camera.zoom_to_fit(&bbox, self.last_aspect);
             }
@@ -2173,6 +2231,8 @@ impl ViewportPanel {
             egui::Align2::LEFT_BOTTOM,
             if self.zoom_window.is_some() {
                 "Drag a rectangle to zoom · Esc cancel"
+            } else if self.construction_plane_face.is_some() {
+                CPLANE_FACE_HINT
             } else if self.drawing.tool != Tool::Select {
                 if response.hovered() && self.drawing.intersection_search_pending(drawing_settings) {
                     "Finding curve intersections · Esc cancel"
@@ -2226,6 +2286,7 @@ impl ViewportPanel {
 
     pub fn cancel_drawing(&mut self) {
         self.zoom_window = None;
+        self.construction_plane_face = None;
         self.drawing.cancel();
         self.transform_handles.cancel();
     }
@@ -2286,6 +2347,28 @@ impl ViewportPanel {
         };
         self.apply_construction_plane(Some(plane));
         Ok(())
+    }
+
+    pub fn pick_construction_plane_face(
+        &mut self,
+        selection: &BTreeSet<NodeId>,
+    ) -> Result<String, String> {
+        let node = selection
+            .first()
+            .copied()
+            .filter(|node| {
+                matches!(
+                    self.selected_plane_geometry(selection, true),
+                    Some(SceneGeom::Mesh(_))
+                ) && self
+                    .scene
+                    .iter()
+                    .any(|item| item.node == *node && !item.locked)
+            })
+            .ok_or("Select one visible mesh for CPlane Object Face.")?;
+        self.cancel_drawing();
+        self.construction_plane_face = Some(node);
+        Ok(CPLANE_FACE_HINT.into())
     }
 
     fn selected_plane_geometry(
@@ -2922,6 +3005,56 @@ mod tests {
             .construction_plane_command(&["Object"], &BTreeSet::from([node]))
             .is_err());
         assert_eq!(viewport.construction_plane(), aligned);
+        viewport.set_construction_plane(&["Undo"]).unwrap();
+        assert_eq!(viewport.construction_plane(), Plane::world_xy());
+    }
+
+    #[test]
+    fn construction_plane_face_pick_uses_the_frontmost_visible_mesh_triangle() {
+        let mut viewport = ViewportPanel::new();
+        viewport.set_camera_view(CameraView::Top);
+        let selected = NodeId(17);
+        let occluder = NodeId(18);
+        let face = |node, z, locked| SceneItem {
+            node,
+            locked,
+            geom: SceneGeom::Mesh(Arc::new(Mesh {
+                positions: vec![
+                    Vec3::new(-2.0, -2.0, z),
+                    Vec3::new(2.0, -2.0, z),
+                    Vec3::new(0.0, 2.0, z),
+                ],
+                indices: vec![[0, 1, 2]],
+                ..Mesh::default()
+            })),
+        };
+        viewport.scene = vec![face(selected, 2.0, false), face(occluder, 3.0, true)];
+        assert!(viewport
+            .pick_construction_plane_face(&BTreeSet::from([occluder]))
+            .is_err());
+        viewport
+            .pick_construction_plane_face(&BTreeSet::from([selected]))
+            .unwrap();
+        assert_eq!(viewport.construction_plane_face, Some(selected));
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let project = ViewportProjection::new(&viewport.camera, rect);
+        assert_eq!(
+            pick_mesh_face(&viewport.scene, &project, rect.center())
+                .unwrap()
+                .0,
+            occluder
+        );
+        viewport.scene.pop();
+        let (node, triangle) = pick_mesh_face(&viewport.scene, &project, rect.center()).unwrap();
+        assert_eq!(node, selected);
+        let plane =
+            construction_plane::aligned_to_mesh_face(triangle, viewport.construction_plane())
+                .unwrap();
+        assert!(plane.origin.distance(Vec3::new(0.0, -2.0 / 3.0, 2.0)) < 1e-12);
+        assert_eq!(plane.x_axis, Vec3::X);
+        assert_eq!(plane.y_axis, Vec3::Y);
+        viewport.apply_construction_plane(Some(plane));
+        assert_eq!(viewport.construction_plane_face, None);
         viewport.set_construction_plane(&["Undo"]).unwrap();
         assert_eq!(viewport.construction_plane(), Plane::world_xy());
     }
