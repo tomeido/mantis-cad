@@ -155,6 +155,7 @@ const FROZEN_TYPE_NAMES: &[&str] = &[
     "rebuild_mesh_normals",
     "unify_mesh_normals",
     "cap_planar_holes",
+    "fill_mesh_holes",
     "mesh_border",
     "mesh_wireframe",
     "offset_mesh",

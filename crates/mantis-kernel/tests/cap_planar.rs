@@ -33,12 +33,22 @@ fn cap_orients_a_consistently_inward_open_shell_outward() {
 }
 
 #[test]
-fn cap_rejects_a_twisted_boundary_and_an_already_closed_mesh() {
+fn fill_closes_a_twisted_boundary_that_cap_rejects() {
     let mut input = ops::loft(&[circle(2., 0.), circle(2., 3.)], 16).unwrap();
     input.positions[16].z += 0.5;
     assert!(solid::cap_planar_holes(&input, 1e-6).is_err());
+    let filled = solid::fill_mesh_holes(&input, 1e-6).unwrap();
+    assert_eq!(filled.vertex_count(), input.vertex_count());
+    assert_eq!(
+        filled.triangle_count() - input.triangle_count(),
+        2 * (16 - 2)
+    );
+    assert_eq!(filled.bbox(), input.bbox());
+    solid::validate_closed(&filled, 1e-6).unwrap();
+
     let closed = ops::extrude(&circle(2., 0.), Vec3::Z * 3., 16);
     assert!(solid::cap_planar_holes(&closed, 1e-6).is_err());
+    assert!(solid::fill_mesh_holes(&closed, 1e-6).is_err());
 }
 
 #[test]

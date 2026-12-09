@@ -233,9 +233,20 @@ fn reverse_boundary_edges(
 /// Close a mesh with simple planar boundary loops. Caps share vertex indices
 /// with the welded input mesh, and the resulting solid is validated.
 pub fn cap_planar_holes(mesh: &Mesh, tolerance: f64) -> Result<Mesh, String> {
+    fill_boundary_loops(mesh, tolerance, true)
+}
+
+/// Close simple boundary loops with triangular faces, including loops whose
+/// vertices do not lie on one plane. The result must be a valid closed mesh.
+pub fn fill_mesh_holes(mesh: &Mesh, tolerance: f64) -> Result<Mesh, String> {
+    fill_boundary_loops(mesh, tolerance, false)
+}
+
+fn fill_boundary_loops(mesh: &Mesh, tolerance: f64, planar_only: bool) -> Result<Mesh, String> {
     tolerance_valid(tolerance)?;
     let mut output = welded_mesh(mesh, tolerance, false, MAX_SOLID_TRIANGLES)?;
-    let mut next = reverse_boundary_edges(&output.indices, "Cap")?;
+    let operation = if planar_only { "Cap" } else { "FillMeshHoles" };
+    let mut next = reverse_boundary_edges(&output.indices, operation)?;
     if next.is_empty() {
         return Err("The mesh has no open boundary to cap.".into());
     }
@@ -262,17 +273,24 @@ pub fn cap_planar_holes(mesh: &Mesh, tolerance: f64) -> Result<Mesh, String> {
             .fold(Vec3::ZERO, |area, (&a, &b)| area + a.cross(b));
         let normal = area.normalized();
         if ring.len() < 3 || normal == Vec3::ZERO {
-            return Err("Cap encountered a boundary with no enclosed area.".into());
+            return Err(format!(
+                "{operation} encountered a boundary with no enclosed area."
+            ));
         }
-        if points
-            .iter()
-            .any(|&point| point.dot(normal).abs() > tolerance)
+        if planar_only
+            && points
+                .iter()
+                .any(|&point| point.dot(normal).abs() > tolerance)
         {
             return Err("The mesh boundary is not planar within the cap tolerance.".into());
         }
         let triangles = crate::ops::ear_clip(&points);
         if triangles.len() + 2 != ring.len() {
-            return Err("Cap could not triangulate the planar boundary.".into());
+            return Err(if planar_only {
+                "Cap could not triangulate the planar boundary.".into()
+            } else {
+                "FillMeshHoles could not triangulate the boundary.".into()
+            });
         }
         output.indices.extend(
             triangles
