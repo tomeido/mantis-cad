@@ -707,7 +707,7 @@ const VIEW_COMMANDS: &[CommandSpec] = &[
         name: "CPlane",
         component: "viewport_construction_plane",
         example: "CPlane 3Point 0 0 1 1 0 1 0 1 2",
-        help: "Set the working plane with 3Point, XAxis, ZAxis, Vertical, Curve, Object, Origin, View, World, Elevation, Through, Rotate, or Reset. Object aligns to a selected circle, arc, or planar surface. Undo and Redo restore earlier choices in this view.",
+        help: "Set the working plane with 3Point, XAxis, ZAxis, Vertical, Curve, Object, Origin, View, World, Elevation, Through, Rotate, or Reset. Use Object Face to pick a face of the selected mesh. Undo and Redo restore earlier choices in this view.",
     },
     CommandSpec {
         name: "Ortho",
@@ -933,12 +933,23 @@ impl CommandPalette {
                         .group_command(doc, selection, spec.name, &options)
                         .map(|(selection, message)| CommandResult { selection, message })
                 }
-                Ok((spec, options)) if spec.name == "CPlane" => viewport
-                    .construction_plane_command(&options, selection)
-                    .map(|()| CommandResult {
+                Ok((spec, options)) if spec.name == "CPlane" => {
+                    let message = match options.as_slice() {
+                        [mode, face]
+                            if mode.eq_ignore_ascii_case("object")
+                                && face.eq_ignore_ascii_case("face") =>
+                        {
+                            viewport.pick_construction_plane_face(selection)
+                        }
+                        _ => viewport
+                            .construction_plane_command(&options, selection)
+                            .map(|()| "Construction plane updated.".into()),
+                    };
+                    message.map(|message| CommandResult {
                         selection: selection.clone(),
-                        message: "Construction plane updated.".into(),
-                    }),
+                        message,
+                    })
+                }
                 Ok((spec, options)) if spec.name == "CopyCPlaneToAll" => viewport
                     .copy_cplane_command(&options)
                     .map(|message| CommandResult {
