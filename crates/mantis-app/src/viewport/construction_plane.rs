@@ -1,6 +1,6 @@
 use super::{Camera, CameraView, ViewportPanel};
 use crate::workspace::validate_construction_plane;
-use mantis_kernel::{Mat4, Plane, Vec3};
+use mantis_kernel::{Curve, Mat4, Plane, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -155,6 +155,30 @@ impl ViewportPanel {
             _ => Err(NAMED_CPLANE_HELP.into()),
         }
     }
+}
+
+pub(super) fn perpendicular_to_curve(
+    curve: &Curve,
+    parameter: f64,
+    current: Plane,
+) -> Result<Plane, String> {
+    let normal = curve.tangent_at(parameter);
+    if normal == Vec3::ZERO || !normal.is_finite() {
+        return Err("The curve needs a tangent at the chosen parameter.".into());
+    }
+    let x_axis = [current.x_axis, current.y_axis]
+        .into_iter()
+        .map(|axis| axis - normal * axis.dot(normal))
+        .find(|axis| axis.length_sq() > 1e-16)
+        .ok_or("The selected curve cannot orient the construction plane.")?
+        .normalized();
+    let plane = Plane {
+        origin: curve.point_at(parameter),
+        x_axis,
+        y_axis: normal.cross(x_axis).normalized(),
+    };
+    validate_construction_plane(&plane)?;
+    Ok(plane)
 }
 
 pub(super) fn default_plane(view: CameraView) -> Plane {

@@ -703,7 +703,7 @@ const VIEW_COMMANDS: &[CommandSpec] = &[
         name: "CPlane",
         component: "viewport_construction_plane",
         example: "CPlane 3Point 0 0 1 1 0 1 0 1 2",
-        help: "Set the working plane with 3Point, Origin, View, World, Elevation, Through, or Reset. Undo and Redo apply to its changes in this view.",
+        help: "Set the working plane with 3Point, Curve, Origin, View, World, Elevation, Through, or Reset. Undo and Redo restore earlier choices in this view.",
     },
     CommandSpec {
         name: "Ortho",
@@ -930,7 +930,7 @@ impl CommandPalette {
                         .map(|(selection, message)| CommandResult { selection, message })
                 }
                 Ok((spec, options)) if spec.name == "CPlane" => viewport
-                    .set_construction_plane(&options)
+                    .construction_plane_command(&options, selection)
                     .map(|()| CommandResult {
                         selection: selection.clone(),
                         message: "Construction plane updated.".into(),
