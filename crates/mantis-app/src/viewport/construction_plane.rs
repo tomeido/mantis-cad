@@ -1,4 +1,4 @@
-use super::{CameraView, ViewportPanel};
+use super::{Camera, CameraView, ViewportPanel};
 use crate::workspace::validate_construction_plane;
 use mantis_kernel::{Mat4, Plane, Vec3};
 use serde::{Deserialize, Serialize};
@@ -154,24 +154,60 @@ pub(super) fn transform(plane: &Plane) -> Mat4 {
     ])
 }
 
+fn coordinate(value: &str) -> Result<f64, String> {
+    value
+        .parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite() && value.abs() <= 1.0e9)
+        .ok_or_else(|| format!("'{value}' is not a finite coordinate within ±1,000,000,000."))
+}
+
 fn coordinates(values: &[&str]) -> Result<Vec3, String> {
-    let number = |value: &str| {
-        value
-            .parse::<f64>()
-            .ok()
-            .filter(|n| n.is_finite() && n.abs() <= 1.0e9)
-            .ok_or_else(|| format!("'{value}' is not a finite coordinate within ±1,000,000,000."))
-    };
     Ok(Vec3::new(
-        number(values[0])?,
-        number(values[1])?,
-        number(values[2])?,
+        coordinate(values[0])?,
+        coordinate(values[1])?,
+        coordinate(values[2])?,
     ))
 }
 
-pub(super) fn from_command(args: &[&str], current: Plane) -> Result<Option<Plane>, String> {
+pub(super) fn from_command(
+    args: &[&str],
+    current: Plane,
+    camera: Camera,
+) -> Result<Option<Plane>, String> {
     let plane = match args.split_first() {
         Some((mode, [])) if mode.eq_ignore_ascii_case("reset") => return Ok(None),
+        Some((mode, [])) if mode.eq_ignore_ascii_case("view") => Plane {
+            origin: current.origin,
+            x_axis: camera.right(),
+            y_axis: camera.up(),
+        },
+        Some((mode, [name])) if mode.eq_ignore_ascii_case("world") => {
+            let view = CameraView::ALL
+                .into_iter()
+                .find(|view| !view.is_perspective() && view.label().eq_ignore_ascii_case(name))
+                .ok_or("Use CPlane World with Top, Bottom, Front, Back, Right, or Left.")?;
+            let standard = Camera {
+                view,
+                ..Camera::default()
+            };
+            Plane {
+                origin: Vec3::ZERO,
+                x_axis: standard.right(),
+                y_axis: standard.up(),
+            }
+        }
+        Some((mode, [offset])) if mode.eq_ignore_ascii_case("elevation") => Plane {
+            origin: current.origin + current.normal() * coordinate(offset)?,
+            ..current
+        },
+        Some((mode, xyz)) if mode.eq_ignore_ascii_case("through") && xyz.len() == 3 => {
+            let normal = current.normal();
+            Plane {
+                origin: current.origin + normal * (coordinates(xyz)? - current.origin).dot(normal),
+                ..current
+            }
+        }
         Some((mode, xyz)) if mode.eq_ignore_ascii_case("origin") && xyz.len() == 3 => Plane {
             origin: coordinates(xyz)?,
             ..current
@@ -184,14 +220,58 @@ pub(super) fn from_command(args: &[&str], current: Plane) -> Result<Option<Plane
             )
             .ok_or("CPlane 3Point needs three distinct, noncollinear points.")?
         }
-        _ => return Err("Use CPlane 3Point with three XYZ points, CPlane origin with one XYZ point, or CPlane reset.".into()),
+        _ => {
+            return Err(
+                "Use CPlane 3Point, Origin, View, World, Elevation, Through, or Reset.".into(),
+            )
+        }
     };
+    validate_construction_plane(&plane).map_err(|_| {
+        "The construction plane exceeds the supported coordinates or has invalid axes."
+    })?;
     Ok(Some(plane))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn construction_plane_presets_and_offsets_keep_the_current_camera() {
+        let mut viewport = ViewportPanel::new();
+        let camera = viewport.camera;
+        viewport
+            .set_construction_plane(&["World", "Front"])
+            .unwrap();
+        let front = viewport.construction_plane();
+        assert_eq!(front.origin, Vec3::ZERO);
+        assert_eq!(front.x_axis, Vec3::X);
+        assert_eq!(front.y_axis, Vec3::Z);
+        viewport
+            .set_construction_plane(&["Elevation", "3"])
+            .unwrap();
+        assert_eq!(viewport.construction_plane().origin, -Vec3::Y * 3.0);
+        viewport
+            .set_construction_plane(&["Through", "6", "-5", "4"])
+            .unwrap();
+        let shifted = viewport.construction_plane();
+        assert_eq!(shifted.origin, -Vec3::Y * 5.0);
+        assert_eq!(shifted.x_axis, front.x_axis);
+        assert_eq!(shifted.y_axis, front.y_axis);
+        viewport.set_construction_plane(&["View"]).unwrap();
+        let aligned = viewport.construction_plane();
+        assert_eq!(aligned.origin, shifted.origin);
+        assert_eq!(aligned.x_axis, camera.right());
+        assert_eq!(aligned.y_axis, camera.up());
+        assert_eq!(viewport.camera, camera);
+        assert!(viewport
+            .set_construction_plane(&["World", "Perspective"])
+            .is_err());
+        assert!(viewport
+            .set_construction_plane(&["Elevation", "1e12"])
+            .is_err());
+        assert_eq!(viewport.construction_plane(), aligned);
+    }
 
     #[test]
     fn construction_planes_restore_between_views_and_reject_collinear_points() {

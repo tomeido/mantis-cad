@@ -2174,7 +2174,8 @@ impl ViewportPanel {
     }
 
     pub fn set_construction_plane(&mut self, options: &[&str]) -> Result<(), String> {
-        let plane = construction_plane::from_command(options, self.construction_plane())?;
+        let plane =
+            construction_plane::from_command(options, self.construction_plane(), self.camera)?;
         self.apply_construction_plane(plane);
         Ok(())
     }
