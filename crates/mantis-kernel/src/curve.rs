@@ -709,6 +709,46 @@ impl Curve {
         }
     }
 
+    /// Whether the curve's defining geometry lies in a common plane.
+    pub fn is_planar(&self) -> bool {
+        match self {
+            Curve::Circle { plane, .. } | Curve::Arc { plane, .. } => {
+                plane.origin.is_finite() && plane.x_axis.is_finite() && plane.y_axis.is_finite()
+            }
+            _ => self
+                .control_vertices()
+                .is_ok_and(|points| crate::ops::points_are_planar(&points)),
+        }
+    }
+
+    /// Recognize lines and single-span splines whose control vertices lie on their end segment.
+    pub fn is_straight_segment(&self) -> bool {
+        if let Curve::Line { a, b } = self {
+            return a.is_finite() && b.is_finite();
+        }
+        let Curve::Nurbs(curve) = self else {
+            return false;
+        };
+        let points = &curve.control_points;
+        if points.len() < 2 || points.len() != curve.degree.saturating_add(1) {
+            return false;
+        }
+        let origin = points[0];
+        let axis = points[points.len() - 1] - origin;
+        let length = axis.length();
+        if !length.is_finite() || length <= EPS {
+            return false;
+        }
+        let direction = axis / length;
+        let tolerance = length * 1e-8 + EPS;
+        points.iter().all(|&point| {
+            let offset = point - origin;
+            let distance = offset.dot(direction);
+            (-tolerance..=length + tolerance).contains(&distance)
+                && offset.cross(direction).length() <= tolerance
+        })
+    }
+
     /// Whether the curve forms a closed loop. Circle: always. Polyline: the
     /// `closed` flag, or first == last (3+ points). Arc: |sweep| >= 2π - eps.
     /// Nurbs: endpoints coincide (relative tolerance). Line: never.
