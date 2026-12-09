@@ -27,7 +27,7 @@ from OCP.BRepOffsetAPI import (BRepOffsetAPI_MakeOffsetShape, BRepOffsetAPI_Make
 from OCP.BRepPrimAPI import (BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder,
                             BRepPrimAPI_MakeHalfSpace, BRepPrimAPI_MakePrism,
                             BRepPrimAPI_MakeRevol, BRepPrimAPI_MakeSphere)
-from OCP.BRepTools import BRepTools
+from OCP.BRepTools import BRepTools, BRepTools_WireExplorer
 from OCP.BRepBndLib import BRepBndLib
 from OCP.Bnd import Bnd_Box
 from OCP.GProp import GProp_GProps
@@ -424,6 +424,74 @@ def duplicate_edges(inputs, parameters, warnings, document):
                         "geometry": {"kind": "curve", "curve": curve}})
     if not objects:
         raise BridgeError("The selected edges have no curves to duplicate")
+    return {"objects": objects, "warnings": warnings}
+
+
+def border_curve_parts(wire, closed, warnings):
+    from rhino_bridge import curve_to_rhino
+
+    explorer = BRepTools_WireExplorer(TopoDS.Wire_s(wire))
+    ordered = []
+    while explorer.More():
+        edge = explorer.Current()
+        if not BRep_Tool.Degenerated_s(edge):
+            ordered.append(edge)
+        explorer.Next()
+
+    edges = [edge for edge in unique_edges(wire) if not BRep_Tool.Degenerated_s(edge)]
+    if len(ordered) != len(edges):
+        warnings.append("A boundary could not be ordered; its exact edges were returned separately")
+        return [duplicate_edge_curve(edge) for edge in edges]
+    segments = [duplicate_edge_curve(edge) for edge in ordered]
+    if len(segments) <= 1:
+        return segments
+    if len(segments) > 4096:
+        warnings.append("A boundary exceeded the polycurve size limit; its exact edges were returned separately")
+        return segments
+
+    endpoints = []
+    for segment in segments:
+        curve = curve_to_rhino(segment)
+        start, end = curve.PointAtStart, curve.PointAtEnd
+        endpoints.append(((start.X, start.Y, start.Z), (end.X, end.Y, end.Z)))
+        if "Nurbs" in segment:
+            poles = segment["Nurbs"]["control_points"]
+            extents = [max(p[axis] for p in poles) - min(p[axis] for p in poles) for axis in ("x", "y", "z")]
+            if start.DistanceTo(end) < 1e-9 * max(1., math.hypot(*extents)):
+                warnings.append("A boundary contains a closed edge; its exact edges were returned separately")
+                return segments
+    # PolyCurve accepts join gaps up to the Rust kernel's floating-point roundoff.
+    following = endpoints[1:] + endpoints[:1] if closed else endpoints[1:]
+    for (_, end), (start, _) in zip(endpoints, following):
+        scale = max(1., *map(abs, end), *map(abs, start))
+        if math.dist(end, start) > 32 * math.ulp(1.) * scale:
+            warnings.append("A boundary has geometric gaps; its exact edges were returned separately")
+            return segments
+    return [{"PolyCurve": {"segments": segments, "closed": closed}}]
+
+
+def duplicate_borders(inputs, warnings, document):
+    if not 1 <= len(inputs) <= 64:
+        raise BridgeError("Duplicate B-rep borders requires 1–64 objects")
+    objects = []
+    for index, record in enumerate(inputs, 1):
+        shape = shape_from_record(record, warnings, document)
+        bounds = ShapeAnalysis_FreeBounds(shape, False, True, False)
+        source_name = record.get("name") or f"B-rep {index}"
+        count = 0
+        for wires, closed in ((bounds.GetClosedWires(), True), (bounds.GetOpenWires(), False)):
+            for wire in explore(wires, TopAbs_WIRE):
+                for curve in border_curve_parts(wire, closed, warnings):
+                    count += 1
+                    name = (f"Border {count} of {source_name}")[:1024]
+                    objects.append({"name": name, "layer": "MantisCAD BRep",
+                                    "geometry": {"kind": "curve", "curve": curve}})
+                    if len(objects) > 10000:
+                        raise BridgeError("The selected B-reps exceed the border curve limit")
+        if not count:
+            warnings.append(f"Object {index} has no free boundary")
+    if not objects:
+        raise BridgeError("The selected B-reps have no free boundary to duplicate")
     return {"objects": objects, "warnings": warnings}
 
 
@@ -1001,6 +1069,8 @@ def brep(request):
         return cap_planar_holes(inputs, parameters, warnings, request.get("document"))
     elif operation == "duplicate_edges":
         return duplicate_edges(inputs, parameters, warnings, request.get("document"))
+    elif operation == "duplicate_borders":
+        return duplicate_borders(inputs, warnings, request.get("document"))
     elif operation in ("trim", "split_plane"):
         if len(inputs) != 1:
             raise BridgeError("Plane trim requires one object" if operation == "trim" else "Plane split requires one closed solid")

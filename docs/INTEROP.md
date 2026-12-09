@@ -182,6 +182,10 @@ Series 개수, Divide Curve 분할 수, NURBS 차수, List Item 인덱스에 실
 - **Duplicate B-rep edges**는 선택한 B-rep의 모서리를 편집 가능한 곡선으로 복제합니다.
   0부터 시작하는 모서리 번호를 비우면 모든 모서리를 복제합니다.
   [Rhino DupEdge 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/dupedge.htm)
+- **Duplicate B-rep borders**는 선택한 열린 B-rep의 바깥 경계와 구멍의 경계를
+  편집 가능한 곡선으로 복제합니다. 경계에 간격이 있으면 모서리 곡선을 개별적으로
+  유지합니다.
+  [Rhino DupBorder 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/dupborder.htm)
 - **Fillet edges:** 반지름과 0부터 시작하는 모서리 번호를 입력합니다.
 - **Chamfer edges**는 지정한 모서리의 양쪽 면을 같은 거리만큼 깎습니다.
   거리 단위는 mm이며 모서리 번호를 비워 두면 전체에 적용합니다.

@@ -841,6 +841,54 @@ class CompatibilityTests(unittest.TestCase):
             self.assertAlmostEqual(result["metrics"]["volume"], 8 * math.pi, delta=1e-6)
             self.assertAlmostEqual(result["metrics"]["area"], 16 * math.pi, delta=1e-5)
 
+    def test_duplicate_brep_borders_preserves_outer_and_inner_closed_curves(self):
+        plane = ocp.gp_Pln(ocp.gp_Pnt(0, 0, 0), ocp.gp_Dir(0, 0, 1))
+        outer = ocp.BRepBuilderAPI_MakeFace(plane, -3, 3, -3, 3).Face()
+        inner = ocp.BRepBuilderAPI_MakeFace(plane, -1, 1, -1, 1).Face()
+        ring = ocp.BRepAlgoAPI_Cut(outer, inner).Shape()
+        request = {"operation": "duplicate_borders",
+                   "objects": [self.box(), ocp.shape_record(ring, "Plate")]}
+        result = ocp.brep(request)
+        self.assertEqual(len(result["objects"]), 2)
+        self.assertTrue(any("Object 1 has no free boundary" in warning for warning in result["warnings"]))
+        widths = []
+        for record in result["objects"]:
+            data = record["geometry"]["curve"]["PolyCurve"]
+            self.assertTrue(data["closed"])
+            self.assertEqual(len(data["segments"]), 4)
+            curve = bridge.curve_to_rhino(record["geometry"]["curve"])
+            widths.append(curve.GetBoundingBox().Max.X - curve.GetBoundingBox().Min.X)
+        self.assertCountEqual(widths, [2., 6.])
+        destination = self.root / "plate-borders.3dm"
+        bridge.export_3dm({"path": str(destination), "objects": result["objects"]})
+        self.assertTrue(all(isinstance(obj.Geometry, rhino.PolyCurve) and obj.Geometry.IsClosed
+                            for obj in rhino.File3dm.Read(str(destination)).Objects))
+        with self.assertRaisesRegex(common.BridgeError, "no free boundary"):
+            ocp.brep(dict(request, objects=[self.box()]))
+
+    def test_duplicate_brep_borders_omits_internal_seams_and_joins_mixed_edges(self):
+        from OCP.BRepAdaptor import BRepAdaptor_Surface
+        from OCP.GeomAbs import GeomAbs_Cylinder
+        from OCP.gp import gp_Circ
+
+        cylinder = ocp.BRepPrimAPI_MakeCylinder(2., 4.).Shape()
+        wall, = (face for face in ocp.explore(cylinder, ocp.TopAbs_FACE)
+                 if BRepAdaptor_Surface(ocp.TopoDS.Face_s(face)).GetType() == GeomAbs_Cylinder)
+        circle = gp_Circ(ocp.gp_Ax2(ocp.gp_Pnt(5, 0, 0), ocp.gp_Dir(0, 0, 1)), 1.)
+        arc = ocp.BRepBuilderAPI_MakeEdge(circle, 0., math.pi).Edge()
+        line = ocp.BRepBuilderAPI_MakeEdge(ocp.gp_Pnt(4, 0, 0), ocp.gp_Pnt(6, 0, 0)).Edge()
+        wire = ocp.BRepBuilderAPI_MakeWire(arc, line).Wire()
+        plate = ocp.BRepBuilderAPI_MakeFace(wire, True).Face()
+        result = ocp.brep({"operation": "duplicate_borders",
+                           "objects": [ocp.shape_record(wall, "Cylinder wall"), ocp.shape_record(plate, "Plate")]})
+        a, b, mixed = [record["geometry"]["curve"] for record in result["objects"]]
+        circles = [bridge.curve_to_rhino(item) for item in (a, b)]
+        self.assertTrue(all(curve.IsClosed for curve in circles))
+        self.assertCountEqual([curve.PointAtStart.Z for curve in circles], [0., 4.])
+        self.assertTrue(mixed["PolyCurve"]["closed"])
+        self.assertCountEqual([next(iter(seg)) for seg in mixed["PolyCurve"]["segments"]], ["Nurbs", "Line"])
+        self.assertTrue(bridge.curve_to_rhino(mixed).IsClosed)
+
     def test_rhino_mesh_edit_invalidates_embedded_exact_source(self):
         path = self.root / "editable.3dm"
         bridge.export_3dm({"path": str(path), "objects": [self.box()]})
