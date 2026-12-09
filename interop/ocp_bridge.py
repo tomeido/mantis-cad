@@ -562,6 +562,114 @@ def project_to_brep(inputs, parameters, warnings, document):
     return {"objects": objects, "warnings": warnings}
 
 
+def axis_range(shape, direction):
+    bounds = Bnd_Box()
+    BRepBndLib.Add_s(shape, bounds, False)
+    limits = bounds.Get()
+    extents = [(a * axis, b * axis) for a, b, axis in
+               zip(limits[:3], limits[3:], (direction.X(), direction.Y(), direction.Z()))]
+    return math.fsum(map(min, extents)), math.fsum(map(max, extents))
+
+
+def surface_regions(shape, separators):
+    faces = list(explore(shape, TopAbs_FACE))
+    edge_map = TopTools_IndexedMapOfShape()
+    owners, adjacent = {}, [set() for _ in faces]
+    for index, face in enumerate(faces):
+        for edge in unique_edges(face):
+            if separators.Contains(edge) or BRep_Tool.Degenerated_s(edge):
+                continue
+            key = edge_map.Add(edge)
+            neighbor = owners.setdefault(key, index)
+            if neighbor != index:
+                adjacent[index].add(neighbor)
+                adjacent[neighbor].add(index)
+
+    visited, parts = set(), []
+    for index in range(len(faces)):
+        if index in visited:
+            continue
+        members, pending = [], [index]
+        visited.add(index)
+        while pending:
+            current = pending.pop()
+            members.append(faces[current])
+            for neighbor in sorted(adjacent[current]):
+                if neighbor not in visited:
+                    visited.add(neighbor)
+                    pending.append(neighbor)
+        if len(members) == 1:
+            parts.append(members[0])
+        else:
+            shell = TopoDS_Shell()
+            builder = BRep_Builder()
+            builder.MakeShell(shell)
+            for face in members:
+                builder.Add(shell, face)
+            shell.Closed(BRep_Tool.IsClosed_s(shell))
+            parts.append(valid(shell))
+    return parts
+
+
+def split_surface_curves(inputs, parameters, warnings, document):
+    import rhino_bridge
+
+    curves, surfaces = [], []
+    for record in inputs:
+        if record["geometry"].get("kind") == "curve":
+            curves.append(record["geometry"]["curve"])
+        else:
+            surfaces.append(record)
+    if len(surfaces) != 1 or not 1 <= len(curves) <= 63:
+        raise BridgeError("Split with curves requires one open B-rep and 1–63 cutting curves")
+    source = shape_from_record(surfaces[0], warnings, document)
+    if next(explore(source, TopAbs_SOLID), None) is not None or next(explore(source, TopAbs_FACE), None) is None:
+        raise BridgeError("Select an open B-rep surface or polysurface to split")
+    axis = gp_Dir(*xyz(vector(parameters.get("direction", Z))))
+    direction = gp_Vec(axis)
+    scale = rhino_bridge.unit_scale_to_mm(document, warnings)
+    target_min, target_max = axis_range(source, axis)
+    targets, tools = TopTools_ListOfShape(), TopTools_ListOfShape()
+    targets.Append(source)
+    for index, curve in enumerate(curves, 1):
+        wire = curve_wire(curve, scale)
+        curve_min, curve_max = axis_range(wire, axis)
+        gap = max(1e-5, (target_max - target_min) * 1e-6,
+                  *(64 * math.ulp(value) for value in (target_min, target_max, curve_min, curve_max)))
+        shift = target_min - curve_max - gap
+        length = target_max - (curve_min + shift) + gap
+        transform = gp_Trsf()
+        transform.SetTranslation(direction.Multiplied(shift))
+        wire = BRepBuilderAPI_Transform(wire, transform, True).Shape()
+        try:
+            prism = BRepPrimAPI_MakePrism(wire, direction.Multiplied(length), True, True)
+            tool = prism.Shape()
+        except RuntimeError as error:
+            raise BridgeError(f"Curve {index} could not create a cutting surface in that direction") from error
+        if not prism.IsDone() or next(explore(tool, TopAbs_FACE), None) is None:
+            raise BridgeError(f"Curve {index} could not create a cutting surface in that direction")
+        tools.Append(valid(tool))
+
+    splitter = BRepAlgoAPI_Splitter()
+    splitter.SetArguments(targets)
+    splitter.SetTools(tools)
+    splitter.SetNonDestructive(True)
+    splitter.SetRunParallel(False)
+    splitter.Build()
+    if not splitter.IsDone():
+        raise BridgeError("OpenCascade could not split the surface with those curves")
+    separators = TopTools_IndexedMapOfShape()
+    original_regions = [region for part in shape_parts(source) for region in surface_regions(part, separators)]
+    for edge in splitter.SectionEdges():
+        separators.Add(edge)
+    parts = [region for part in shape_parts(valid(splitter.Shape())) for region in surface_regions(part, separators)]
+    if len(parts) <= len(original_regions):
+        raise BridgeError("The projected curves did not divide the B-rep into separate pieces")
+    deflection = parameters.get("deflection", 0.05)
+    objects = [shape_record(part, f"Split surface {index}", deflection) for index, part in enumerate(parts, 1)]
+    return {"objects": objects, "warnings": warnings, "metrics": metrics(compound(parts))}
+
+
 def shape_record(shape, name, deflection=0.05):
     valid(shape)
     source = encode_shape(shape)  # Excludes triangulations; exact B-rep stays compact.
@@ -1140,6 +1248,8 @@ def brep(request):
         return duplicate_borders(inputs, warnings, request.get("document"))
     elif operation == "project_to_brep":
         return project_to_brep(inputs, parameters, warnings, request.get("document"))
+    elif operation == "split_surface_curves":
+        return split_surface_curves(inputs, parameters, warnings, request.get("document"))
     elif operation in ("trim", "split_plane"):
         if len(inputs) != 1:
             raise BridgeError("Plane trim requires one object" if operation == "trim" else "Plane split requires one closed solid")
