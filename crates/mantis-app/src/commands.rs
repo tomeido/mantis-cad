@@ -96,6 +96,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Change the text of the selected annotation leader.",
     },
     CommandSpec {
+        name: "DimArea",
+        component: "annotation_area_dimension",
+        example: "DimArea Text 1 0 0 0",
+        help: "Label the area of one selected mesh or closed planar curve. Click the label position or enter height and XYZ coordinates.",
+    },
+    CommandSpec {
         name: "DimAligned",
         component: "aligned_dimension",
         example: "DimAligned 0 0 0 3 4 0 0 4 0",
@@ -1258,6 +1264,28 @@ impl CommandPalette {
                             message,
                         })
                 }
+                Ok((spec, options)) if spec.name == "DimArea" => parse_area_dimension(&options)
+                    .and_then(|(height, origin)| {
+                        let (source, label) = area_dimension_source(doc, selection)?;
+                        if let Some(origin) = origin {
+                            let layer = viewport.active_layer(&doc.graph);
+                            place_area_dimension(
+                                doc,
+                                source,
+                                height,
+                                origin,
+                                viewport.construction_plane(),
+                                layer,
+                            )
+                        } else {
+                            viewport
+                                .start_area_dimension(source.0, height, label)
+                                .map(|message| CommandResult {
+                                    selection: selection.clone(),
+                                    message,
+                                })
+                        }
+                    }),
                 Ok((spec, options))
                     if spec.name == "DimAngle" && strip_angle_points(&options).1.is_empty() =>
                 {
@@ -3023,6 +3051,110 @@ fn parse_planar_text<'a>(
     Ok((output, height, origin, text))
 }
 
+fn parse_area_dimension(args: &[&str]) -> Result<(f64, Option<Vec3>), String> {
+    const USAGE: &str = "Use DimArea [Text] [height [X Y Z]].";
+    let args = match args {
+        [mode, rest @ ..] if mode.eq_ignore_ascii_case("text") => rest,
+        _ => args,
+    };
+    let values = args.iter().map(|field| {
+        field.parse::<f64>().ok()
+            .filter(|number| number.abs() <= 1e9)
+            .ok_or("Area annotation coordinates and height must be finite and within ±1,000,000,000.")
+    }).collect::<Result<Vec<_>, _>>()?;
+    let (height, origin) = match values.as_slice() {
+        [] => (1.0, None),
+        [height] => (*height, None),
+        [height, x, y, z] => (*height, Some(Vec3::new(*x, *y, *z))),
+        _ => return Err(USAGE.into()),
+    };
+    if height <= 1e-9 {
+        return Err("Area annotation height must be greater than 1e-9 model units.".into());
+    }
+    Ok((height, origin))
+}
+
+fn area_dimension_source(
+    doc: &mut Document,
+    selection: &BTreeSet<NodeId>,
+) -> Result<((NodeId, u16), String), String> {
+    if !doc.editable() {
+        return Err("History is read-only; return to the latest block first.".into());
+    }
+    let message = "Select one visible mesh or closed planar curve to dimension.";
+    let selected = crate::viewport::object_locks::unlocked_selection(&doc.graph, selection);
+    let source = selected
+        .first()
+        .copied()
+        .filter(|_| selected.len() == 1)
+        .filter(|id| doc.graph.nodes.get(id).is_some_and(|node| node.preview()))
+        .ok_or(message)?;
+    doc.evaluate();
+    let values = doc.last_eval.outputs.get(&source).ok_or(message)?;
+    let mut geometry = values
+        .iter()
+        .enumerate()
+        .filter(|(_, value)| matches!(value, Value::Mesh(_) | Value::Curve(_)));
+    let (port, value) = geometry.next().ok_or(message)?;
+    if geometry.next().is_some() {
+        return Err(message.into());
+    }
+    let port = u16::try_from(port).map_err(|_| message)?;
+    let area = doc
+        .registry
+        .get("area")
+        .ok_or("The area component is unavailable.")?;
+    let measured = area.eval(std::slice::from_ref(value), &BTreeMap::new())?;
+    let [Value::Number(value)] = measured.as_slice() else {
+        return Err("The selected object has no measurable area.".into());
+    };
+    Ok(((source, port), mantis_graph::area_annotation_label(*value)?))
+}
+
+fn place_area_dimension(
+    doc: &mut Document,
+    source: (NodeId, u16),
+    height: f64,
+    origin: Vec3,
+    plane: Plane,
+    layer: Option<NodeId>,
+) -> Result<CommandResult, String> {
+    let mut recipe = Recipe::default();
+    let measurement = recipe.add("area");
+    recipe.ops.push(GraphOp::Connect {
+        from: source,
+        to: (measurement, 0),
+    });
+    let dimension = recipe.add("annotation_area_dimension");
+    recipe.wire(measurement, dimension, 0);
+    for (index, (name, vector)) in ["Origin", "Width axis", "Height axis"]
+        .into_iter()
+        .zip([origin, plane.x_axis * height, plane.y_axis * height])
+        .enumerate()
+    {
+        recipe.vector(
+            dimension,
+            index as u16 + 1,
+            &[vector.x, vector.y, vector.z],
+            name,
+        );
+    }
+    if let Some(layer) = layer {
+        recipe.param(
+            dimension,
+            crate::viewport::layers::LAYER_MEMBERSHIP,
+            ParamValue::Text(layer.to_hex()),
+        );
+    }
+    recipe.evaluate(doc, "DimArea")?;
+    recipe.layout(doc);
+    doc.apply_ops(recipe.ops)?;
+    Ok(CommandResult {
+        selection: BTreeSet::from([dimension]),
+        message: "Placed a linked area dimension.".into(),
+    })
+}
+
 fn place_text(
     doc: &mut Document,
     height: f64,
@@ -3874,6 +4006,13 @@ fn execute_with_context(
     };
     if let Some(kind) = annotation_kind {
         return execute_annotation_text(doc, selection, input, kind);
+    }
+    if spec.name == "DimArea" {
+        let (height, origin) = parse_area_dimension(&args)?;
+        let origin = origin.ok_or("Enter the X, Y and Z coordinates of the area label.")?;
+        let (source, _) = area_dimension_source(doc, selection)?;
+        let plane = construction_plane.unwrap_or_else(Plane::world_xy);
+        return place_area_dimension(doc, source, height, origin, plane, layer);
     }
     if matches!(spec.name, "DimRadius" | "DimDiameter") {
         return execute_radial_dimension(doc, selection, &args, spec.name == "DimDiameter", layer);
@@ -7466,6 +7605,46 @@ BLOCK_RECORD
     }
 
     #[test]
+    fn area_dimensions_update_when_their_original_curve_changes() {
+        let mut document = doc();
+        let empty = BTreeSet::new();
+        let line = run(&mut document, &empty, "Line 0 0 0 2 0 0");
+        let original = document.graph.clone();
+        assert!(execute(&mut document, &line, "DimArea Text 1 0 0 0").is_err());
+        assert_eq!(document.graph, original);
+        let source = run(&mut document, &empty, "Circle 2");
+        let circle = *source.first().unwrap();
+        let dimension = run(&mut document, &source, "DimArea Text 1 0 3 0");
+        let Value::PlanarText(label) = first(&mut document, &dimension) else {
+            panic!("expected linked area text");
+        };
+        assert_eq!(&*label.text, "Area 12.566");
+        assert_eq!(label.origin, Vec3::new(0.0, 3.0, 0.0));
+        let radius = document
+            .graph
+            .edges
+            .iter()
+            .find(|edge| edge.to == (circle, 1))
+            .unwrap()
+            .from
+            .0;
+        document
+            .apply_ops(vec![GraphOp::SetParam {
+                id: radius,
+                key: "value".into(),
+                value: ParamValue::Number(3.0),
+            }])
+            .unwrap();
+        let Value::PlanarText(updated) = first(&mut document, &dimension) else {
+            panic!("expected updated area text");
+        };
+        assert_eq!(&*updated.text, "Area 28.274");
+        assert_eq!(updated.origin, label.origin);
+        document.undo_pending().unwrap();
+        assert_eq!(first(&mut document, &dimension), Value::PlanarText(label));
+    }
+
+    #[test]
     fn measurements_report_editable_results_and_reject_undefined_geometry() {
         let mut d = doc();
         let left = run(&mut d, &BTreeSet::new(), "Point 0 0 0");
@@ -9042,9 +9221,8 @@ BLOCK_RECORD
                 | "Unweld"
                 | "Smooth" => run(&mut d, &BTreeSet::new(), "Box 10 10 10"),
                 "ReduceMesh" => run(&mut d, &BTreeSet::new(), "Sphere 5"),
-                "Area" | "Volume" | "Section" | "Contour" | "ExtractWireframe" | "Make2D" => {
-                    run(&mut d, &BTreeSet::new(), "Box 1 2 3")
-                }
+                "Area" | "DimArea" | "Volume" | "Section" | "Contour" | "ExtractWireframe"
+                | "Make2D" => run(&mut d, &BTreeSet::new(), "Box 1 2 3"),
                 "Revolve" => run(&mut d, &BTreeSet::new(), "Line 5 0 0 5 0 10"),
                 "DupBorder" | "OffsetMesh" => {
                     let profile = run(&mut d, &BTreeSet::new(), "Rectangle 4 3");

@@ -171,6 +171,11 @@ pub enum Draw {
         text: Arc<str>,
         output: TextOutput,
     },
+    AreaDimension {
+        sources: BTreeSet<NodeId>,
+        origin: Vec3,
+        height: f64,
+    },
     CurveAngle {
         sources: BTreeSet<NodeId>,
         placement: Vec3,
@@ -240,6 +245,7 @@ impl Draw {
             | Self::Mirror { sources, .. }
             | Self::SetCoordinates { sources, .. }
             | Self::RadialDimension { sources, .. }
+            | Self::AreaDimension { sources, .. }
             | Self::CurveAngle { sources, .. }
             | Self::MoveControlPoint { sources, .. } => Some(sources),
             _ => None,
@@ -331,6 +337,13 @@ impl Draw {
                 }
                 _ => format!("{} {height} {x} {y} {z} | {text}", output.command()),
             },
+            Self::AreaDimension {
+                origin: Vec3 { x, y, z },
+                height,
+                ..
+            } => {
+                format!("DimArea Text {height} {x} {y} {z}")
+            }
             Self::Leader { points, text } => {
                 let mut command = String::from("Leader");
                 for Vec3 { x, y, z } in points {
@@ -470,6 +483,7 @@ pub(super) struct Drawing {
     angle_source: Option<AngleSource>,
     leader_text: Option<Arc<str>>,
     planar_text: Option<(f64, Arc<str>, TextOutput)>,
+    area_source: Option<NodeId>,
 }
 
 struct CurveDimensionReference {
@@ -528,6 +542,11 @@ impl Drawing {
             Tool::TextObject
         };
         self.planar_text = Some((height, text, output));
+    }
+
+    pub(super) fn prepare_area_dimension(&mut self, source: NodeId, height: f64, text: Arc<str>) {
+        self.prepare_planar_text(height, text, TextOutput::Annotation);
+        self.area_source = Some(source);
     }
 
     pub(super) fn prepare_leader(&mut self, text: Arc<str>) {
@@ -638,6 +657,7 @@ impl Drawing {
             Tool::RadialDimension => "DimRadius",
             Tool::AngularDimension => "DimAngle",
             Tool::Leader => "Leader",
+            Tool::PlanarText if self.area_source.is_some() => "DimArea",
             Tool::PlanarText => "Text",
             Tool::TextObject => "TextObject",
             Tool::Move => "Move",
@@ -692,6 +712,7 @@ impl Drawing {
             self.angle_source = None;
             self.leader_text = None;
             self.planar_text = None;
+            self.area_source = None;
             if self.tool.transforms_objects() {
                 self.transform_sources.extend(
                     items
@@ -981,6 +1002,7 @@ impl Drawing {
         self.angle_source = None;
         self.leader_text = None;
         self.planar_text = None;
+        self.area_source = None;
     }
 
     pub fn accept_transform(&mut self, scene: &[SceneItem]) -> Result<(), &'static str> {
@@ -1080,11 +1102,19 @@ impl Drawing {
                     .planar_text
                     .as_ref()
                     .ok_or("Enter the annotation text.")?;
-                Draw::PlanarText {
-                    origin: point,
-                    height: *height,
-                    text: Arc::clone(text),
-                    output: *output,
+                if let Some(source) = self.area_source {
+                    Draw::AreaDimension {
+                        sources: BTreeSet::from([source]),
+                        origin: point,
+                        height: *height,
+                    }
+                } else {
+                    Draw::PlanarText {
+                        origin: point,
+                        height: *height,
+                        text: Arc::clone(text),
+                        output: *output,
+                    }
                 }
             }
             (Tool::SetPoint, _) => Draw::SetCoordinates {
