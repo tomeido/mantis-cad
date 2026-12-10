@@ -318,7 +318,11 @@ impl Writer {
         self.picture_line(ocs, bend, dimension.placement)?;
 
         let coordinate = (dimension.feature - dimension.plane.origin).dot(axis);
-        let text = measurement_label(coordinate);
+        let text = measurement_label(if dimension.absolute_label {
+            coordinate.abs()
+        } else {
+            coordinate
+        });
         let height = (offset.length() * 0.12).clamp(1e-8, 5.0);
         let right = dimension.plane.x_axis;
         let up = dimension.plane.y_axis;

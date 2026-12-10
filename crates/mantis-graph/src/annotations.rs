@@ -426,6 +426,7 @@ pub struct OrdinateDimension {
     pub axis: DimensionAxis,
     pub feature: Vec3,
     pub placement: Vec3,
+    pub absolute_label: bool,
 }
 
 impl OrdinateDimension {
@@ -458,6 +459,7 @@ impl OrdinateDimension {
             axis,
             feature: project(feature),
             placement: project(placement),
+            absolute_label: false,
         };
         if !dimension.is_valid() {
             return Err("Place the ordinate label away from its measured point.");
@@ -490,6 +492,20 @@ impl OrdinateDimension {
 
     pub fn coordinate(&self) -> f64 {
         (self.feature - self.plane.origin).dot(self.axes().0)
+    }
+
+    pub fn with_absolute_label(mut self, absolute: bool) -> Self {
+        self.absolute_label = absolute;
+        self
+    }
+
+    pub fn label_coordinate(&self) -> f64 {
+        let coordinate = self.coordinate();
+        if self.absolute_label {
+            coordinate.abs()
+        } else {
+            coordinate
+        }
     }
 
     pub fn points(&self) -> [Vec3; 3] {

@@ -2792,12 +2792,13 @@ impl ViewportPanel {
         &mut self,
         editable: bool,
         axis: Option<mantis_graph::DimensionAxis>,
+        absolute: bool,
     ) -> Result<String, String> {
         if !editable {
             return Err("History is read-only; return to the latest block first.".into());
         }
         self.cancel_drawing();
-        self.drawing.prepare_ordinate_dimension(axis);
+        self.drawing.prepare_ordinate_dimension(axis, absolute);
         Ok("Pick the point whose coordinate you want to dimension.".into())
     }
 

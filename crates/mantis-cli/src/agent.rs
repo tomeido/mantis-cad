@@ -129,6 +129,7 @@ fn runtime_value_json(value: &Value) -> JsonValue {
             "feature": vec3_json(dimension.feature),
             "placement": vec3_json(dimension.placement),
             "coordinate": json_number(dimension.coordinate()),
+            "label_coordinate": json_number(dimension.label_coordinate()),
             "bounds": bbox_json(dimension.bounds()),
         }),
         Value::AngularDimension(dimension) => json!({

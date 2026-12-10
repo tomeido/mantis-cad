@@ -26,7 +26,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 주석 점 | `Dot 1 2 3 이 모서리 확인` | 모델의 XYZ 위치에 화면을 향하는 고정 크기 라벨 배치 |
 | 지시선 주석 | `Leader 0 0 0 2 2 0 \| 확인 필요` | 첫 점에 화살표를 놓고 마지막 점에 설명 연결 |
 | 정렬 치수 | `DimAligned 0 0 0 3 4 0 0 4 0` | 두 점 사이의 3D 거리와 치수선 위치 지정 |
-| 좌표 치수 | `DimOrdinate`, `DimOrdinate X -4 3 0 -3 7 0` | 작업 평면 원점에서 측정점까지의 부호 있는 X 또는 Y 좌표를 지시선과 함께 표시 |
+| 좌표 치수 | `DimOrdinate`, `DimOrdinate Signed X -4 3 0 -3 7 0` | 작업 평면 원점에서 측정점까지의 X 또는 Y 거리를 표시하고 Signed로 좌표 부호를 표시 |
 | 수평·수직 치수 | `Dim Horizontal 0 0 0 3 4 0 0 6 0` | 현재 CPlane의 X축 또는 Y축 방향 거리 측정 |
 | 각도 치수 | `DimAngle Points 0 0 0 3 0 0 0 3 0 4 4 0` | 꼭짓점과 두 방향 사이의 각도 표기, 원호를 선택해 원호 각도 표기 가능 |
 | 두 직선 사이의 각도 | `DimAngle -1 4 0` | 선택한 두 직선과 치수 위치로 각도를 지정 |
@@ -263,6 +263,13 @@ XZ, YZ, XY에 해당하는 평면을 사용합니다.
 [Rhino 회전 치수 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/dimension_commands.htm#DimRotated)
 
 [Rhino 선형 치수 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/dimension_commands.htm#Dim)
+
+`DimOrdinate`의 기본 레이블은 원점에서 측정점까지의 거리를 양수로 표시합니다.
+`DimOrdinate Signed X -4 3 0 -3 7 0`처럼 `Signed`를 지정하면 좌표 부호를 표시합니다.
+MantisCAD 도면에는 표시 방식과 좌표가 함께 저장됩니다. DXF로 내보낸 치수에는
+편집 가능한 좌표와 선택한 표시 방식으로 그린 치수 그림이 들어갑니다.
+[Rhino 좌표 치수 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/dimension_commands.htm#DimOrdinate)
+
 
 `DimAngle Points`는 꼭짓점, 두 방향을 정하는 점, 치수 원호 위치를 차례로 지정합니다.
 치수 원호를 어느 쪽에 놓는지에 따라 내각 또는 180°가 넘는 바깥쪽 각도를 표시합니다.

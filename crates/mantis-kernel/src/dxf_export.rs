@@ -665,6 +665,7 @@ DIMENSION
                 feature,
                 placement,
                 vertical: false,
+                absolute_label: false,
             }),
         };
         let output = write_ascii(&[input]).unwrap();

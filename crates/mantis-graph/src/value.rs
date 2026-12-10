@@ -413,7 +413,7 @@ impl Value {
                 format!("Radial Dimension ({:.3})", dimension.length())
             }
             Value::OrdinateDimension(dimension) => {
-                format!("Ordinate Dimension ({:.3})", dimension.coordinate())
+                format!("Ordinate Dimension ({:.3})", dimension.label_coordinate())
             }
             Value::AngularDimension(dimension) => format!(
                 "Angular Dimension ({:.3}°)",

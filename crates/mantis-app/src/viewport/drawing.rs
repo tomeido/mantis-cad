@@ -278,8 +278,13 @@ impl Draw {
                     y: ly,
                     z: lz,
                 } = dimension.placement;
+                let mode = if dimension.absolute_label {
+                    "Absolute"
+                } else {
+                    "Signed"
+                };
                 format!(
-                    "DimOrdinate {} {x} {y} {z} {lx} {ly} {lz}",
+                    "DimOrdinate {} {mode} {x} {y} {z} {lx} {ly} {lz}",
                     dimension.axis_name()
                 )
             }
@@ -460,6 +465,7 @@ pub(super) struct Drawing {
     coordinate_axes: CoordinateAxes,
     curve_reference: Option<CurveDimensionReference>,
     dimension_axis: Option<DimensionAxis>,
+    signed_ordinate_label: bool,
     dimension_rotation: Option<f64>,
     angle_source: Option<AngleSource>,
     leader_text: Option<Arc<str>>,
@@ -534,9 +540,14 @@ impl Drawing {
         self.angle_source = source;
     }
 
-    pub(super) fn prepare_ordinate_dimension(&mut self, axis: Option<DimensionAxis>) {
+    pub(super) fn prepare_ordinate_dimension(
+        &mut self,
+        axis: Option<DimensionAxis>,
+        absolute: bool,
+    ) {
         self.tool = Tool::OrdinateDimension;
         self.dimension_axis = axis;
+        self.signed_ordinate_label = !absolute;
     }
 
     pub(super) fn prepare_linear_dimension(
@@ -676,6 +687,7 @@ impl Drawing {
             self.transform_sources.clear();
             self.curve_reference = None;
             self.dimension_axis = None;
+            self.signed_ordinate_label = false;
             self.dimension_rotation = None;
             self.angle_source = None;
             self.leader_text = None;
@@ -964,6 +976,7 @@ impl Drawing {
         self.transform_sources.clear();
         self.curve_reference = None;
         self.dimension_axis = None;
+        self.signed_ordinate_label = false;
         self.dimension_rotation = None;
         self.angle_source = None;
         self.leader_text = None;
@@ -1108,7 +1121,9 @@ impl Drawing {
                 let axis = self.dimension_axis.unwrap_or_else(|| {
                     OrdinateDimension::axis_for_placement(*plane, feature, point)
                 });
-                Draw::OrdinateDimension(OrdinateDimension::new(*plane, axis, feature, point)?)
+                let ordinate = OrdinateDimension::new(*plane, axis, feature, point)?
+                    .with_absolute_label(!self.signed_ordinate_label);
+                Draw::OrdinateDimension(ordinate)
             }
             (tool @ (Tool::LinearDimensionChain | Tool::LinearDimensionBaseline), Some(start))
                 if self.points.len() >= 3 =>
@@ -1520,11 +1535,16 @@ impl Drawing {
                 .dimension_axis
                 .unwrap_or_else(|| OrdinateDimension::axis_for_placement(*plane, *feature, point));
             if let Ok(dimension) = OrdinateDimension::new(*plane, axis, *feature, point) {
+                let dimension = dimension.with_absolute_label(!self.signed_ordinate_label);
                 annotation::paint_ordinate_dimension(dimension, project, painter, color);
                 painter.text(
                     screen + egui::vec2(8.0, -8.0),
                     egui::Align2::LEFT_BOTTOM,
-                    format!("{} {:.3}", dimension.axis_name(), dimension.coordinate()),
+                    format!(
+                        "{} {:.3}",
+                        dimension.axis_name(),
+                        dimension.label_coordinate()
+                    ),
                     egui::FontId::proportional(13.0),
                     color,
                 );

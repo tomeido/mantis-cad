@@ -58,6 +58,7 @@ pub struct DxfOrdinateDimension {
     pub feature: Vec3,
     pub placement: Vec3,
     pub vertical: bool,
+    pub absolute_label: bool,
 }
 
 impl DxfOrdinateDimension {
@@ -651,6 +652,7 @@ fn parse_ordinate_dimension(
         feature: project(fields.point(13, scale)?),
         placement: project(fields.point(14, scale)?),
         vertical,
+        absolute_label: false,
     };
     Ok(dimension
         .is_valid()
