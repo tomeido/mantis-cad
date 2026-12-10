@@ -19,6 +19,7 @@ pub(super) fn approx_size(v: &Value) -> usize {
         Value::Mesh(m) => m.approx_byte_size(),
         Value::AnnotationDot(dot) => 24 + dot.text.len(),
         Value::AlignedDimension(_) => 72,
+        Value::RadialDimension(_) => 73,
         Value::List(l) => l.iter().map(approx_size).sum(),
     }
 }

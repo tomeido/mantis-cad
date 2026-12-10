@@ -166,6 +166,12 @@ impl Component for FnComponent {
                 Some(ParamValue::Text("Note".into())),
                 "Text displayed at the annotation anchor",
             )],
+            "radial_dimension" => vec![ParamSpec::new(
+                "diameter",
+                ParamKind::Bool,
+                Some(ParamValue::Bool(false)),
+                "Measure the diameter instead of the radius",
+            )],
             "imported_geometry" => vec![
                 ParamSpec::new(
                     "data",

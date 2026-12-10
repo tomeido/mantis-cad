@@ -3,6 +3,7 @@
 //! Deterministic: no HashMap in eval/serialization paths, no unseeded
 //! randomness, no clock. Must compile on wasm32.
 
+mod annotations;
 pub mod component;
 pub mod components;
 pub mod eval;
@@ -11,6 +12,7 @@ pub mod graph;
 pub mod parameters;
 pub mod value;
 
+pub use annotations::RadialDimension;
 pub use component::{Access, Component, PortSpec, Registry};
 pub use eval::{EvalOutput, Evaluator};
 pub use graph::{Edge, Graph, GraphError, GraphOp, Node, NodeId};

@@ -122,6 +122,7 @@ pub(crate) fn finite_geometry(value: &Value) -> Result<(), String> {
     let valid = match value {
         Value::Vector(v) => v.is_finite(),
         Value::AnnotationDot(dot) => dot.anchor.is_finite(),
+        Value::RadialDimension(dimension) => dimension.is_valid(),
         Value::AlignedDimension(dimension) => {
             crate::AlignedDimension::new(dimension.start, dimension.end, dimension.placement)
                 .is_ok()

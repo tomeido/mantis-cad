@@ -298,6 +298,12 @@ fn geometry_coverage(
             .filter_map(|segment| projected_segment(projection, segment))
             .map(|segment| boundary.segment(segment))
             .reduce(Coverage::combine),
+        SceneGeom::RadialDimension(dimension) => dimension
+            .segments()
+            .into_iter()
+            .filter_map(|segment| projected_segment(projection, segment))
+            .map(|segment| boundary.segment(segment))
+            .reduce(Coverage::combine),
         SceneGeom::Mesh(mesh) => mesh
             .indices
             .iter()

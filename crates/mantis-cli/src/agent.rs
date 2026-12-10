@@ -101,6 +101,14 @@ fn runtime_value_json(value: &Value) -> JsonValue {
             "extension_ends": dimension.extension_ends().map(vec3_json),
             "length": json_number(dimension.length()),
         }),
+        Value::RadialDimension(dimension) => json!({
+            "kind": "RadialDimension",
+            "center": vec3_json(dimension.center),
+            "rim": vec3_json(dimension.rim),
+            "label": vec3_json(dimension.label),
+            "diameter": dimension.diameter,
+            "length": json_number(dimension.length()),
+        }),
         Value::Plane(p) => json!({ "kind": "Plane", "value": plane_json(*p) }),
         Value::Curve(curve) => json!({
             "kind": "Curve",
@@ -147,6 +155,7 @@ fn default_value_json(value: &Value) -> JsonValue {
         | Value::Mesh(_)
         | Value::AnnotationDot(_)
         | Value::AlignedDimension(_)
+        | Value::RadialDimension(_)
         | Value::List(_) => runtime_value_json(value),
     }
 }
@@ -163,6 +172,7 @@ fn kind_name(kind: ValueKind) -> &'static str {
         ValueKind::Mesh => "Mesh",
         ValueKind::AnnotationDot => "AnnotationDot",
         ValueKind::AlignedDimension => "AlignedDimension",
+        ValueKind::RadialDimension => "RadialDimension",
     }
 }
 

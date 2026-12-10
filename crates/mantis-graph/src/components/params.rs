@@ -154,6 +154,29 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         Arc::new(FnComponent {
+            type_name: "radial_dimension",
+            label: "Radial Dimension",
+            category: "Params",
+            inputs: || {
+                vec![
+                    PortSpec::item("curve", ValueKind::Curve),
+                    PortSpec::item("placement", ValueKind::Vector),
+                ]
+            },
+            outputs: || vec![PortSpec::item("dimension", ValueKind::RadialDimension)],
+            eval: |inputs, params| {
+                let curve = util::curve(inputs, 0, "curve")?;
+                let placement = util::vector(inputs, 1, "placement")?;
+                let diameter = params
+                    .get("diameter")
+                    .and_then(ParamValue::as_bool)
+                    .unwrap_or(false);
+                Ok(vec![Value::RadialDimension(crate::RadialDimension::new(
+                    &curve, placement, diameter,
+                )?)])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "pi_const",
             label: "Pi",
             category: "Params",
