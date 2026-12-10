@@ -659,12 +659,14 @@ Loft의 단면 순서는 노드 위치의 위→아래, 같은 높이에서는 �
 끌어놓으면 현재 작업 공간에 편집 가능한 메시가 추가됩니다. 파일 좌표는 그대로 사용하며,
 가져오기는 한 번의 실행 취소로 되돌릴 수 있습니다.
 **File → Import DXF drawing…**을 선택하거나 ASCII DXF 파일을 끌어놓으면 모델 공간의
-점·직선·원·호·2D 및 3D 폴리라인·제어점 기반 NURBS 스플라인과 왼쪽 위에 정렬된
-일반 여러 줄 텍스트를 해당 레이어에 추가합니다. 파일 단위는 밀리미터로 변환하며,
+점·직선·원·호·2D 및 3D 폴리라인·제어점 기반 NURBS 스플라인과 일반 텍스트를 해당
+레이어에 추가합니다. 여러 줄 텍스트는 왼쪽 위, 한 줄 텍스트는 왼쪽 기준선에 맞춰 배치합니다. 파일 단위는 밀리미터로 변환하며,
 지원 범위 밖의 개체 수는 가져오기 결과에 표시합니다.
 **File → Export DXF drawing…**은 표시되는 점·곡선·평면 텍스트를 밀리미터 단위
 ASCII DXF에 저장합니다. 평면 텍스트는 위치·방향·높이·한글·줄바꿈을 보존하며,
-가로와 세로 축척이 같고 두 축이 직각인 주석을 `MTEXT`로 기록합니다.
+가로와 세로 축척이 같고 두 축이 직각인 주석을 `MTEXT`로 기록합니다. 기존 `TEXT`
+개체를 편집하면 다시 `TEXT`로 내보내며, 기준선 위치와 문자 너비 비율을 보존합니다.
+[Autodesk TEXT 공식 도움말](https://help.autodesk.com/cloudhelp/2023/ENU/AutoCAD-DXF/files/GUID-62E5383D-8A14-47B4-BFC4-35824CAE8363.htm)
 [Autodesk MTEXT 공식 도움말](https://help.autodesk.com/cloudhelp/2025/KOR/AutoCAD-DXF/files/GUID-5E5DB93B-F8D3-4433-ADF7-E92E250D2BAB.htm)
 프로젝트 정의는 **File → Save .mantis as… / Ctrl·⌘+S**로 별도 보관할 수 있습니다.
 **Open .mantis… / Ctrl·⌘+O** 또는 파일 끌어놓기로 다시 엽니다.

@@ -1762,11 +1762,14 @@ pub fn visible_dxf(
                     up: text.up,
                     text: text.text.to_string(),
                 };
-                if !annotation.can_export() {
+                if text.baseline && annotation.can_export_single_line() {
+                    DxfGeometry::SingleLineText(annotation)
+                } else if !text.baseline && annotation.can_export_multiline() {
+                    DxfGeometry::MultilineText(annotation)
+                } else {
                     omitted += 1;
                     continue;
                 }
-                DxfGeometry::MultilineText(annotation)
             }
             SceneGeom::Mesh(_)
             | SceneGeom::AnnotationDot(_)
@@ -1907,11 +1910,19 @@ pub fn import_geometry_file(
                 let geometry = match entity.geometry {
                     DxfGeometry::Point(point) => GeometryData::Point { point },
                     DxfGeometry::Curve(curve) => GeometryData::Curve { curve },
+                    DxfGeometry::SingleLineText(text) => GeometryData::PlanarText {
+                        origin: text.origin,
+                        right: text.right,
+                        up: text.up,
+                        text: text.text,
+                        baseline: true,
+                    },
                     DxfGeometry::MultilineText(text) => GeometryData::PlanarText {
                         origin: text.origin,
                         right: text.right,
                         up: text.up,
                         text: text.text,
+                        baseline: false,
                     },
                 };
                 GeometryRecord {

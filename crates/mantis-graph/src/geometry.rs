@@ -46,6 +46,8 @@ pub enum GeometryData {
         right: Vec3,
         up: Vec3,
         text: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        baseline: bool,
     },
     Plane {
         plane: Plane,
@@ -143,11 +145,12 @@ impl GeometryData {
                 right,
                 up,
                 text,
+                baseline,
             } => {
                 valid_point(*origin)?;
                 valid_point(*right)?;
                 valid_point(*up)?;
-                crate::PlanarText::new(*origin, *right, *up, text)?;
+                crate::PlanarText::new(*origin, *right, *up, text)?.with_baseline(*baseline)?;
                 Ok(())
             }
             Self::Plane { plane } => valid_plane(plane),
@@ -201,11 +204,13 @@ impl GeometryData {
                 right,
                 up,
                 text,
+                baseline,
             } => Value::PlanarText(crate::PlanarText {
                 origin,
                 right,
                 up,
                 text: text.into(),
+                baseline,
             }),
             Self::Plane { plane } => Value::Plane(plane),
             Self::Curve { curve } => Value::Curve(Arc::new(curve)),
@@ -223,6 +228,10 @@ impl GeometryData {
             ),
         }
     }
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 fn valid_point(p: Vec3) -> Result<(), String> {

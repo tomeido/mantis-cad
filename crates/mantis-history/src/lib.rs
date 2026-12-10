@@ -860,7 +860,11 @@ fn collect_geometry_value(
         }
         Value::PlanarText(text) => {
             let mut hasher = Sha256::new();
-            hasher.update(b"mantis-planar-text-v1");
+            if text.baseline {
+                hasher.update(b"mantis-baseline-text-v1");
+            } else {
+                hasher.update(b"mantis-planar-text-v1");
+            }
             for vector in [text.origin, text.right, text.up] {
                 hash_vec3(&mut hasher, vector);
             }

@@ -131,15 +131,21 @@ fn runtime_value_json(value: &Value) -> JsonValue {
             "angle_degrees": json_number(dimension.radians().to_degrees()),
             "bounds": bbox_json(dimension.bounds()),
         }),
-        Value::PlanarText(text) => json!({
-            "kind": "PlanarText",
-            "origin": vec3_json(text.origin),
-            "right": vec3_json(text.right),
-            "up": vec3_json(text.up),
-            "height": json_number(text.up.length()),
-            "text": text.text.as_ref(),
-            "bounds": bbox_json(text.bounds()),
-        }),
+        Value::PlanarText(text) => {
+            let mut value = json!({
+                "kind": "PlanarText",
+                "origin": vec3_json(text.origin),
+                "right": vec3_json(text.right),
+                "up": vec3_json(text.up),
+                "height": json_number(text.up.length()),
+                "text": text.text.as_ref(),
+                "bounds": bbox_json(text.bounds()),
+            });
+            if text.baseline {
+                value["baseline"] = json!(true);
+            }
+            value
+        }
         Value::LeaderAnnotation(leader) => json!({
             "kind": "LeaderAnnotation",
             "points": leader.points().iter().copied().map(vec3_json).collect::<Vec<_>>(),

@@ -204,7 +204,11 @@ fn geometry_signature(geom: &SceneGeom) -> Option<Fingerprint> {
             Some(hash.finalize().into())
         }
         SceneGeom::PlanarText(text) => {
-            let mut hash = Sha256::new_with_prefix(b"planar text annotation");
+            let mut hash = if text.baseline {
+                Sha256::new_with_prefix(b"baseline text annotation")
+            } else {
+                Sha256::new_with_prefix(b"planar text annotation")
+            };
             for vector in [text.origin, text.right, text.up] {
                 add_point(&mut hash, point_key(vector)?);
             }
