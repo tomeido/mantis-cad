@@ -1809,7 +1809,8 @@ fn collect_geometry_records(
                 // The native exchange bridge has no writer for these DXF annotations.
                 GeometryData::PlanarText { .. }
                 | GeometryData::LinearDimension { .. }
-                | GeometryData::RadialDimension { .. } => {}
+                | GeometryData::RadialDimension { .. }
+                | GeometryData::AngularDimension { .. } => {}
                 GeometryData::AnnotationDot { .. } if !include_annotations => {}
                 _ => objects.push(record),
             }

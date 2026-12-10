@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
 use std::fmt::{Display, Write as _};
 
-/// Write points, curves, plain text, and linear dimensions in millimeters.
+/// Write points, curves, plain text, and supported dimensions in millimeters.
 pub fn write_ascii(entities: &[DxfEntity]) -> Result<String, String> {
     if entities.is_empty() || entities.len() > MAX_ENTITIES {
         return Err("DXF export needs between 1 and 10,000 drawing objects.".into());
@@ -21,6 +21,7 @@ pub fn write_ascii(entities: &[DxfEntity]) -> Result<String, String> {
         .filter_map(|entity| match &entity.geometry {
             DxfGeometry::LinearDimension(dimension) => Some(DimensionPicture::Linear(dimension)),
             DxfGeometry::RadialDimension(dimension) => Some(DimensionPicture::Radial(dimension)),
+            DxfGeometry::AngularDimension(dimension) => Some(DimensionPicture::Angular(dimension)),
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -92,6 +93,10 @@ pub fn write_ascii(entities: &[DxfEntity]) -> Result<String, String> {
             }
             DxfGeometry::RadialDimension(dimension) => {
                 writer.radial_dimension(layer, dimension, &blocks[dimension_block])?;
+                dimension_block += 1;
+            }
+            DxfGeometry::AngularDimension(dimension) => {
+                writer.angular_dimension(layer, dimension, &blocks[dimension_block])?;
                 dimension_block += 1;
             }
         }
@@ -552,6 +557,42 @@ DIMENSION
         };
         assert_eq!(aligned.start.distance(aligned.end), 5.0);
         assert!(aligned.plane.is_none());
+    }
+
+    #[test]
+    fn dxf_export_round_trips_tilted_reflex_dimensions_with_an_arc_picture() {
+        use crate::dxf::DxfAngularDimension;
+
+        let apex = Vec3::new(2.0, 3.0, 4.0);
+        let first = apex + Vec3::Z * 4.0;
+        let second = apex + Vec3::Y * 5.0;
+        let placement = apex - Vec3::Y * 2.0 - Vec3::Z * 2.0;
+        let output = write_ascii(&[DxfEntity {
+            layer: "Angles".into(),
+            geometry: DxfGeometry::AngularDimension(DxfAngularDimension {
+                apex,
+                first,
+                second,
+                placement,
+                normal: Vec3::X,
+            }),
+        }])
+        .unwrap();
+        assert!(output.contains("100\nAcDb3PointAngularDimension\n"));
+        assert!(output.contains("0\nARC\n"));
+        assert!(output.contains("1\n270°\n"));
+
+        let drawing = crate::dxf::read_ascii(output.as_bytes()).unwrap();
+        assert_eq!(drawing.entities.len(), 1);
+        assert_eq!(drawing.entities[0].layer, "Angles");
+        let DxfGeometry::AngularDimension(dimension) = &drawing.entities[0].geometry else {
+            panic!("expected an editable angular dimension");
+        };
+        assert_eq!(dimension.apex, apex);
+        assert_eq!(dimension.first, first);
+        assert_eq!(dimension.second, second);
+        assert_eq!(dimension.normal, Vec3::X);
+        assert!(dimension.placement.distance(placement) < 1e-9);
     }
 
     #[test]

@@ -2,7 +2,8 @@
 //! evaluation; importing and CAD engine execution happen outside the graph.
 
 use crate::{
-    AlignedDimension, AnnotationDot, AnnotationDotStyle, DimensionAxis, RadialDimension, Value,
+    AlignedDimension, AngularDimension, AnnotationDot, AnnotationDotStyle, DimensionAxis,
+    RadialDimension, Value,
 };
 use mantis_kernel::{Curve, Mesh, Plane, Vec3};
 use serde::{Deserialize, Serialize};
@@ -57,6 +58,12 @@ pub enum GeometryData {
         placement: Vec3,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         plane: Option<Plane>,
+    },
+    AngularDimension {
+        apex: Vec3,
+        first: Vec3,
+        second: Vec3,
+        placement: Vec3,
     },
     RadialDimension {
         center: Vec3,
@@ -183,6 +190,18 @@ impl GeometryData {
                 linear_dimension(*start, *end, *placement, *plane).map_err(str::to_string)?;
                 Ok(())
             }
+            Self::AngularDimension {
+                apex,
+                first,
+                second,
+                placement,
+            } => {
+                for point in [*apex, *first, *second, *placement] {
+                    valid_point(point)?;
+                }
+                AngularDimension::new(*apex, *first, *second, *placement)?;
+                Ok(())
+            }
             Self::RadialDimension {
                 center,
                 rim,
@@ -269,6 +288,14 @@ impl GeometryData {
                 plane,
             } => linear_dimension(start, end, placement, plane)
                 .map(Value::AlignedDimension)
+                .unwrap_or(Value::Null),
+            Self::AngularDimension {
+                apex,
+                first,
+                second,
+                placement,
+            } => AngularDimension::new(apex, first, second, placement)
+                .map(Value::AngularDimension)
                 .unwrap_or(Value::Null),
             Self::RadialDimension {
                 center,

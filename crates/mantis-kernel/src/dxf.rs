@@ -29,6 +29,54 @@ pub enum DxfGeometry {
     SingleLineText(DxfText),
     LinearDimension(DxfLinearDimension),
     RadialDimension(DxfRadialDimension),
+    AngularDimension(DxfAngularDimension),
+}
+
+pub struct DxfAngularDimension {
+    pub apex: Vec3,
+    pub first: Vec3,
+    pub second: Vec3,
+    pub placement: Vec3,
+    /// DXF measures counterclockwise from the first leg around this extrusion.
+    pub normal: Vec3,
+}
+
+impl DxfAngularDimension {
+    pub(super) fn arc(&self) -> Option<Curve> {
+        let first = self.first - self.apex;
+        let second = self.second - self.apex;
+        if first.length().min(second.length()) <= 1e-9 {
+            return None;
+        }
+        let x_axis = first.normalized();
+        let end = second.normalized();
+        let normal = self.normal.normalized();
+        let y_axis = normal.cross(x_axis).normalized();
+        if y_axis == Vec3::ZERO || x_axis.dot(normal).abs().max(end.dot(normal).abs()) > 1e-8 {
+            return None;
+        }
+        let sine = end.dot(y_axis);
+        let cosine = end.dot(x_axis);
+        if sine.abs() <= 1e-10 && cosine > 0.0 {
+            return None;
+        }
+        let relative = self.placement - self.apex;
+        let radius = relative.dot(x_axis).hypot(relative.dot(y_axis));
+        if radius <= 1e-9 {
+            return None;
+        }
+        let arc = Curve::Arc {
+            plane: Plane {
+                origin: self.apex,
+                x_axis,
+                y_axis,
+            },
+            radius,
+            start_angle: 0.0,
+            end_angle: sine.atan2(cosine).rem_euclid(TAU),
+        };
+        arc.has_valid_structure().then_some(arc)
+    }
 }
 
 pub struct DxfRadialDimension {
@@ -496,8 +544,38 @@ fn parse_dimension(fields: Fields<'_>, scale: f64) -> Result<Option<DxfGeometry>
     match kind {
         0 | 1 if flags & 128 == 0 => parse_linear_dimension(fields, scale, kind == 0),
         3 | 4 => parse_radial_dimension(fields, scale, kind == 3),
+        5 if flags & 128 == 0 => parse_angular_dimension(fields, scale),
         _ => Ok(None),
     }
+}
+
+fn parse_angular_dimension(fields: Fields<'_>, scale: f64) -> Result<Option<DxfGeometry>, String> {
+    if fields.number(53, Some(0.0))? != 0.0 {
+        return Ok(None);
+    }
+    let mut dimension = DxfAngularDimension {
+        apex: fields.point(15, scale)?,
+        first: fields.point(13, scale)?,
+        second: fields.point(14, scale)?,
+        placement: fields.point(10, scale)?,
+        normal: fields.ocs()?.normal(),
+    };
+    let Some(arc) = dimension.arc() else {
+        return Ok(None);
+    };
+    // Group 10 selects the arc radius. The ordered legs and extrusion select the sweep.
+    dimension.placement = arc.point_at(0.5);
+    if [
+        dimension.placement.x,
+        dimension.placement.y,
+        dimension.placement.z,
+    ]
+    .iter()
+    .any(|coordinate| coordinate.abs() > 1e12)
+    {
+        return Ok(None);
+    }
+    Ok(Some(DxfGeometry::AngularDimension(dimension)))
 }
 
 fn parse_radial_dimension(
@@ -960,6 +1038,41 @@ mod tests {
         assert!(plane.x_axis.distance(Vec3::Z) < 1e-9);
         assert!(plane.normal().distance(Vec3::X) < 1e-9);
         assert!(((rotated.end - rotated.start).dot(plane.x_axis) - 101.6).abs() < 1e-9);
+    }
+
+    #[test]
+    fn dxf_imports_ordered_angular_legs_with_tilt_and_reflex_sweep() {
+        let file = "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n1\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n\
+            0\nDIMENSION\n8\nAngles\n70\n37\n10\n10\n20\n24\n30\n34\n13\n10\n23\n20\n33\n33\n14\n10\n24\n23\n34\n30\n15\n10\n25\n20\n35\n30\n210\n-1\n220\n0\n230\n0\n\
+            0\nDIMENSION\n8\nAngles\n70\n37\n10\n2\n20\n2\n13\n0\n23\n3\n14\n3\n24\n0\n15\n0\n25\n0\n\
+            0\nDIMENSION\n70\n165\n0\nENDSEC\n0\nEOF\n";
+        let drawing = read_ascii(file.as_bytes()).unwrap();
+        assert_eq!(drawing.skipped, 1);
+        assert_eq!(drawing.entities.len(), 2);
+        for (entity, degrees) in drawing.entities.iter().zip([90.0, 270.0]) {
+            assert_eq!(entity.layer, "Angles");
+            let DxfGeometry::AngularDimension(dimension) = &entity.geometry else {
+                panic!("expected a three-point angle");
+            };
+            let Some(Curve::Arc {
+                radius, end_angle, ..
+            }) = dimension.arc()
+            else {
+                panic!("expected an angular dimension arc");
+            };
+            assert!((end_angle.to_degrees() - degrees).abs() < 1e-9);
+            assert!((radius - dimension.apex.distance(dimension.placement)).abs() < 1e-9);
+        }
+        let DxfGeometry::AngularDimension(tilted) = &drawing.entities[0].geometry else {
+            unreachable!();
+        };
+        assert_eq!(tilted.normal, -Vec3::X);
+        assert!(tilted.apex.distance(Vec3::new(254.0, 508.0, 762.0)) < 1e-9);
+        assert!(tilted.placement.distance(Vec3::new(254.0, 609.6, 863.6)) < 1e-9);
+        let DxfGeometry::AngularDimension(reflex) = &drawing.entities[1].geometry else {
+            unreachable!();
+        };
+        assert!(reflex.placement.distance(Vec3::new(-50.8, -50.8, 0.0)) < 1e-9);
     }
 
     #[test]
