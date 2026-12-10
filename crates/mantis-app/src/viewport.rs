@@ -345,6 +345,14 @@ impl Camera {
         self.right().cross(self.forward()).normalized()
     }
 
+    pub(crate) fn orthographic_drawing_plane(&self) -> Option<Plane> {
+        (!self.view.is_perspective()).then(|| Plane {
+            origin: Vec3::ZERO,
+            x_axis: self.right(),
+            y_axis: self.up(),
+        })
+    }
+
     fn half_height(&self) -> f64 {
         self.distance * (FOVY * 0.5).tan()
     }
