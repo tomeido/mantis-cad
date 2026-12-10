@@ -12,7 +12,9 @@ pub mod graph;
 pub mod parameters;
 pub mod value;
 
-pub use annotations::{AngularDimension, LeaderAnnotation, RadialDimension, MAX_LEADER_POINTS};
+pub use annotations::{
+    AngularDimension, LeaderAnnotation, PlanarText, RadialDimension, MAX_LEADER_POINTS,
+};
 pub use component::{Access, Component, PortSpec, Registry};
 pub use eval::{EvalOutput, Evaluator};
 pub use graph::{Edge, Graph, GraphError, GraphOp, Node, NodeId};

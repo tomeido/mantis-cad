@@ -203,7 +203,7 @@ XZ, YZ, XY에 해당하는 평면을 사용합니다.
 [Rhino 객체 가시성 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/hide.htm)
 
 `SelAll`은 화면에 표시된 형상을 모두 선택합니다. `SelCrv`, `SelOpenCrv`,
-`SelClosedCrv`, `SelMesh`, `SelPt`, `SelDot`은 형상 종류에 맞는 선택으로 바꿉니다. 출력이 여러
+`SelClosedCrv`, `SelMesh`, `SelPt`, `SelDot`, `SelText`는 형상 종류에 맞는 선택으로 바꿉니다. 출력이 여러
 개인 노드는 조건에 맞는 형상이 하나라도 있으면 선택됩니다. `Invert`는 표시된 객체 중
 현재 선택에 포함되지 않은 객체를 선택하고, `SelNone`은 선택을 비웁니다.
 [Rhino 선택 명령 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/selection_commands.htm)
@@ -212,6 +212,12 @@ XZ, YZ, XY에 해당하는 평면을 사용합니다.
 향하고 같은 크기로 표시됩니다. 주석을 클릭한 뒤 `SetDotText 새 내용`으로 바꾸거나 일반
 객체처럼 이동·복사할 수 있습니다. `SelDot`은 표시된 주석 점을 선택합니다.
 [Rhino 주석 점 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/dot.htm)
+
+`Text 2 | 단면 A`를 입력하고 배치점을 클릭하면 현재 작업 평면의 방향을 따르는
+높이 2 모델 단위의 텍스트가 생깁니다. 배치점을 명령으로 지정하려면
+`Text 2 X Y Z | 단면 A`를 입력합니다. 텍스트를 선택한 뒤 `SetText 단면 B`로
+내용을 수정할 수 있습니다. `SelText`는 화면에 표시된 평면 텍스트를 선택합니다.
+[Rhino 텍스트 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/text.htm)
 
 `Leader 확인 필요`를 입력한 후 화살표 위치와 지시선 꼭짓점을 순서대로 클릭하고 Enter를
 누릅니다. 명령으로 직접 배치할 때는 XYZ 좌표 2~32개 뒤에 `|`와 설명을 입력합니다.

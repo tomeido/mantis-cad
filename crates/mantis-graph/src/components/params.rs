@@ -310,6 +310,48 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         Arc::new(FnComponent {
+            type_name: "annotation_planar_text",
+            label: "Planar Annotation Text",
+            category: "Params",
+            inputs: || {
+                vec![
+                    PortSpec::item("origin", ValueKind::Vector),
+                    PortSpec::item("right", ValueKind::Vector),
+                    PortSpec::item("up", ValueKind::Vector),
+                ]
+            },
+            outputs: || vec![PortSpec::item("annotation", ValueKind::PlanarText)],
+            eval: |inputs, params| {
+                let origin = util::vector(inputs, 0, "origin")?;
+                let right = util::vector(inputs, 1, "right")?;
+                let up = util::vector(inputs, 2, "up")?;
+                let label = params
+                    .get("text")
+                    .and_then(ParamValue::as_text)
+                    .unwrap_or("Text");
+                Ok(vec![Value::PlanarText(crate::PlanarText::new(
+                    origin, right, up, label,
+                )?)])
+            },
+        }),
+        Arc::new(FnComponent {
+            type_name: "annotation_planar_text_edit",
+            label: "Set Planar Annotation Text",
+            category: "Params",
+            inputs: || vec![PortSpec::item("annotation", ValueKind::PlanarText)],
+            outputs: || vec![PortSpec::item("annotation", ValueKind::PlanarText)],
+            eval: |inputs, params| {
+                let Value::PlanarText(text) = util::any(inputs, 0, "annotation")? else {
+                    return Err("Select one planar text annotation.".into());
+                };
+                let label = params
+                    .get("text")
+                    .and_then(ParamValue::as_text)
+                    .unwrap_or(&text.text);
+                Ok(vec![Value::PlanarText(text.with_text(label)?)])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "pi_const",
             label: "Pi",
             category: "Params",

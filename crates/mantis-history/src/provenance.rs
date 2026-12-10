@@ -109,6 +109,7 @@ impl ContractHash {
                 ValueKind::RadialDimension => 10,
                 ValueKind::AngularDimension => 11,
                 ValueKind::LeaderAnnotation => 12,
+                ValueKind::PlanarText => 13,
             });
             self.tag(match port.access {
                 Access::Item => 0,
@@ -201,6 +202,13 @@ impl ContractHash {
                 self.vector(dimension.first);
                 self.vector(dimension.second);
                 self.vector(dimension.placement);
+            }
+            Value::PlanarText(text) => {
+                self.tag(15);
+                self.vector(text.origin);
+                self.vector(text.right);
+                self.vector(text.up);
+                self.text(&text.text);
             }
             Value::LeaderAnnotation(leader) => {
                 self.tag(14);

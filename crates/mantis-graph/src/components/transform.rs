@@ -56,6 +56,7 @@ fn transform_geo(v: &Value, m: &Mat4, verb: &str) -> Result<Value, String> {
                 &leader.text,
             )?))
         }
+        Value::PlanarText(text) => Ok(Value::PlanarText(text.transformed(m)?)),
         Value::Plane(p) => Ok(Value::Plane(p.transformed(m))),
         Value::Curve(c) => Ok(Value::Curve(Arc::new(c.transformed(m)))),
         Value::Mesh(mesh) => Ok(Value::Mesh(Arc::new(mesh.transformed(m)))),

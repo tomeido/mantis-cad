@@ -1,4 +1,4 @@
-use mantis_kernel::{BBox, Curve, Plane, Vec3};
+use mantis_kernel::{BBox, Curve, Mat4, Plane, Vec3};
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
@@ -8,6 +8,80 @@ pub(crate) fn annotation_text(text: &str) -> Option<Arc<str>> {
         && trimmed.chars().count() <= 160
         && trimmed.chars().all(|ch| !ch.is_control() || ch == '\n'))
     .then(|| Arc::from(trimmed))
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlanarText {
+    pub origin: Vec3,
+    pub right: Vec3,
+    pub up: Vec3,
+    pub text: Arc<str>,
+}
+
+impl PlanarText {
+    pub fn new(origin: Vec3, right: Vec3, up: Vec3, text: &str) -> Result<Self, &'static str> {
+        let (width, height) = (right.length(), up.length());
+        if !origin.is_finite()
+            || !width.is_finite()
+            || !height.is_finite()
+            || width <= 1e-9
+            || height <= 1e-9
+            || (right / width).cross(up / height).length() <= 1e-9
+        {
+            return Err("Text needs a finite origin and two independent, nonzero plane axes.");
+        }
+        let text = Self::validate_text(text)?;
+        let annotation = Self {
+            origin,
+            right,
+            up,
+            text,
+        };
+        if !annotation.layout_corners().into_iter().all(Vec3::is_finite) {
+            return Err("Text exceeds the finite model coordinate range.");
+        }
+        Ok(annotation)
+    }
+
+    pub fn validate_text(text: &str) -> Result<Arc<str>, &'static str> {
+        annotation_text(text).ok_or("Text annotations need between 1 and 160 characters.")
+    }
+
+    pub fn with_text(&self, text: &str) -> Result<Self, &'static str> {
+        Self::new(self.origin, self.right, self.up, text)
+    }
+
+    pub fn transformed(&self, matrix: &Mat4) -> Result<Self, &'static str> {
+        Self::new(
+            matrix.transform_point(self.origin),
+            matrix.transform_vector(self.right),
+            matrix.transform_vector(self.up),
+            &self.text,
+        )
+    }
+
+    pub fn point(&self, column: f64, row: f64) -> Vec3 {
+        self.origin + self.right * column - self.up * row
+    }
+
+    pub fn layout_corners(&self) -> [Vec3; 4] {
+        // Reserve room in model space for fallback font advances and line spacing.
+        let (columns, rows) = self.text.split('\n').fold((0, 0), |(width, rows), line| {
+            (width.max(line.chars().count()), rows + 1)
+        });
+        let width = columns as f64 * 1.5;
+        let height = rows as f64 * 1.7;
+        [
+            self.origin,
+            self.point(width, 0.0),
+            self.point(width, height),
+            self.point(0.0, height),
+        ]
+    }
+
+    pub fn bounds(&self) -> BBox {
+        BBox::from_points(self.layout_corners().iter())
+    }
 }
 
 pub const MAX_LEADER_POINTS: usize = 32;

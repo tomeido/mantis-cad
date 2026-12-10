@@ -196,6 +196,14 @@ fn geometry_signature(geom: &SceneGeom) -> Option<Fingerprint> {
             }
             Some(hash.finalize().into())
         }
+        SceneGeom::PlanarText(text) => {
+            let mut hash = Sha256::new_with_prefix(b"planar text annotation");
+            for vector in [text.origin, text.right, text.up] {
+                add_point(&mut hash, point_key(vector)?);
+            }
+            hash.update(text.text.as_bytes());
+            Some(hash.finalize().into())
+        }
         SceneGeom::LeaderAnnotation(leader) => {
             let mut hash = Sha256::new_with_prefix(b"annotation leader");
             hash.update((leader.points().len() as u64).to_le_bytes());

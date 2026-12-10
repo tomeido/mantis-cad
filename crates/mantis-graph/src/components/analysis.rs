@@ -22,6 +22,7 @@ pub(super) fn approx_size(v: &Value) -> usize {
         Value::RadialDimension(_) => 73,
         Value::AngularDimension(_) => 96,
         Value::LeaderAnnotation(leader) => 24 * leader.points().len() + leader.text.len(),
+        Value::PlanarText(text) => 72 + text.text.len(),
         Value::List(l) => l.iter().map(approx_size).sum(),
     }
 }
