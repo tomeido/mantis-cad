@@ -894,6 +894,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "selected mesh(es): signed volume; meaningful for closed meshes",
     },
     CommandSpec {
+        name: "VolumeCentroid",
+        component: "volume_centroid",
+        example: "VolumeCentroid",
+        help: "Place a live point at the enclosed-volume centroid of each selected closed mesh.",
+    },
+    CommandSpec {
         name: "BoundingBox",
         component: "bbox",
         example: "BoundingBox",
@@ -11772,6 +11778,42 @@ BLOCK_RECORD
     }
 
     #[test]
+    fn volume_centroid_places_a_live_point_when_a_closed_mesh_changes() {
+        use mantis_kernel::Vec3;
+
+        let mut d = doc();
+        let sources = run(&mut d, &BTreeSet::new(), "Box 2 3 4");
+        let source = *sources.first().unwrap();
+        let points = run(&mut d, &sources, "VolumeCentroid");
+        let point = *points.first().unwrap();
+        d.evaluate();
+        assert_eq!(
+            d.last_eval.outputs[&point][0],
+            Value::Vector(Vec3::new(1.0, 1.5, 2.0))
+        );
+        assert!(d.graph.nodes[&source].preview());
+        let slider = d
+            .graph
+            .edges
+            .iter()
+            .find(|edge| edge.to == (source, 1))
+            .unwrap()
+            .from
+            .0;
+        d.apply_ops(vec![GraphOp::SetParam {
+            id: slider,
+            key: "value".into(),
+            value: ParamValue::Number(4.0),
+        }])
+        .unwrap();
+        d.evaluate();
+        assert_eq!(
+            d.last_eval.outputs[&point][0],
+            Value::Vector(Vec3::new(2.0, 1.5, 2.0))
+        );
+    }
+
+    #[test]
     fn release_from_cage_detaches_inputs_and_keeps_dependents_and_history() {
         let mut d = doc();
         let line = run(&mut d, &BTreeSet::new(), "Line 0 0 0 2 2 2");
@@ -11940,8 +11982,10 @@ BLOCK_RECORD
                 | "CageEdit"
                 | "Smooth" => run(&mut d, &BTreeSet::new(), "Box 10 10 10"),
                 "ReduceMesh" => run(&mut d, &BTreeSet::new(), "Sphere 5"),
-                "Area" | "DimArea" | "DimVolume" | "Volume" | "Section" | "Contour"
-                | "ExtractWireframe" | "Make2D" => run(&mut d, &BTreeSet::new(), "Box 1 2 3"),
+                "Area" | "DimArea" | "DimVolume" | "Volume" | "VolumeCentroid" | "Section"
+                | "Contour" | "ExtractWireframe" | "Make2D" => {
+                    run(&mut d, &BTreeSet::new(), "Box 1 2 3")
+                }
                 "Revolve" => run(&mut d, &BTreeSet::new(), "Line 5 0 0 5 0 10"),
                 "DupBorder" | "OffsetMesh" => {
                     let profile = run(&mut d, &BTreeSet::new(), "Rectangle 4 3");
