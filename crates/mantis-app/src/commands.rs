@@ -897,7 +897,7 @@ const COMMANDS: &[CommandSpec] = &[
         name: "VolumeCentroid",
         component: "volume_centroid",
         example: "VolumeCentroid",
-        help: "Place a live point at the enclosed-volume centroid of each selected closed mesh.",
+        help: "Place a live enclosed-volume centroid point. Use Cumulative for the combined center of selected closed meshes.",
     },
     CommandSpec {
         name: "BoundingBox",
@@ -4953,6 +4953,83 @@ enum BoundingBoxOutput {
     Report,
 }
 
+fn execute_volume_centroid(
+    doc: &mut Document,
+    selection: &BTreeSet<NodeId>,
+    args: &[&str],
+    layer: Option<NodeId>,
+) -> Result<CommandResult, String> {
+    let cumulative = match args {
+        [] => false,
+        [option]
+            if option.eq_ignore_ascii_case("cumulative")
+                || option.eq_ignore_ascii_case("cumulative=yes") =>
+        {
+            true
+        }
+        [option] if option.eq_ignore_ascii_case("cumulative=no") => false,
+        _ => {
+            return Err("Use VolumeCentroid with optional Cumulative=Yes or Cumulative=No.".into())
+        }
+    };
+    let selected = ordered_selection(doc, selection);
+    if selected.is_empty() {
+        return Err("Select closed meshes to measure with VolumeCentroid.".into());
+    }
+    if selected.len() > 256 {
+        return Err("Select at most 256 nodes for one command.".into());
+    }
+    let mut recipe = Recipe::default();
+    let (sources, component) = if cumulative {
+        (vec![recipe.merge(&selected)], "combined_volume_centroid")
+    } else {
+        (selected, "volume_centroid")
+    };
+    let mut result = Vec::new();
+    for source in sources {
+        let id = recipe.add(component);
+        recipe.wire(source, id, 0);
+        if let Some(layer) = layer {
+            recipe.param(
+                id,
+                crate::viewport::layers::LAYER_MEMBERSHIP,
+                ParamValue::Text(layer.to_hex()),
+            );
+        }
+        result.push(id);
+    }
+    recipe.layout(doc);
+    let (_, evaluated) = recipe.evaluate(doc, "VolumeCentroid")?;
+    let mut coordinates = Vec::new();
+    for id in &result {
+        append_centroid_coordinates(&evaluated.outputs[id][0], &mut coordinates);
+    }
+    if coordinates.is_empty() {
+        return Err("VolumeCentroid found no closed meshes to measure.".into());
+    }
+    doc.end_gesture();
+    doc.apply_ops(recipe.ops)?;
+    Ok(CommandResult {
+        message: coordinates.join("\n"),
+        selection: result.into_iter().collect(),
+    })
+}
+
+fn append_centroid_coordinates(value: &Value, coordinates: &mut Vec<String>) {
+    match value {
+        Value::Vector(point) => coordinates.push(format!(
+            "Volume centroid · ({}, {}, {})",
+            point.x, point.y, point.z
+        )),
+        Value::List(items) => {
+            for item in items {
+                append_centroid_coordinates(item, coordinates);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn bounding_box_report(
     doc: &mut Document,
     selected: &[NodeId],
@@ -5360,6 +5437,9 @@ fn execute_with_context(
     }
     if spec.name == "Cage" {
         return create_cage(doc, selection, &args);
+    }
+    if spec.name == "VolumeCentroid" {
+        return execute_volume_centroid(doc, selection, &args, layer);
     }
     if spec.name == "BoundingBox" && !args.is_empty() {
         return execute_bounding_box(doc, selection, &args, construction_plane, layer);
@@ -11811,6 +11891,51 @@ BLOCK_RECORD
             d.last_eval.outputs[&point][0],
             Value::Vector(Vec3::new(2.0, 1.5, 2.0))
         );
+    }
+
+    #[test]
+    fn cumulative_volume_centroid_reports_one_point_and_tracks_both_meshes() {
+        use mantis_kernel::Vec3;
+
+        let mut d = doc();
+        let a = run(&mut d, &BTreeSet::new(), "Box 1 1 1");
+        let large = run(&mut d, &BTreeSet::new(), "Box 2 1 1");
+        let b = run(&mut d, &large, "Move 3 0 0");
+        let sources = a.union(&b).copied().collect();
+        let result = execute(&mut d, &sources, "VolumeCentroid Cumulative=Yes").unwrap();
+        let points = result.selection;
+        assert_eq!(points.len(), 1);
+        assert!(result.message.starts_with("Volume centroid · (2.8333"));
+        let expected = Vec3::new(17.0 / 6.0, 0.5, 0.5);
+        assert!(
+            first(&mut d, &points)
+                .as_vector()
+                .unwrap()
+                .distance(expected)
+                < 1e-12
+        );
+        let source = *large.first().unwrap();
+        let slider = d
+            .graph
+            .edges
+            .iter()
+            .find(|edge| edge.to == (source, 1))
+            .unwrap()
+            .from
+            .0;
+        d.apply_ops(vec![GraphOp::SetParam {
+            id: slider,
+            key: "value".into(),
+            value: ParamValue::Number(1.0),
+        }])
+        .unwrap();
+        assert_eq!(
+            first(&mut d, &points),
+            Value::Vector(Vec3::new(2.0, 0.5, 0.5))
+        );
+        let individual = execute(&mut d, &sources, "VolumeCentroid Cumulative=No").unwrap();
+        assert_eq!(individual.selection.len(), 2);
+        assert_eq!(individual.message.lines().count(), 2);
     }
 
     #[test]
