@@ -518,6 +518,41 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             eval: |inputs, _| evaluate_flow(inputs),
         }),
         Arc::new(FnComponent {
+            type_name: "cage_edit_mesh",
+            label: "Cage Edit",
+            category: "Transform",
+            inputs: || {
+                let mut ports = vec![
+                    PortSpec::item("mesh", ValueKind::Mesh),
+                    PortSpec::item("rest minimum", ValueKind::Vector),
+                    PortSpec::item("rest maximum", ValueKind::Vector),
+                ];
+                ports.extend(
+                    mantis_kernel::cage::CAGE_CORNERS
+                        .map(|name| PortSpec::item(name, ValueKind::Vector)),
+                );
+                ports
+            },
+            outputs: || vec![PortSpec::item("mesh", ValueKind::Mesh)],
+            eval: |inputs, _| {
+                let mesh = util::mesh(inputs, 0, "mesh")?;
+                let min = util::vector(inputs, 1, "rest minimum")?;
+                let max = util::vector(inputs, 2, "rest maximum")?;
+                let mut controls = [Vec3::ZERO; 8];
+                for ((i, point), name) in controls
+                    .iter_mut()
+                    .enumerate()
+                    .zip(mantis_kernel::cage::CAGE_CORNERS)
+                {
+                    *point = util::vector(inputs, i + 3, name)?;
+                }
+                let bounds = mantis_kernel::BBox { min, max };
+                Ok(vec![Value::Mesh(Arc::new(
+                    mantis_kernel::cage::deform_with_cage(&mesh, bounds, controls)?,
+                ))])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "stretch_mesh",
             label: "Stretch Mesh",
             category: "Transform",
