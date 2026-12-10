@@ -361,7 +361,35 @@ pub fn planar_hatch_lines(
     reference: Plane,
     segments: usize,
 ) -> Result<Vec<Curve>, String> {
-    if !spacing.is_finite() || spacing <= 0.0 || !angle.is_finite() {
+    planar_hatch_strokes(boundaries, spacing, &[angle], reference, segments)
+}
+
+/// Clip two perpendicular stroke families to the same planar boundaries.
+pub fn planar_cross_hatch_lines(
+    boundaries: &[Curve],
+    spacing: f64,
+    angle: f64,
+    reference: Plane,
+    segments: usize,
+) -> Result<Vec<Curve>, String> {
+    let angle = angle.rem_euclid(std::f64::consts::TAU);
+    planar_hatch_strokes(
+        boundaries,
+        spacing,
+        &[angle, angle + std::f64::consts::FRAC_PI_2],
+        reference,
+        segments,
+    )
+}
+
+fn planar_hatch_strokes(
+    boundaries: &[Curve],
+    spacing: f64,
+    angles: &[f64],
+    reference: Plane,
+    segments: usize,
+) -> Result<Vec<Curve>, String> {
+    if !spacing.is_finite() || spacing <= 0.0 || angles.iter().any(|angle| !angle.is_finite()) {
         return Err("Hatch needs a finite positive spacing and a finite angle.".into());
     }
     if !reference.origin.is_finite() || reference.normal() == Vec3::ZERO {
@@ -375,63 +403,15 @@ pub fn planar_hatch_lines(
                 return Err("Hatch boundaries on one plane cannot cross or touch.".into());
             }
         }
-        let frame = hatch_frame(plane, reference, angle);
-        if !frame.x_axis.is_finite() || frame.x_axis == Vec3::ZERO {
-            return Err("Hatch needs a valid reference plane.".into());
-        }
-        let profiles: Vec<Vec<Point>> = rings
-            .iter()
-            .map(|ring| {
-                ring.points
-                    .iter()
-                    .map(|point| {
-                        let local = *point - frame.origin;
-                        [local.dot(frame.x_axis), local.dot(frame.y_axis)]
-                    })
-                    .collect()
-            })
-            .collect();
-        let (min, max) = profiles
-            .iter()
-            .flatten()
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(min, max), point| {
-                (min.min(point[1]), max.max(point[1]))
-            });
-        let phase = (reference.origin - frame.origin)
-            .dot(frame.y_axis)
-            .rem_euclid(spacing);
-        let tolerance = ((max - min) * 1e-12).max(1e-12);
-        let first = ((min + tolerance - phase) / spacing).floor() + 1.0;
-        let last = ((max - tolerance - phase) / spacing).ceil() - 1.0;
-        let rows = (last - first + 1.0).max(0.0);
-        if !first.is_finite() || !last.is_finite() || rows > remaining_rows as f64 {
-            return Err(format!(
-                "Hatch exceeds {MAX_HATCH_ROWS} pattern rows. Increase the spacing."
-            ));
-        }
-        let rows = rows as usize;
-        remaining_rows -= rows;
-        let mut intersections = Vec::new();
-        for row in 0..rows {
-            let offset = (first + row as f64) * spacing + phase;
-            if offset <= min + tolerance || offset >= max - tolerance {
-                continue;
-            }
-            hatch_intersections(&profiles, offset, tolerance, &mut intersections);
-            for pair in intersections.chunks_exact(2) {
-                if pair[1] - pair[0] <= tolerance {
-                    continue;
-                }
-                if output.len() == MAX_HATCH_STROKES {
-                    return Err(format!(
-                        "Hatch exceeds {MAX_HATCH_STROKES} line segments. Increase the spacing."
-                    ));
-                }
-                output.push(Curve::Line {
-                    a: frame.point_at(pair[0], offset),
-                    b: frame.point_at(pair[1], offset),
-                });
-            }
+        for &angle in angles {
+            clip_hatch_rows(
+                &rings,
+                hatch_frame(plane, reference, angle),
+                reference.origin,
+                spacing,
+                &mut remaining_rows,
+                &mut output,
+            )?;
         }
     }
     if output.is_empty() {
@@ -440,6 +420,72 @@ pub fn planar_hatch_lines(
         );
     }
     Ok(output)
+}
+
+fn clip_hatch_rows(
+    rings: &[Ring],
+    frame: Plane,
+    base: Vec3,
+    spacing: f64,
+    remaining_rows: &mut usize,
+    output: &mut Vec<Curve>,
+) -> Result<(), String> {
+    if !frame.x_axis.is_finite() || frame.x_axis == Vec3::ZERO {
+        return Err("Hatch needs a valid reference plane.".into());
+    }
+    let profiles: Vec<Vec<Point>> = rings
+        .iter()
+        .map(|ring| {
+            ring.points
+                .iter()
+                .map(|point| {
+                    let local = *point - frame.origin;
+                    [local.dot(frame.x_axis), local.dot(frame.y_axis)]
+                })
+                .collect()
+        })
+        .collect();
+    let (min, max) = profiles
+        .iter()
+        .flatten()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(min, max), point| {
+            (min.min(point[1]), max.max(point[1]))
+        });
+    let phase = (base - frame.origin).dot(frame.y_axis).rem_euclid(spacing);
+    let tolerance = ((max - min) * 1e-12).max(1e-12);
+    let first = ((min + tolerance - phase) / spacing).floor() + 1.0;
+    let last = ((max - tolerance - phase) / spacing).ceil() - 1.0;
+    let rows = (last - first + 1.0).max(0.0);
+    if !first.is_finite() || !last.is_finite() || rows > *remaining_rows as f64 {
+        return Err(format!(
+            "Hatch exceeds {MAX_HATCH_ROWS} pattern rows. Increase the spacing."
+        ));
+    }
+    let rows = rows as usize;
+    *remaining_rows -= rows;
+    let mut intersections = Vec::new();
+    for row in 0..rows {
+        let offset = (first + row as f64) * spacing + phase;
+        if offset <= min + tolerance || offset >= max - tolerance {
+            continue;
+        }
+        hatch_intersections(&profiles, offset, tolerance, &mut intersections);
+        for pair in intersections.chunks_exact(2) {
+            if pair[1] - pair[0] <= tolerance {
+                continue;
+            }
+            if output.len() == MAX_HATCH_STROKES {
+                return Err(format!(
+                    "Hatch exceeds {MAX_HATCH_STROKES} line segments. Increase the spacing."
+                ));
+            }
+            output.push(Curve::Line {
+                a: frame.point_at(pair[0], offset),
+                b: frame.point_at(pair[1], offset),
+            });
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -458,6 +504,29 @@ mod tests {
             .to_vec(),
             closed: true,
         }
+    }
+
+    #[test]
+    fn cross_hatch_clips_perpendicular_strokes_to_the_same_hole() {
+        let plane = Plane::world_xy();
+        let outer = rectangle(&plane, 0.0, 0.0, 10.0, 8.0);
+        let hole = rectangle(&plane, 3.0, 2.0, 4.0, 4.0);
+        let lines = planar_cross_hatch_lines(&[outer, hole], 1.0, 0.0, plane, 32).unwrap();
+        let central: Vec<_> = lines
+            .iter()
+            .filter_map(|line| {
+                let Curve::Line { a, b } = line else {
+                    panic!("expected hatch strokes");
+                };
+                let horizontal = (a.y - 4.0).abs() < 1e-10 && (b.y - 4.0).abs() < 1e-10;
+                let vertical = (a.x - 5.0).abs() < 1e-10 && (b.x - 5.0).abs() < 1e-10;
+                (horizontal || vertical).then_some((horizontal, line.length()))
+            })
+            .collect();
+        assert_eq!(central.len(), 4);
+        assert!(central.iter().all(|(horizontal, length)| {
+            (length - if *horizontal { 3.0 } else { 2.0 }).abs() < 1e-10
+        }));
     }
 
     #[test]

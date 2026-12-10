@@ -579,7 +579,7 @@ const COMMANDS: &[CommandSpec] = &[
         name: "Hatch",
         component: "planar_hatch_lines",
         example: "Hatch Lines 1 45",
-        help: "Fill selected closed planar boundaries. Use Solid for a filled region or Lines with spacing and angle relative to the construction plane.",
+        help: "Fill selected closed planar boundaries. Use Solid for a fill, Lines for parallel strokes, or Cross for perpendicular strokes. Set line spacing and angle relative to the construction plane.",
     },
     CommandSpec {
         name: "PlanarSrf",
@@ -4022,11 +4022,7 @@ struct CommandPlanes {
 }
 
 fn parse_line_hatch(args: &[&str]) -> Result<(f64, f64), String> {
-    let args = match args {
-        [mode, values @ ..] if mode.eq_ignore_ascii_case("lines") => values,
-        _ => args,
-    };
-    let usage = "Use Hatch Lines [spacing [angle in degrees]] or Hatch Solid.";
+    let usage = "Use Hatch Lines or Hatch Cross with optional spacing and angle, or Hatch Solid.";
     let values = args
         .iter()
         .map(|value| value.parse::<f64>().map_err(|_| usage))
@@ -4056,6 +4052,12 @@ fn execute_hatch(
                 return Err("Use Hatch Solid without spacing or angle.".into());
             }
             ("planar_hatch_solid", None)
+        }
+        [mode, values @ ..] if mode.eq_ignore_ascii_case("cross") => {
+            ("planar_hatch_cross", Some(parse_line_hatch(values)?))
+        }
+        [mode, values @ ..] if mode.eq_ignore_ascii_case("lines") => {
+            ("planar_hatch_lines", Some(parse_line_hatch(values)?))
         }
         _ => ("planar_hatch_lines", Some(parse_line_hatch(args)?)),
     };
@@ -7190,6 +7192,38 @@ mod tests {
         let original = d.graph.clone();
         assert!(execute(&mut d, &BTreeSet::new(), "InterpCrv 1 1 1 1 1 1").is_err());
         assert_eq!(d.graph, original);
+    }
+
+    #[test]
+    fn crosshatch_creates_both_stroke_directions_in_one_action() {
+        let mut document = doc();
+        let boundary = run(&mut document, &BTreeSet::new(), "Rectangle 10 8");
+        let before = document.graph.clone();
+        let hatch = run(&mut document, &boundary, "Hatch Cross 2 0");
+        let Value::List(lines) = first(&mut document, &hatch) else {
+            panic!("expected lines");
+        };
+        let mut horizontal = 0;
+        let mut vertical = 0;
+        for value in lines {
+            let Value::Curve(line) = value else {
+                panic!("expected a line curve");
+            };
+            let mantis_kernel::Curve::Line { a, b } = *line else {
+                panic!("expected straight hatch strokes");
+            };
+            let delta = b - a;
+            if delta.y.abs() < 1e-9 {
+                assert!((delta.length() - 10.0).abs() < 1e-9);
+                horizontal += 1;
+            } else {
+                assert!(delta.x.abs() < 1e-9 && (delta.length() - 8.0).abs() < 1e-9);
+                vertical += 1;
+            }
+        }
+        assert_eq!((horizontal, vertical), (3, 4));
+        document.undo_pending().unwrap();
+        assert_eq!(document.graph, before);
     }
 
     #[test]
