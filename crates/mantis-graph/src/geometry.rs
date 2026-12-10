@@ -3,7 +3,7 @@
 
 use crate::{
     AlignedDimension, AngularDimension, AnnotationDot, AnnotationDotStyle, DimensionAxis,
-    LeaderAnnotation, RadialDimension, Value,
+    LeaderAnnotation, OrdinateDimension, RadialDimension, Value,
 };
 use mantis_kernel::{Curve, Mesh, Plane, Vec3};
 use serde::{Deserialize, Serialize};
@@ -62,6 +62,12 @@ pub enum GeometryData {
     LeaderAnnotation {
         points: Vec<Vec3>,
         text: String,
+    },
+    OrdinateDimension {
+        plane: Plane,
+        feature: Vec3,
+        placement: Vec3,
+        vertical: bool,
     },
     AngularDimension {
         apex: Vec3,
@@ -201,6 +207,18 @@ impl GeometryData {
                 LeaderAnnotation::new(points.clone(), text)?;
                 Ok(())
             }
+            Self::OrdinateDimension {
+                plane,
+                feature,
+                placement,
+                vertical,
+            } => {
+                valid_plane(plane)?;
+                valid_point(*feature)?;
+                valid_point(*placement)?;
+                ordinate_dimension(*plane, *feature, *placement, *vertical)?;
+                Ok(())
+            }
             Self::AngularDimension {
                 apex,
                 first,
@@ -303,6 +321,14 @@ impl GeometryData {
             Self::LeaderAnnotation { points, text } => LeaderAnnotation::new(points, &text)
                 .map(Value::LeaderAnnotation)
                 .unwrap_or(Value::Null),
+            Self::OrdinateDimension {
+                plane,
+                feature,
+                placement,
+                vertical,
+            } => ordinate_dimension(plane, feature, placement, vertical)
+                .map(Value::OrdinateDimension)
+                .unwrap_or(Value::Null),
             Self::AngularDimension {
                 apex,
                 first,
@@ -338,6 +364,20 @@ impl GeometryData {
             ),
         }
     }
+}
+
+fn ordinate_dimension(
+    plane: Plane,
+    feature: Vec3,
+    placement: Vec3,
+    vertical: bool,
+) -> Result<OrdinateDimension, &'static str> {
+    let axis = if vertical {
+        DimensionAxis::Vertical
+    } else {
+        DimensionAxis::Horizontal
+    };
+    OrdinateDimension::new(plane, axis, feature, placement)
 }
 
 fn linear_dimension(

@@ -1,6 +1,6 @@
 use super::{object_plane, DxfText, Writer, MAX_DXF_BYTES};
 use crate::{
-    dxf::{DxfAngularDimension, DxfLinearDimension, DxfRadialDimension},
+    dxf::{DxfAngularDimension, DxfLinearDimension, DxfOrdinateDimension, DxfRadialDimension},
     Curve, Plane, Vec3,
 };
 
@@ -9,6 +9,7 @@ pub(super) enum DimensionPicture<'a> {
     Linear(&'a DxfLinearDimension),
     Radial(&'a DxfRadialDimension),
     Angular(&'a DxfAngularDimension),
+    Ordinate(&'a DxfOrdinateDimension),
 }
 
 pub(super) struct BlockRecord {
@@ -69,7 +70,7 @@ impl DimensionGraphic {
 }
 
 fn measurement_label(length: f64) -> String {
-    if length < 0.001 {
+    if length != 0.0 && length.abs() < 0.001 {
         format!("{length:.3e}")
     } else {
         format!("{length:.3}")
@@ -125,6 +126,15 @@ impl RadialGraphic {
             opposite,
         })
     }
+}
+
+fn ordinate_ocs(dimension: &DxfOrdinateDimension) -> Result<Plane, String> {
+    if !dimension.is_valid() {
+        return Err(
+            "A DXF ordinate dimension needs a valid plane and distinct leader points.".into(),
+        );
+    }
+    object_plane(dimension.plane.normal())
 }
 
 fn angular_graphic(dimension: &DxfAngularDimension) -> Result<(Curve, Plane), String> {
@@ -199,6 +209,7 @@ impl Writer {
                     DimensionPicture::Linear(dimension) => self.dimension_picture(dimension)?,
                     DimensionPicture::Radial(dimension) => self.radial_picture(dimension)?,
                     DimensionPicture::Angular(dimension) => self.angular_picture(dimension)?,
+                    DimensionPicture::Ordinate(dimension) => self.ordinate_picture(dimension)?,
                 }
             }
             self.entity("ENDBLK", "0", "AcDbBlockEnd");
@@ -296,6 +307,58 @@ impl Writer {
                 text: label,
             },
         )
+    }
+
+    fn ordinate_picture(&mut self, dimension: &DxfOrdinateDimension) -> Result<(), String> {
+        let ocs = ordinate_ocs(dimension)?;
+        let (axis, transverse) = dimension.axes();
+        let offset = dimension.placement - dimension.feature;
+        let bend = dimension.feature + transverse * offset.dot(transverse);
+        self.picture_line(ocs, dimension.feature, bend)?;
+        self.picture_line(ocs, bend, dimension.placement)?;
+
+        let coordinate = (dimension.feature - dimension.plane.origin).dot(axis);
+        let text = measurement_label(coordinate);
+        let height = (offset.length() * 0.12).clamp(1e-8, 5.0);
+        let right = dimension.plane.x_axis;
+        let up = dimension.plane.y_axis;
+        let baseline = dimension.placement - right * (text.chars().count() as f64 * height * 0.3)
+            + up * (height * 0.2);
+        self.single_line_text(
+            "0",
+            &DxfText {
+                origin: from_world(ocs, baseline),
+                right: from_world(ocs, right) * height,
+                up: from_world(ocs, up) * height,
+                text,
+            },
+        )
+    }
+
+    pub(super) fn ordinate_dimension(
+        &mut self,
+        layer: &str,
+        dimension: &DxfOrdinateDimension,
+        block: &BlockRecord,
+    ) -> Result<(), String> {
+        let ocs = ordinate_ocs(dimension)?;
+        let x_axis = dimension.plane.x_axis;
+        let horizontal = -x_axis
+            .dot(ocs.y_axis)
+            .atan2(x_axis.dot(ocs.x_axis))
+            .to_degrees();
+        self.entity("DIMENSION", layer, "AcDbDimension");
+        self.group(2, &block.name);
+        self.point(10, dimension.plane.origin)?;
+        self.point(11, from_world(ocs, dimension.placement))?;
+        self.group(70, if dimension.vertical { 38 } else { 102 });
+        self.group(3, "Standard");
+        self.group(51, horizontal);
+        self.point(210, ocs.normal())?;
+        self.group(100, "AcDbOrdinateDimension");
+        self.point(13, dimension.feature)?;
+        self.point(14, dimension.placement)?;
+        Ok(())
     }
 
     fn angular_picture(&mut self, dimension: &DxfAngularDimension) -> Result<(), String> {

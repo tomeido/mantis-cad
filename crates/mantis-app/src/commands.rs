@@ -1847,6 +1847,14 @@ pub fn visible_dxf(
                 };
                 DxfGeometry::LinearDimension(annotation)
             }
+            SceneGeom::OrdinateDimension(dimension) => {
+                DxfGeometry::OrdinateDimension(dxf::DxfOrdinateDimension {
+                    plane: dimension.plane,
+                    feature: dimension.feature,
+                    placement: dimension.placement,
+                    vertical: dimension.axis == mantis_graph::DimensionAxis::Vertical,
+                })
+            }
             SceneGeom::AngularDimension(dimension) => {
                 let mantis_kernel::Curve::Arc {
                     plane, end_angle, ..
@@ -1874,7 +1882,7 @@ pub fn visible_dxf(
                 points: leader.points().to_vec(),
                 text: leader.text.to_string(),
             }),
-            SceneGeom::Mesh(_) | SceneGeom::AnnotationDot(_) | SceneGeom::OrdinateDimension(_) => {
+            SceneGeom::Mesh(_) | SceneGeom::AnnotationDot(_) => {
                 omitted += 1;
                 continue;
             }
@@ -2017,6 +2025,12 @@ pub fn import_geometry_file(
                     DxfGeometry::Leader(leader) => GeometryData::LeaderAnnotation {
                         points: leader.points,
                         text: leader.text,
+                    },
+                    DxfGeometry::OrdinateDimension(dimension) => GeometryData::OrdinateDimension {
+                        plane: dimension.plane,
+                        feature: dimension.feature,
+                        placement: dimension.placement,
+                        vertical: dimension.vertical,
                     },
                     DxfGeometry::AngularDimension(dimension) => GeometryData::AngularDimension {
                         apex: dimension.apex,
