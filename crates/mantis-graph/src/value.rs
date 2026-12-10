@@ -233,6 +233,7 @@ pub enum Value {
     AlignedDimension(AlignedDimension),
     RadialDimension(crate::RadialDimension),
     AngularDimension(crate::AngularDimension),
+    OrdinateDimension(crate::OrdinateDimension),
     LeaderAnnotation(crate::LeaderAnnotation),
     PlanarText(crate::PlanarText),
     List(Vec<Value>),
@@ -253,6 +254,7 @@ pub enum ValueKind {
     AlignedDimension,
     RadialDimension,
     AngularDimension,
+    OrdinateDimension,
     LeaderAnnotation,
     PlanarText,
 }
@@ -272,6 +274,7 @@ impl Value {
             (Value::AlignedDimension(_), ValueKind::AlignedDimension) => true,
             (Value::RadialDimension(_), ValueKind::RadialDimension) => true,
             (Value::AngularDimension(_), ValueKind::AngularDimension) => true,
+            (Value::OrdinateDimension(_), ValueKind::OrdinateDimension) => true,
             (Value::LeaderAnnotation(_), ValueKind::LeaderAnnotation) => true,
             (Value::PlanarText(_), ValueKind::PlanarText) => true,
             // Grasshopper-style implicit coercions the `as_*` helpers implement:
@@ -341,6 +344,9 @@ impl Value {
                 let [[start, rim], [_, label]] = dimension.segments();
                 BBox::from_points(&[start, rim, label].map(point_in_frame))
             }
+            Value::OrdinateDimension(dimension) => {
+                BBox::from_points(&dimension.points().map(point_in_frame))
+            }
             Value::AngularDimension(dimension) => {
                 let arc = dimension.arc();
                 let bbox =
@@ -405,6 +411,9 @@ impl Value {
             }
             Value::RadialDimension(dimension) => {
                 format!("Radial Dimension ({:.3})", dimension.length())
+            }
+            Value::OrdinateDimension(dimension) => {
+                format!("Ordinate Dimension ({:.3})", dimension.coordinate())
             }
             Value::AngularDimension(dimension) => format!(
                 "Angular Dimension ({:.3}°)",

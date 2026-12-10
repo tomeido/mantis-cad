@@ -232,6 +232,11 @@ fn endpoint_targets(items: &[SceneItem]) -> Vec<SnapTarget> {
                 add(dimension.center);
                 add(dimension.rim);
             }
+            SceneGeom::OrdinateDimension(dimension) => {
+                for point in dimension.points() {
+                    add(point);
+                }
+            }
             SceneGeom::AngularDimension(dimension) => {
                 add(dimension.apex);
                 add(dimension.first);

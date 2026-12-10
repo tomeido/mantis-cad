@@ -190,6 +190,20 @@ fn geometry_signature(geom: &SceneGeom) -> Option<Fingerprint> {
             hash.update([u8::from(dimension.diameter)]);
             Some(hash.finalize().into())
         }
+        SceneGeom::OrdinateDimension(dimension) => {
+            let mut hash = Sha256::new_with_prefix(b"ordinate dimension");
+            hash.update(dimension.axis_name().as_bytes());
+            for point in [
+                dimension.plane.origin,
+                dimension.plane.x_axis,
+                dimension.plane.y_axis,
+                dimension.feature,
+                dimension.placement,
+            ] {
+                add_point(&mut hash, point_key(point)?);
+            }
+            Some(hash.finalize().into())
+        }
         SceneGeom::AngularDimension(dimension) => {
             let mut hash = Sha256::new_with_prefix(b"angular dimension");
             let mut pieces = Vec::new();

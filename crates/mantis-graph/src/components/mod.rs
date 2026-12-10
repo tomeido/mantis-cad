@@ -210,6 +210,12 @@ impl Component for FnComponent {
                     "Use first-angle orthographic placement",
                 ),
             ],
+            "ordinate_dimension" => vec![ParamSpec::new(
+                "vertical",
+                ParamKind::Bool,
+                Some(ParamValue::Bool(false)),
+                "Measure on the construction plane Y axis",
+            )],
             "imported_geometry" => vec![
                 ParamSpec::new(
                     "data",

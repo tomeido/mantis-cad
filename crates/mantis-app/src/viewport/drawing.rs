@@ -3,7 +3,8 @@ use super::snapping::{self, Snap, SnapTarget, SNAP_DISTANCE};
 use super::{annotation, selection_bounds, DrawingSettings, SceneItem, ViewportProjection};
 use crate::text_outline::TextOutput;
 use mantis_graph::{
-    AlignedDimension, AngularDimension, DimensionAxis, NodeId, RadialDimension, MAX_LEADER_POINTS,
+    AlignedDimension, AngularDimension, DimensionAxis, NodeId, OrdinateDimension, RadialDimension,
+    MAX_LEADER_POINTS,
 };
 use mantis_kernel::{Curve, KnotSpacing, Mat4, Plane, Vec3};
 use std::collections::BTreeSet;
@@ -78,6 +79,7 @@ pub(super) enum Tool {
     InterpCrv,
     AlignedDimension,
     LinearDimension,
+    OrdinateDimension,
     RadialDimension,
     AngularDimension,
     Leader,
@@ -119,6 +121,7 @@ pub enum Draw {
     Point(Vec3),
     Line(Vec3, Vec3),
     AlignedDimension(AlignedDimension),
+    OrdinateDimension(OrdinateDimension),
     LinearDimension {
         points: [Vec3; 3],
         axis: DimensionAxis,
@@ -238,6 +241,18 @@ impl Draw {
                 let command = if diameter { "DimDiameter" } else { "DimRadius" };
                 let Vec3 { x, y, z } = location;
                 format!("{command} {x} {y} {z}")
+            }
+            Self::OrdinateDimension(dimension) => {
+                let Vec3 { x, y, z } = dimension.feature;
+                let Vec3 {
+                    x: lx,
+                    y: ly,
+                    z: lz,
+                } = dimension.placement;
+                format!(
+                    "DimOrdinate {} {x} {y} {z} {lx} {ly} {lz}",
+                    dimension.axis_name()
+                )
             }
             Self::LinearDimension { points, axis } => {
                 let mut command = format!("Dim {}", axis.name());
@@ -471,6 +486,11 @@ impl Drawing {
         self.angle_source = source;
     }
 
+    pub(super) fn prepare_ordinate_dimension(&mut self, axis: Option<DimensionAxis>) {
+        self.tool = Tool::OrdinateDimension;
+        self.dimension_axis = axis;
+    }
+
     pub(super) fn prepare_linear_dimension(&mut self, axis: Option<DimensionAxis>) {
         self.tool = Tool::LinearDimension;
         self.dimension_axis = axis;
@@ -505,6 +525,7 @@ impl Drawing {
                     self.tool,
                     Tool::AlignedDimension
                         | Tool::LinearDimension
+                        | Tool::OrdinateDimension
                         | Tool::RadialDimension
                         | Tool::AngularDimension
                         | Tool::Leader
@@ -527,6 +548,7 @@ impl Drawing {
             Tool::InterpCrv => "InterpCrv",
             Tool::AlignedDimension => "DimAligned",
             Tool::LinearDimension => "Dim",
+            Tool::OrdinateDimension => "DimOrdinate",
             Tool::RadialDimension
                 if self
                     .curve_reference
@@ -561,6 +583,7 @@ impl Drawing {
                 ui.add_enabled_ui(editable, |ui| {
                     ui.selectable_value(&mut self.tool, Tool::LinearDimension, "Dim");
                     ui.selectable_value(&mut self.tool, Tool::AlignedDimension, "DimAligned");
+                    ui.selectable_value(&mut self.tool, Tool::OrdinateDimension, "DimOrdinate");
                 });
                 ui.add_enabled_ui(can_transform, |ui| {
                     ui.selectable_value(&mut self.tool, Tool::Move, "Move");
@@ -771,6 +794,8 @@ impl Drawing {
             (Tool::Leader, false) => "Click leader vertices · Enter finish · Esc cancel",
             (Tool::Line, true) => "Click the line start · Esc cancel",
             (Tool::Line, false) => "Click the line end · Esc cancel",
+            (Tool::OrdinateDimension, true) => "Click the measured point · Esc cancel",
+            (Tool::OrdinateDimension, false) => "Click the label position · Esc cancel",
             (Tool::AlignedDimension | Tool::LinearDimension, true) => {
                 "Click the first measured point · Esc cancel"
             }
@@ -949,6 +974,12 @@ impl Drawing {
                     return Err("Choose a different line endpoint.");
                 }
                 Draw::Line(start, point)
+            }
+            (Tool::OrdinateDimension, Some(feature)) => {
+                let axis = self.dimension_axis.unwrap_or_else(|| {
+                    OrdinateDimension::axis_for_placement(*plane, feature, point)
+                });
+                Draw::OrdinateDimension(OrdinateDimension::new(*plane, axis, feature, point)?)
             }
             (Tool::AlignedDimension | Tool::LinearDimension, Some(start)) => {
                 let Some(&end) = self.points.get(1) else {
@@ -1320,6 +1351,21 @@ impl Drawing {
                 }
             }
             _ => {}
+        }
+        if let (Tool::OrdinateDimension, [feature]) = (self.tool, self.points.as_slice()) {
+            let axis = self
+                .dimension_axis
+                .unwrap_or_else(|| OrdinateDimension::axis_for_placement(*plane, *feature, point));
+            if let Ok(dimension) = OrdinateDimension::new(*plane, axis, *feature, point) {
+                annotation::paint_ordinate_dimension(dimension, project, painter, color);
+                painter.text(
+                    screen + egui::vec2(8.0, -8.0),
+                    egui::Align2::LEFT_BOTTOM,
+                    format!("{} {:.3}", dimension.axis_name(), dimension.coordinate()),
+                    egui::FontId::proportional(13.0),
+                    color,
+                );
+            }
         }
         if let (Tool::AlignedDimension | Tool::LinearDimension, [start, end]) =
             (self.tool, self.points.as_slice())

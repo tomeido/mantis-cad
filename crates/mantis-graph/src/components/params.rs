@@ -211,6 +211,40 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         Arc::new(FnComponent {
+            type_name: "ordinate_dimension",
+            label: "Ordinate Dimension",
+            category: "Params",
+            inputs: || {
+                vec![
+                    PortSpec::item("feature", ValueKind::Vector),
+                    PortSpec::item("placement", ValueKind::Vector),
+                    PortSpec::item_default(
+                        "plane",
+                        ValueKind::Plane,
+                        Value::Plane(mantis_kernel::Plane::world_xy()),
+                    ),
+                ]
+            },
+            outputs: || vec![PortSpec::item("dimension", ValueKind::OrdinateDimension)],
+            eval: |inputs, params| {
+                let feature = util::vector(inputs, 0, "feature")?;
+                let placement = util::vector(inputs, 1, "placement")?;
+                let plane = util::plane(inputs, 2, "plane")?;
+                let axis = if params
+                    .get("vertical")
+                    .and_then(ParamValue::as_bool)
+                    .unwrap_or(false)
+                {
+                    crate::DimensionAxis::Vertical
+                } else {
+                    crate::DimensionAxis::Horizontal
+                };
+                Ok(vec![Value::OrdinateDimension(
+                    crate::OrdinateDimension::new(plane, axis, feature, placement)?,
+                )])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "angular_dimension",
             label: "Angular Dimension",
             category: "Params",

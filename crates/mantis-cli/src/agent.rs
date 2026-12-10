@@ -122,6 +122,15 @@ fn runtime_value_json(value: &Value) -> JsonValue {
             "diameter": dimension.diameter,
             "length": json_number(dimension.length()),
         }),
+        Value::OrdinateDimension(dimension) => json!({
+            "kind": "OrdinateDimension",
+            "axis": dimension.axis_name(),
+            "datum": vec3_json(dimension.plane.origin),
+            "feature": vec3_json(dimension.feature),
+            "placement": vec3_json(dimension.placement),
+            "coordinate": json_number(dimension.coordinate()),
+            "bounds": bbox_json(dimension.bounds()),
+        }),
         Value::AngularDimension(dimension) => json!({
             "kind": "AngularDimension",
             "apex": vec3_json(dimension.apex),
@@ -200,6 +209,7 @@ fn default_value_json(value: &Value) -> JsonValue {
         | Value::AlignedDimension(_)
         | Value::RadialDimension(_)
         | Value::AngularDimension(_)
+        | Value::OrdinateDimension(_)
         | Value::LeaderAnnotation(_)
         | Value::PlanarText(_)
         | Value::List(_) => runtime_value_json(value),
@@ -220,6 +230,7 @@ fn kind_name(kind: ValueKind) -> &'static str {
         ValueKind::AlignedDimension => "AlignedDimension",
         ValueKind::RadialDimension => "RadialDimension",
         ValueKind::AngularDimension => "AngularDimension",
+        ValueKind::OrdinateDimension => "OrdinateDimension",
         ValueKind::LeaderAnnotation => "LeaderAnnotation",
         ValueKind::PlanarText => "PlanarText",
     }
