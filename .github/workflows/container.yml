@@ -8,7 +8,8 @@ on:
 
 concurrency:
   group: container-${{ github.ref }}
-  cancel-in-progress: false
+  # Keep pending publishes when several changes land on main.
+  queue: max
 
 permissions:
   contents: read
