@@ -15,7 +15,8 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import Any
 
 
@@ -789,11 +790,13 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def main() -> int:
-    args = parse_args()
+@contextmanager
+def browser_session(
+    args: argparse.Namespace,
+) -> Iterator[tuple[str, dict[str, Any]]]:
+    """Start the app in a fresh browser profile and clean up after the scenario."""
     session_id: str | None = None
     logs: list[dict[str, Any]] = []
-    state: dict[str, Any] = {}
 
     try:
         session = webdriver_request(
@@ -841,6 +844,36 @@ def main() -> int:
 
         state = wait_for_app(args.webdriver, session_id, args.timeout)
         logs = browser_logs(args.webdriver, session_id)
+        yield session_id, state
+        logs.extend(browser_logs(args.webdriver, session_id))
+        severe_script_logs = [
+            entry
+            for entry in logs
+            if entry.get("level") == "SEVERE"
+            and entry.get("source") in {"javascript", "security"}
+        ]
+        if severe_script_logs:
+            raise WebDriverError(
+                f"browser reported {len(severe_script_logs)} severe script/security error(s)"
+            )
+    finally:
+        if session_id is not None:
+            try:
+                logs.extend(browser_logs(args.webdriver, session_id))
+            except (TimeoutError, urllib.error.URLError) as error:
+                print(f"warning: failed to read browser logs: {error}", file=sys.stderr)
+            print_browser_logs(logs)
+            try:
+                webdriver_request(
+                    args.webdriver, "DELETE", f"session/{session_id}"
+                )
+            except (WebDriverError, TimeoutError, urllib.error.URLError) as error:
+                print(f"warning: failed to close browser session: {error}", file=sys.stderr)
+
+
+def main() -> int:
+    args = parse_args()
+    with browser_session(args) as (session_id, state):
         state["reloadRecovery"] = exercise_pending_reload(
             args.webdriver, session_id, args.timeout
         )
@@ -859,33 +892,8 @@ def main() -> int:
         state["transactionStartSaveFailure"] = exercise_save_failure(
             args.webdriver, session_id, args.timeout, failure="transaction-start"
         )
-        logs.extend(browser_logs(args.webdriver, session_id))
-        severe_script_logs = [
-            entry
-            for entry in logs
-            if entry.get("level") == "SEVERE"
-            and entry.get("source") in {"javascript", "security"}
-        ]
-        if severe_script_logs:
-            raise WebDriverError(
-                f"browser reported {len(severe_script_logs)} severe script/security error(s)"
-            )
-
-        print(f"browser smoke passed: {json.dumps(state, sort_keys=True)}")
-        return 0
-    finally:
-        if session_id is not None:
-            try:
-                logs.extend(browser_logs(args.webdriver, session_id))
-            except (TimeoutError, urllib.error.URLError) as error:
-                print(f"warning: failed to read browser logs: {error}", file=sys.stderr)
-            print_browser_logs(logs)
-            try:
-                webdriver_request(
-                    args.webdriver, "DELETE", f"session/{session_id}"
-                )
-            except (WebDriverError, TimeoutError, urllib.error.URLError) as error:
-                print(f"warning: failed to close browser session: {error}", file=sys.stderr)
+    print(f"browser smoke passed: {json.dumps(state, sort_keys=True)}")
+    return 0
 
 
 if __name__ == "__main__":

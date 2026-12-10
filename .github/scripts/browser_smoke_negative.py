@@ -18,6 +18,25 @@ sys.dont_write_bytecode = True
 import browser_smoke as smoke
 
 
+def run_reload_scenario() -> None:
+    args = smoke.parse_args()
+    with smoke.browser_session(args) as (session_id, _):
+        smoke.exercise_pending_reload(args.webdriver, session_id, args.timeout)
+
+
+def run_save_failure_scenario(failure: str = "abort") -> None:
+    args = smoke.parse_args()
+    with smoke.browser_session(args) as (session_id, _):
+        smoke.run_command(args.webdriver, session_id, "Circle 5", args.timeout)
+        smoke.wait_for_workspace(
+            args.webdriver, session_id, args.timeout, "durable Circle 5 before save failure",
+            lambda state: smoke.contains_shape(state["pending"], "circle", 5),
+        )
+        smoke.exercise_save_failure(
+            args.webdriver, session_id, args.timeout, failure=failure
+        )
+
+
 def exercise_reload_control() -> None:
     original_request = smoke.webdriver_request
     refresh_calls = 0
@@ -40,7 +59,7 @@ def exercise_reload_control() -> None:
         contextlib.redirect_stderr(io.StringIO()),
     ):
         try:
-            smoke.main()
+            run_reload_scenario()
         except smoke.WebDriverError as error:
             # Only the reload assertion may pass this control. Startup,
             # transport, command, and persistence errors must still fail.
@@ -106,7 +125,7 @@ def exercise_control(mode: str) -> None:
         contextlib.redirect_stderr(io.StringIO()),
     ):
         try:
-            smoke.main()
+            run_save_failure_scenario()
         except smoke.WebDriverError as error:
             # Bootstrap, driver, storage, and transport errors cannot pass.
             if str(error) != expected:
@@ -149,7 +168,7 @@ def exercise_restored_geometry_control() -> None:
         contextlib.redirect_stderr(io.StringIO()),
     ):
         try:
-            smoke.main()
+            run_reload_scenario()
         except smoke.WebDriverError as error:
             # Startup, command, autosave, and transport errors cannot pass.
             if str(error) != expected:
@@ -198,7 +217,7 @@ def exercise_history_control(*, redo: bool) -> None:
         contextlib.redirect_stderr(io.StringIO()),
     ):
         try:
-            smoke.main()
+            run_reload_scenario()
         except smoke.WebDriverError:
             # Only this step's autosave timeout can pass. Driver, startup,
             # storage-read errors, and failures in earlier steps must escape.
@@ -241,7 +260,7 @@ def exercise_request_error_control() -> None:
         contextlib.redirect_stderr(io.StringIO()),
     ):
         try:
-            smoke.main()
+            run_save_failure_scenario("request-error")
         except smoke.WebDriverError as error:
             expected = (
                 "catalog request error did not propagate and abort its transaction: "
@@ -297,7 +316,7 @@ def exercise_transaction_start_control() -> None:
         contextlib.redirect_stderr(io.StringIO()),
     ):
         try:
-            smoke.main()
+            run_save_failure_scenario("transaction-start")
         except smoke.WebDriverError as error:
             expected = (
                 "catalog transaction did not fail before its first write: "
