@@ -353,6 +353,39 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         Arc::new(FnComponent {
+            type_name: "mesh_make_2d",
+            label: "Mesh Make2D",
+            category: "Surface",
+            inputs: || {
+                vec![
+                    PortSpec::list("meshes", ValueKind::Mesh),
+                    plane(),
+                    PortSpec::item_default(
+                        "drawing offset",
+                        ValueKind::Vector,
+                        Value::Vector(Vec3::ZERO),
+                    ),
+                    tolerance(),
+                ]
+            },
+            outputs: curve_output,
+            eval: |inputs, _| {
+                let meshes = util::list(inputs, 0, "meshes")?
+                    .iter()
+                    .map(|value| match value {
+                        Value::Mesh(mesh) => Ok(mesh.as_ref()),
+                        _ => Err("Make2D expects mesh geometry"),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let plane = util::plane(inputs, 1, "plane")?;
+                let offset = util::vector(inputs, 2, "drawing offset")?;
+                let tolerance = util::finite(inputs, 3, "tolerance")?;
+                Ok(curves(solid::mesh_make_2d(
+                    &meshes, plane, offset, tolerance,
+                )?))
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "mesh_section",
             label: "Mesh Section",
             category: "Surface",
