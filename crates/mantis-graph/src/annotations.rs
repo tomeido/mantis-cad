@@ -102,15 +102,25 @@ pub fn area_annotation_label(area: f64) -> Result<String, &'static str> {
     if !area.is_finite() || area <= 0.0 {
         return Err("An area dimension needs geometry with a finite, positive area.");
     }
-    let number = if (0.001..1e9).contains(&area) {
-        format!("{area:.3}")
+    Ok(format!("Area {}", annotation_measurement_number(area)))
+}
+
+pub fn curve_length_annotation_label(length: f64) -> Result<String, &'static str> {
+    if !length.is_finite() || length <= 0.0 {
+        return Err("A curve length dimension needs a finite, positive curve length.");
+    }
+    Ok(format!("Length {}", annotation_measurement_number(length)))
+}
+
+fn annotation_measurement_number(value: f64) -> String {
+    if (0.001..1e9).contains(&value) {
+        format!("{value:.3}")
             .trim_end_matches('0')
             .trim_end_matches('.')
             .to_owned()
     } else {
-        format!("{area:.3e}")
-    };
-    Ok(format!("Area {number}"))
+        format!("{value:.3e}")
+    }
 }
 
 pub const MAX_LEADER_POINTS: usize = 32;

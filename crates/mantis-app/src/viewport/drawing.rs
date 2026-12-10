@@ -1,6 +1,7 @@
 use super::intersection_snaps::IntersectionSnaps;
 use super::snapping::{self, Snap, SnapTarget, SNAP_DISTANCE};
 use super::{annotation, selection_bounds, DrawingSettings, SceneItem, ViewportProjection};
+use crate::commands::MeasurementDimension;
 use crate::dimension_series::DimensionSequence;
 use crate::text_outline::TextOutput;
 use mantis_graph::{
@@ -171,13 +172,15 @@ pub enum Draw {
         text: Arc<str>,
         output: TextOutput,
     },
-    AreaDimension {
+    MeasuredDimension {
         sources: BTreeSet<NodeId>,
+        measurement: MeasurementDimension,
         origin: Vec3,
         height: f64,
     },
-    AreaLeader {
+    MeasurementLeader {
         sources: BTreeSet<NodeId>,
+        measurement: MeasurementDimension,
         points: Vec<Vec3>,
     },
     CurveAngle {
@@ -249,8 +252,8 @@ impl Draw {
             | Self::Mirror { sources, .. }
             | Self::SetCoordinates { sources, .. }
             | Self::RadialDimension { sources, .. }
-            | Self::AreaDimension { sources, .. }
-            | Self::AreaLeader { sources, .. }
+            | Self::MeasuredDimension { sources, .. }
+            | Self::MeasurementLeader { sources, .. }
             | Self::CurveAngle { sources, .. }
             | Self::MoveControlPoint { sources, .. } => Some(sources),
             _ => None,
@@ -342,15 +345,20 @@ impl Draw {
                 }
                 _ => format!("{} {height} {x} {y} {z} | {text}", output.command()),
             },
-            Self::AreaDimension {
+            Self::MeasuredDimension {
                 origin: Vec3 { x, y, z },
+                measurement,
                 height,
                 ..
             } => {
-                format!("DimArea Text {height} {x} {y} {z}")
+                format!("{} Text {height} {x} {y} {z}", measurement.command())
             }
-            Self::AreaLeader { points, .. } => {
-                let mut command = String::from("DimArea Leader");
+            Self::MeasurementLeader {
+                points,
+                measurement,
+                ..
+            } => {
+                let mut command = String::from(measurement.leader_command());
                 for Vec3 { x, y, z } in points {
                     let _ = write!(command, " {x} {y} {z}");
                 }
@@ -495,7 +503,7 @@ pub(super) struct Drawing {
     angle_source: Option<AngleSource>,
     leader_text: Option<Arc<str>>,
     planar_text: Option<(f64, Arc<str>, TextOutput)>,
-    area_source: Option<NodeId>,
+    measurement_source: Option<(NodeId, MeasurementDimension)>,
 }
 
 struct CurveDimensionReference {
@@ -556,14 +564,25 @@ impl Drawing {
         self.planar_text = Some((height, text, output));
     }
 
-    pub(super) fn prepare_area_dimension(&mut self, source: NodeId, height: f64, text: Arc<str>) {
+    pub(super) fn prepare_measurement_dimension(
+        &mut self,
+        source: NodeId,
+        height: f64,
+        text: Arc<str>,
+        measurement: MeasurementDimension,
+    ) {
         self.prepare_planar_text(height, text, TextOutput::Annotation);
-        self.area_source = Some(source);
+        self.measurement_source = Some((source, measurement));
     }
 
-    pub(super) fn prepare_area_leader(&mut self, source: NodeId, text: Arc<str>) {
+    pub(super) fn prepare_measurement_leader(
+        &mut self,
+        source: NodeId,
+        text: Arc<str>,
+        measurement: MeasurementDimension,
+    ) {
         self.prepare_leader(text);
-        self.area_source = Some(source);
+        self.measurement_source = Some((source, measurement));
     }
 
     pub(super) fn prepare_leader(&mut self, text: Arc<str>) {
@@ -673,10 +692,12 @@ impl Drawing {
             }
             Tool::RadialDimension => "DimRadius",
             Tool::AngularDimension => "DimAngle",
-            Tool::Leader if self.area_source.is_some() => "DimArea Leader",
-            Tool::Leader => "Leader",
-            Tool::PlanarText if self.area_source.is_some() => "DimArea",
-            Tool::PlanarText => "Text",
+            Tool::Leader => self
+                .measurement_source
+                .map_or("Leader", |(_, kind)| kind.leader_command()),
+            Tool::PlanarText => self
+                .measurement_source
+                .map_or("Text", |(_, kind)| kind.command()),
             Tool::TextObject => "TextObject",
             Tool::Move => "Move",
             Tool::Copy => "Copy",
@@ -730,7 +751,7 @@ impl Drawing {
             self.angle_source = None;
             self.leader_text = None;
             self.planar_text = None;
-            self.area_source = None;
+            self.measurement_source = None;
             if self.tool.transforms_objects() {
                 self.transform_sources.extend(
                     items
@@ -1020,7 +1041,7 @@ impl Drawing {
         self.angle_source = None;
         self.leader_text = None;
         self.planar_text = None;
-        self.area_source = None;
+        self.measurement_source = None;
     }
 
     pub fn accept_transform(&mut self, scene: &[SceneItem]) -> Result<(), &'static str> {
@@ -1062,11 +1083,12 @@ impl Drawing {
         let points = std::mem::take(&mut self.points);
         let tool = self.tool;
         let leader_text = self.leader_text.take();
-        let area_source = self.area_source;
+        let measurement_source = self.measurement_source;
         self.cancel();
-        if let Some(source) = area_source {
-            return Draw::AreaLeader {
+        if let Some((source, measurement)) = measurement_source {
+            return Draw::MeasurementLeader {
                 sources: BTreeSet::from([source]),
+                measurement,
                 points,
             };
         }
@@ -1127,9 +1149,10 @@ impl Drawing {
                     .planar_text
                     .as_ref()
                     .ok_or("Enter the annotation text.")?;
-                if let Some(source) = self.area_source {
-                    Draw::AreaDimension {
+                if let Some((source, measurement)) = self.measurement_source {
+                    Draw::MeasuredDimension {
                         sources: BTreeSet::from([source]),
+                        measurement,
                         origin: point,
                         height: *height,
                     }
