@@ -1162,33 +1162,44 @@ def boundary_curvature_intervals(surface, side):
     return first / degree, second / degree, first / (degree - 1)
 
 
+def boundary_control_row(surface, side, index, count):
+    indices = (boundary_pole_index(surface, side, index, inward) for inward in range(count))
+    return [(surface.Pole(*pole), surface.Weight(*pole)) for pole in indices]
+
+
+def curvature_boundary_control(controls, reference, intervals, reference_intervals, strength):
+    move_first, move_second, move_derivative = intervals
+    ref_first, ref_second, ref_derivative = reference_intervals
+
+    def homogeneous(point, weight):
+        return (*(weight * value for value in point.Coord()), weight)
+
+    a, b, c = (homogeneous(*entry) for entry in reference)
+    start, tangent = (homogeneous(*entry) for entry in controls)
+    # The first derivative spline's next control determines the seam's
+    # second derivative after scaling the transverse parameter.
+    result = []
+    for p0, p1, p2, q0, q1 in zip(a, b, c, start, tangent):
+        second_derivative = ((p2 - p1) / ref_second - (p1 - p0) / ref_first) / ref_derivative
+        derivative = (q1 - q0) / move_first
+        result.append(q1 + move_second * (derivative + move_derivative * (strength ** 2) * second_derivative))
+    weight = result[3]
+    if weight <= 0 or not all(math.isfinite(value) for value in result):
+        raise BridgeError("Use a smaller tangent scale to preserve finite, positive curvature controls")
+    coords = [value / weight for value in result[:3]]
+    if not all(math.isfinite(value) for value in coords):
+        raise BridgeError("Use a smaller tangent scale to preserve finite curvature controls")
+    return gp_Pnt(*coords), weight
+
+
 def match_surface_curvature(moving, moving_side, reference, reference_side, count, strength):
-    move_first, move_second, move_derivative = boundary_curvature_intervals(moving, moving_side)
-    ref_first, ref_second, ref_derivative = boundary_curvature_intervals(reference, reference_side)
-
-    def homogeneous(surface, side, index, inward):
-        pole = boundary_pole_index(surface, side, index, inward)
-        weight = surface.Weight(*pole)
-        return (*(weight * value for value in surface.Pole(*pole).Coord()), weight)
-
+    intervals = boundary_curvature_intervals(moving, moving_side)
+    reference_intervals = boundary_curvature_intervals(reference, reference_side)
     for index in range(1, count + 1):
-        a, b, c = (homogeneous(reference, reference_side, index, row) for row in range(3))
-        start, tangent = (homogeneous(moving, moving_side, index, row) for row in range(2))
-        # Adjacent differences in homogeneous space give the first derivative
-        # spline's controls. Correct its next control to match the seam's
-        # second derivative after reversing and scaling the transverse parameter.
-        controls = []
-        for p0, p1, p2, q0, q1 in zip(a, b, c, start, tangent):
-            second_derivative = ((p2 - p1) / ref_second - (p1 - p0) / ref_first) / ref_derivative
-            derivative = (q1 - q0) / move_first
-            controls.append(q1 + move_second * (derivative + move_derivative * (strength ** 2) * second_derivative))
-        weight = controls[3]
-        if weight <= 0 or not all(math.isfinite(value) for value in controls):
-            raise BridgeError("Use a smaller tangent scale to preserve finite, positive curvature controls")
-        coords = [value / weight for value in controls[:3]]
-        if not all(math.isfinite(value) for value in coords):
-            raise BridgeError("Use a smaller tangent scale to preserve finite curvature controls")
-        moving.SetPole(*boundary_pole_index(moving, moving_side, index, inward=2), gp_Pnt(*coords), weight)
+        controls = boundary_control_row(moving, moving_side, index, 2)
+        reference_controls = boundary_control_row(reference, reference_side, index, 3)
+        point, weight = curvature_boundary_control(controls, reference_controls, intervals, reference_intervals, strength)
+        moving.SetPole(*boundary_pole_index(moving, moving_side, index, inward=2), point, weight)
 
 
 def match_surface_derivatives(moving, moving_side, reference, reference_side, guide, flip, tolerance, strength,
@@ -1269,7 +1280,16 @@ def blend_surface_boundaries(inputs, parameters, warnings, document):
     scales = parameters.get("tangent_scales", [.5, .5])
     if not isinstance(scales, list) or len(scales) != 2:
         raise BridgeError("Enter one tangent scale for each surface boundary")
-    first_scale, second_scale = (number(scale, "tangent scale", positive=True) for scale in scales)
+    continuities = parameters.get("continuities", ["tangency", "tangency"])
+    rows_by_continuity = {"position": 1, "tangency": 2, "curvature": 3}
+    if (not isinstance(continuities, list) or len(continuities) != 2
+            or any(not isinstance(value, str) or value not in rows_by_continuity for value in continuities)):
+        raise BridgeError("Choose position, tangency, or curvature continuity for each blend boundary")
+    row_counts = [rows_by_continuity[value] for value in continuities]
+    row_count = sum(row_counts)
+    cross_degree = row_count - 1
+    scales = [number(scale, "tangent scale", positive=True) if rows > 1 else 0.
+              for scale, rows in zip(scales, row_counts)]
     if flip:
         second_guide.Reverse()
     first_parameter, last_parameter = first_guide.FirstParameter(), first_guide.LastParameter()
@@ -1277,7 +1297,7 @@ def blend_surface_boundaries(inputs, parameters, warnings, document):
     degree = max(first_guide.Degree(), second_guide.Degree())
     first_count = first_guide.NbPoles() + (degree - first_guide.Degree()) * (first_guide.NbKnots() - 1)
     second_count = second_guide.NbPoles() + (degree - second_guide.Degree()) * (second_guide.NbKnots() - 1)
-    if 4 * (first_count + second_count - degree - 1) > MAX_VERTICES:
+    if row_count * (first_count + second_count - degree - 1) > MAX_VERTICES:
         raise BridgeError("The blend would exceed the control-point limit")
     first_guide.IncreaseDegree(degree)
     second_guide.IncreaseDegree(degree)
@@ -1288,21 +1308,36 @@ def blend_surface_boundaries(inputs, parameters, warnings, document):
         raise BridgeError("The blend boundaries could not be refined to compatible knots")
     refine_surface_boundary(first, first_side, first_guide, False, tolerance)
     refine_surface_boundary(second, second_side, second_guide, flip, tolerance)
-    factor_first = first_scale / (3 * boundary_derivative_interval(first, first_side))
-    factor_second = second_scale / (3 * boundary_derivative_interval(second, second_side))
+    ends = []
+    for face, side, edge, rows, scale in zip((first, second), (first_side, second_side),
+                                            (first_guide, second_guide), row_counts, scales):
+        if rows == 3:
+            elevate_boundary_cross_degree(face, side, 2, 3)
+        ref_intervals = boundary_curvature_intervals(face, side) if rows == 3 else None
+        factor = scale / (cross_degree * boundary_derivative_interval(face, side)) if rows > 1 else 0.
+        ends.append((face, side, edge, rows, scale, ref_intervals, factor))
+    first_interval = 1. / cross_degree
+    intervals = (first_interval, first_interval, 1. / max(1, cross_degree - 1))
     count = first_guide.NbPoles()
-    poles, weights = TColgp_Array2OfPnt(1, 4, 1, count), TColStd_Array2OfReal(1, 4, 1, count)
+    poles = TColgp_Array2OfPnt(1, row_count, 1, count)
+    weights = TColStd_Array2OfReal(1, row_count, 1, count)
     for i in range(1, count + 1):
-        first_control = boundary_tangent_control(first, first_side, first_guide, i, factor_first)
-        second_control = boundary_tangent_control(second, second_side, second_guide, i, factor_second)
-        row = [(first_guide.Pole(i), first_guide.Weight(i)), first_control,
-               second_control, (second_guide.Pole(i), second_guide.Weight(i))]
+        columns = []
+        for face, side, edge, rows, scale, ref_intervals, factor in ends:
+            controls = [(edge.Pole(i), edge.Weight(i))]
+            if rows > 1:
+                controls.append(boundary_tangent_control(face, side, edge, i, factor))
+            if ref_intervals is not None:
+                reference_controls = boundary_control_row(face, side, i, 3)
+                controls.append(curvature_boundary_control(controls, reference_controls, intervals, ref_intervals, scale))
+            columns.append(controls)
+        row = columns[0] + columns[1][::-1]
         for j, (point, weight) in enumerate(row, 1):
             poles.SetValue(j, i, point)
             weights.SetValue(j, i, weight)
-    u_knots, u_counts = spline_knots([0.] * 4 + [1.] * 4)
+    u_knots, u_counts = spline_knots([0.] * row_count + [1.] * row_count)
     v_knots, v_counts = spline_knots(first_guide.KnotSequence())
-    surface = Geom_BSplineSurface(poles, weights, u_knots, v_knots, u_counts, v_counts, 3, degree, False, False)
+    surface = Geom_BSplineSurface(poles, weights, u_knots, v_knots, u_counts, v_counts, cross_degree, degree, False, False)
     builder = BRepBuilderAPI_MakeFace(surface, Precision.Confusion_s())
     if not builder.IsDone():
         raise BridgeError("OpenCascade could not build the blend surface")
@@ -3329,7 +3364,7 @@ def brep(request):
         return edit_surface_control_point(inputs, parameters, warnings, request.get("document"))
     elif operation in ("match_surface_boundary", "match_surface_boundary_curvature"):
         return match_surface_boundary(inputs, parameters, warnings, request.get("document"))
-    elif operation == "blend_surface_boundaries":
+    elif operation in ("blend_surface_boundaries", "blend_surface_boundaries_with_continuity"):
         return blend_surface_boundaries(inputs, parameters, warnings, request.get("document"))
     elif operation == "insert_surface_knots":
         return insert_surface_knots(inputs, parameters, warnings, request.get("document"))
