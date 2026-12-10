@@ -708,6 +708,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Project selected geometry onto the active construction plane or specify world xy, xz, or yz.",
     },
     CommandSpec {
+        name: "ExtractOriginalCaptives",
+        component: "",
+        example: "ExtractOriginalCaptives",
+        help: "Copy the undeformed input geometry linked to selected CageEdit results or cage control points.",
+    },
+    CommandSpec {
         name: "ReleaseFromCage",
         component: "",
         example: "ReleaseFromCage",
@@ -4679,20 +4685,87 @@ fn is_cage_result(node: &mantis_graph::Node) -> bool {
     )
 }
 
+fn geometry_snapshot(value: &Value) -> Option<mantis_graph::geometry::GeometryData> {
+    use mantis_graph::geometry::{GeometryData, GeometryRecord};
+
+    if let Value::List(values) = value {
+        let items = values
+            .iter()
+            .map(geometry_snapshot)
+            .collect::<Option<Vec<_>>>()?;
+        return Some(GeometryData::Collection { items });
+    }
+    GeometryRecord::from_value(value, String::new()).map(|record| record.geometry)
+}
+
+fn extract_original_captives(
+    doc: &mut Document,
+    selection: &BTreeSet<NodeId>,
+    args: &[&str],
+) -> Result<CommandResult, String> {
+    use crate::viewport::layers::{membership, LAYER_MEMBERSHIP};
+    use mantis_graph::geometry::GeometryRecord;
+
+    if !args.is_empty() || selection.is_empty() {
+        return Err(
+            "Select CageEdit results or control points and enter ExtractOriginalCaptives.".into(),
+        );
+    }
+    let cages = select_cage_links(&doc.graph, selection, false, &[])?.selection;
+    let (linked_cages, sources): (BTreeSet<_>, BTreeSet<_>) = doc
+        .graph
+        .edges
+        .iter()
+        .filter(|edge| edge.to.1 == 0 && cages.contains(&edge.to.0))
+        .map(|edge| (edge.to.0, edge.from))
+        .unzip();
+    if cages.is_empty() || linked_cages != cages {
+        return Err("Each selected cage must have linked input geometry.".into());
+    }
+
+    doc.evaluate();
+    let mut recipe = Recipe::default();
+    for (source, port) in sources {
+        let node = &doc.graph.nodes[&source];
+        let geometry = doc
+            .last_eval
+            .outputs
+            .get(&source)
+            .and_then(|values| values.get(usize::from(port)))
+            .and_then(geometry_snapshot)
+            .ok_or("The original cage input did not produce extractable geometry.")?;
+        let name = node.params.get("label").and_then(ParamValue::as_text);
+        let record = GeometryRecord {
+            name: name.unwrap_or("Original cage geometry").to_owned(),
+            layer: String::new(),
+            geometry,
+            source: None,
+        };
+        let id = recipe.add("imported_geometry");
+        recipe.param(id, "label", ParamValue::Text(record.name.clone()));
+        recipe.param(id, "data", ParamValue::Text(record.to_json()?));
+        recipe.param(id, "preserve_normals", ParamValue::Bool(true));
+        if let Some(layer) = membership(&doc.graph, node) {
+            recipe.param(id, LAYER_MEMBERSHIP, ParamValue::Text(layer.to_hex()));
+        }
+    }
+    recipe.layout(doc);
+    recipe.evaluate(doc, "ExtractOriginalCaptives")?;
+    doc.end_gesture();
+    doc.apply_ops(recipe.ops)?;
+    let selection: BTreeSet<_> = recipe.added.into_iter().collect();
+    Ok(CommandResult {
+        message: format!("Extracted {} original cage input(s).", selection.len()),
+        selection,
+    })
+}
+
 fn release_from_cage(
     doc: &mut Document,
     selection: &BTreeSet<NodeId>,
     args: &[&str],
 ) -> Result<CommandResult, String> {
-    use mantis_graph::geometry::{GeometryData, GeometryRecord};
-
-    fn snapshot(value: &Value) -> Option<GeometryData> {
-        if let Value::List(values) = value {
-            let items = values.iter().map(snapshot).collect::<Option<Vec<_>>>()?;
-            return Some(GeometryData::Collection { items });
-        }
-        GeometryRecord::from_value(value, String::new()).map(|record| record.geometry)
-    }
+    use mantis_graph::geometry::GeometryRecord;
 
     if !args.is_empty() || selection.is_empty() {
         return Err("Select CageEdit results and enter ReleaseFromCage.".into());
@@ -4715,7 +4788,8 @@ fn release_from_cage(
             .get(&id)
             .and_then(|values| values.first())
             .ok_or("CageEdit must evaluate before it can be released.")?;
-        let geometry = snapshot(value).ok_or("CageEdit did not produce releasable geometry.")?;
+        let geometry =
+            geometry_snapshot(value).ok_or("CageEdit did not produce releasable geometry.")?;
         let record = GeometryRecord {
             name: node
                 .params
@@ -4854,6 +4928,9 @@ fn execute_with_context(
     }
     if spec.name == "ReleaseFromCage" {
         return release_from_cage(doc, selection, &args);
+    }
+    if spec.name == "ExtractOriginalCaptives" {
+        return extract_original_captives(doc, selection, &args);
     }
     if spec.name == "ReplaceBlock" {
         return replace_block::execute(doc, selection, &args);
@@ -10879,6 +10956,57 @@ BLOCK_RECORD
     }
 
     #[test]
+    fn extract_original_captives_copies_undeformed_geometry_and_keeps_cage_history() {
+        use crate::viewport::{layers, ViewportPanel};
+
+        let mut d = doc();
+        let mut viewport = ViewportPanel::new();
+        viewport
+            .layer_command(&mut d, &BTreeSet::new(), &["add", "Fixture"])
+            .unwrap();
+        viewport
+            .layer_command(&mut d, &BTreeSet::new(), &["current", "Fixture"])
+            .unwrap();
+        let layer = viewport.active_layer(&d.graph).unwrap();
+        let line = execute_in_layer(&mut d, &BTreeSet::new(), "Line 0 0 0 2 2 2", Some(layer))
+            .unwrap()
+            .selection;
+        let source = *line.first().unwrap();
+        let caged = run(&mut d, &line, "CageEdit 8 0 0 1");
+        let cage = *caged.first().unwrap();
+        let controls = select_cage_links(&d.graph, &caged, true, &[])
+            .unwrap()
+            .selection;
+        let control = BTreeSet::from([*controls.first().unwrap()]);
+        d.evaluate();
+        let original = d.last_eval.outputs[&source][0].clone();
+        let deformed = d.last_eval.outputs[&cage][0].clone();
+        assert_ne!(original, deformed);
+        let before = d.graph.clone();
+
+        assert!(execute(&mut d, &BTreeSet::new(), "ExtractOriginalCaptives").is_err());
+        assert_eq!(d.graph, before);
+        let copies = run(&mut d, &control, "ExtractOriginalCaptives");
+        assert_eq!(copies.len(), 1);
+        let copy = *copies.first().unwrap();
+        assert_eq!(d.graph.nodes[&copy].type_name, "imported_geometry");
+        assert_eq!(
+            layers::membership(&d.graph, &d.graph.nodes[&copy]),
+            Some(layer)
+        );
+        assert_eq!(d.graph.edges, before.edges);
+        d.evaluate();
+        assert_eq!(d.last_eval.outputs[&copy][0], original);
+        assert_eq!(d.last_eval.outputs[&cage][0], deformed);
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, before);
+        d.redo_pending().unwrap();
+        d.evaluate();
+        assert_eq!(d.last_eval.outputs[&copy][0], original);
+        assert_eq!(d.last_eval.outputs[&cage][0], deformed);
+    }
+
+    #[test]
     fn all_examples_evaluate_on_appropriate_selection() {
         for spec in COMMANDS {
             let mut d = doc();
@@ -10994,7 +11122,7 @@ BLOCK_RECORD
                     let source = run(&mut d, &BTreeSet::new(), "Line 0 0 0 2 0 0");
                     path.union(&source).copied().collect()
                 }
-                "ReleaseFromCage" => {
+                "ReleaseFromCage" | "ExtractOriginalCaptives" => {
                     let mesh = run(&mut d, &BTreeSet::new(), "Box 2 2 2");
                     run(&mut d, &mesh, "CageEdit 8 0 0 1")
                 }
