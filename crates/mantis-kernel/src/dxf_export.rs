@@ -181,9 +181,15 @@ pub fn write_ascii(entities: &[DxfEntity]) -> Result<String, String> {
                 writer.point(10, *point)?;
             }
             DxfGeometry::Curve(curve) => writer.curve(layer, curve)?,
-            DxfGeometry::PatternHatch(lines) => {
-                for line in lines {
-                    writer.curve(layer, line)?;
+            DxfGeometry::PatternHatch(marks) => {
+                for mark in marks {
+                    match mark {
+                        super::DxfHatchMark::Stroke(line) => writer.curve(layer, line)?,
+                        super::DxfHatchMark::Dot(point) => {
+                            writer.entity("POINT", layer, "AcDbPoint");
+                            writer.point(10, *point)?;
+                        }
+                    }
                 }
             }
             DxfGeometry::MultilineText(text) => writer.multiline_text(layer, text, 1)?,

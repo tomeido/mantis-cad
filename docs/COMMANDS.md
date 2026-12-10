@@ -756,15 +756,17 @@ Loft의 단면 순서는 노드 위치의 위→아래, 같은 높이에서는 �
 솔리드 `HATCH`는 Normal, Outer, Ignore 섬 스타일을 지원합니다. 닫힌 폴리라인
 경계와 직선·원호·타원 호·제어점 기반 스플라인 경계를 읽어 원본 레이어의 평면 메시로
 가져옵니다. 내부 구멍, 높이와 경계 평면을 보존하고 곡선 경계를 메시 정밀도에 맞춰 분할합니다.
-ANSI31처럼 연속선으로 구성된 패턴 `HATCH`는 경계와 구멍에 맞춰 자른 선 묶음으로 가져옵니다.
-각 선 패턴의 배치, 각도와 간격을 유지합니다. 파일 단위는 밀리미터로 변환하며,
+패턴 `HATCH`는 연속선, 파선, 점을 경계와 구멍에 맞춰 자른 묶음으로 가져옵니다.
+각 선 패턴의 배치, 각도, 간격과 파선의 시작 위치를 유지합니다. 파일 단위는 밀리미터로 변환하며,
 지원 범위 밖의 개체 수는 가져오기 결과에 표시합니다.
 [Autodesk HATCH 공식 도움말](https://help.autodesk.com/cloudhelp/2024/ENU/AutoCAD-DXF/files/GUID-C6C71CED-CE0F-4184-82A5-07AD6241F15B.htm)
 [Autodesk DXF 패턴 데이터 공식 도움말](https://help.autodesk.com/cloudhelp/2016/ENU/AutoCAD-DXF/files/GUID-7C05C0EC-B0FB-4A86-A164-B9E5C6C03990.htm)
+[Autodesk 파선 해치 패턴 공식 도움말](https://help.autodesk.com/cloudhelp/2022/ENU/AutoCAD-Customization/files/GUID-B67FADB9-0F10-4536-ABC4-BB7D8BDDF5B1.htm)
 **File → Export DXF drawing…**은 표시되는 점·곡선·평면 채우기·평면 텍스트·지원되는
 치수를 밀리미터 단위 ASCII DXF에 저장합니다. DXF가 지원하는 종횡비의 완전한 타원은
 편집 가능한 `ELLIPSE`로 기록하고, 잘린 타원 호는 유리 `SPLINE`으로 보존합니다. 경계가 닫힌 평면 메시를 솔리드
-`HATCH`로 기록하며, 내부 구멍과 레이어를 보존합니다. 지시선은 글자가 연결된
+`HATCH`로 기록하며, 내부 구멍과 레이어를 보존합니다. 가져온 패턴 해치의 선과 점은 각각
+`LINE`과 `POINT`로 저장합니다. 지시선은 글자가 연결된
 `LEADER`로 기록합니다. 정렬·회전·반지름·지름·좌표·각도 치수는 측정값을 편집할 수 있는
 `DIMENSION` 개체로 기록되며 치수선과 라벨은 대응 블록에 저장합니다. 평면 텍스트는 위치·방향·높이·한글·줄바꿈을 보존하며,
 가로와 세로 축척이 같고 두 축이 직각인 주석을 `MTEXT`로 기록합니다. 기존 `TEXT`
