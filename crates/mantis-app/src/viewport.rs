@@ -2875,6 +2875,18 @@ impl ViewportPanel {
         Ok("Pick the text origin.".into())
     }
 
+    pub(crate) fn start_area_dimension(
+        &mut self,
+        source: NodeId,
+        height: f64,
+        label: String,
+    ) -> Result<String, String> {
+        let text = mantis_graph::PlanarText::validate_text(&label)?;
+        self.cancel_drawing();
+        self.drawing.prepare_area_dimension(source, height, text);
+        Ok("Pick the area annotation origin.".into())
+    }
+
     pub(crate) fn start_leader(&mut self, editable: bool, text: &str) -> Result<String, String> {
         if !editable {
             return Err("History is read-only; return to the latest block first.".into());

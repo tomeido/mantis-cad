@@ -372,6 +372,30 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         Arc::new(FnComponent {
+            type_name: "annotation_area_dimension",
+            label: "Area Dimension",
+            category: "Params",
+            inputs: || {
+                vec![
+                    PortSpec::item("area", ValueKind::Number),
+                    PortSpec::item("origin", ValueKind::Vector),
+                    PortSpec::item("right", ValueKind::Vector),
+                    PortSpec::item("up", ValueKind::Vector),
+                ]
+            },
+            outputs: || vec![PortSpec::item("annotation", ValueKind::PlanarText)],
+            eval: |inputs, _| {
+                let area = util::num(inputs, 0, "area")?;
+                let origin = util::vector(inputs, 1, "origin")?;
+                let right = util::vector(inputs, 2, "right")?;
+                let up = util::vector(inputs, 3, "up")?;
+                let label = crate::area_annotation_label(area)?;
+                Ok(vec![Value::PlanarText(crate::PlanarText::new(
+                    origin, right, up, &label,
+                )?)])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "annotation_planar_text_edit",
             label: "Set Planar Annotation Text",
             category: "Params",

@@ -271,6 +271,12 @@ MantisCAD 도면에는 표시 방식과 좌표가 함께 저장됩니다. DXF로
 [Rhino 좌표 치수 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/dimension_commands.htm#DimOrdinate)
 
 
+`DimArea`는 선택한 메시나 닫힌 평면 곡선의 면적을 원본에 연결된 주석으로
+표시합니다. `DimArea`로 뷰포트에서 위치를 선택하거나
+`DimArea Text 1 0 3 0`처럼 글자 높이와 XYZ 위치를 입력합니다.
+원본 도형의 크기가 바뀌면 주석의 면적 값이 함께 갱신됩니다.
+[Rhino 면적 치수 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/dimension_commands.htm#DimArea)
+
 `DimAngle Points`는 꼭짓점, 두 방향을 정하는 점, 치수 원호 위치를 차례로 지정합니다.
 치수 원호를 어느 쪽에 놓는지에 따라 내각 또는 180°가 넘는 바깥쪽 각도를 표시합니다.
 원호를 선택하고 `DimAngle`을 실행하면 원본에 연결된 치수가 만들어집니다.

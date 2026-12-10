@@ -98,6 +98,21 @@ impl PlanarText {
     }
 }
 
+pub fn area_annotation_label(area: f64) -> Result<String, &'static str> {
+    if !area.is_finite() || area <= 0.0 {
+        return Err("An area dimension needs geometry with a finite, positive area.");
+    }
+    let number = if (0.001..1e9).contains(&area) {
+        format!("{area:.3}")
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_owned()
+    } else {
+        format!("{area:.3e}")
+    };
+    Ok(format!("Area {number}"))
+}
+
 pub const MAX_LEADER_POINTS: usize = 32;
 
 #[derive(Debug, Clone, PartialEq)]
