@@ -153,6 +153,34 @@ fn evaluate_bend(inputs: &[Value]) -> Result<Vec<Value>, String> {
     Ok(vec![output])
 }
 
+fn taper_inputs(kind: ValueKind, name: &'static str) -> Vec<PortSpec> {
+    vec![
+        PortSpec::item(name, kind),
+        PortSpec::item("axis start", ValueKind::Vector),
+        PortSpec::item("axis end", ValueKind::Vector),
+        PortSpec::item("start distance", ValueKind::Number),
+        PortSpec::item("end distance", ValueKind::Number),
+    ]
+}
+
+fn evaluate_taper(inputs: &[Value]) -> Result<Vec<Value>, String> {
+    let geometry = util::any(inputs, 0, "geometry")?;
+    let start = util::vector(inputs, 1, "axis start")?;
+    let end = util::vector(inputs, 2, "axis end")?;
+    let first = util::finite(inputs, 3, "start distance")?;
+    let last = util::finite(inputs, 4, "end distance")?;
+    let output = match geometry {
+        Value::Curve(curve) => Value::Curve(Arc::new(mantis_kernel::taper::taper_curve(
+            curve, start, end, first, last,
+        )?)),
+        Value::Mesh(mesh) => Value::Mesh(Arc::new(mantis_kernel::taper::taper_mesh(
+            mesh, start, end, first, last,
+        )?)),
+        _ => return Err("Taper needs a curve or a mesh.".into()),
+    };
+    Ok(vec![output])
+}
+
 fn plane_in() -> PortSpec {
     PortSpec::item_default("plane", ValueKind::Plane, Value::Plane(Plane::world_xy()))
 }
@@ -377,25 +405,17 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             type_name: "taper_mesh",
             label: "Taper Mesh",
             category: "Transform",
-            inputs: || {
-                vec![
-                    PortSpec::item("mesh", ValueKind::Mesh),
-                    PortSpec::item("axis start", ValueKind::Vector),
-                    PortSpec::item("axis end", ValueKind::Vector),
-                    PortSpec::item("start distance", ValueKind::Number),
-                    PortSpec::item("end distance", ValueKind::Number),
-                ]
-            },
+            inputs: || taper_inputs(ValueKind::Mesh, "mesh"),
             outputs: || vec![PortSpec::item("mesh", ValueKind::Mesh)],
-            eval: |inputs, _| {
-                let mesh = util::mesh(inputs, 0, "mesh")?;
-                let start = util::vector(inputs, 1, "axis start")?;
-                let end = util::vector(inputs, 2, "axis end")?;
-                let first = util::finite(inputs, 3, "start distance")?;
-                let last = util::finite(inputs, 4, "end distance")?;
-                let result = mantis_kernel::taper::taper_mesh(&mesh, start, end, first, last)?;
-                Ok(vec![Value::Mesh(Arc::new(result))])
-            },
+            eval: |inputs, _| evaluate_taper(inputs),
+        }),
+        Arc::new(FnComponent {
+            type_name: "taper_geometry",
+            label: "Taper",
+            category: "Transform",
+            inputs: || taper_inputs(ValueKind::Any, "geometry"),
+            outputs: geo_out,
+            eval: |inputs, _| evaluate_taper(inputs),
         }),
         Arc::new(FnComponent {
             type_name: "bend_mesh",

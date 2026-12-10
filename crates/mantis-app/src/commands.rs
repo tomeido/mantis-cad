@@ -625,9 +625,9 @@ const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "Taper",
-        component: "taper_mesh",
+        component: "taper_geometry",
         example: "Taper 0 0 0 0 0 10 2 1",
-        help: "Taper selected meshes around two XYZ axis points. Enter positive start and end distances. Add Copy to retain the originals.",
+        help: "Taper selected curves or meshes around two XYZ axis points. Enter positive start and end distances. Add Copy to retain the originals.",
     },
     CommandSpec {
         name: "Bend",

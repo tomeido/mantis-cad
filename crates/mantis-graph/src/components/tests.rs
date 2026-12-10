@@ -208,6 +208,7 @@ const FROZEN_TYPE_NAMES: &[&str] = &[
     "twist_mesh",
     "twist_geometry",
     "taper_mesh",
+    "taper_geometry",
     "bend_mesh",
     "bend_geometry",
     "scale",
