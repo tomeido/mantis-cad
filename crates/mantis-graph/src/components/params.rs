@@ -456,6 +456,40 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         Arc::new(FnComponent {
+            type_name: "annotation_volume_dimension",
+            label: "Volume Dimension",
+            category: "Params",
+            inputs: || {
+                vec![
+                    PortSpec::item("volume", ValueKind::Number),
+                    PortSpec::item("origin", ValueKind::Vector),
+                    PortSpec::item("right", ValueKind::Vector),
+                    PortSpec::item("up", ValueKind::Vector),
+                ]
+            },
+            outputs: || vec![PortSpec::item("annotation", ValueKind::PlanarText)],
+            eval: |inputs, _| {
+                let volume = util::num(inputs, 0, "volume")?;
+                measurement_text(inputs, &crate::volume_annotation_label(volume)?)
+            },
+        }),
+        Arc::new(FnComponent {
+            type_name: "annotation_volume_leader",
+            label: "Volume Dimension Leader",
+            category: "Params",
+            inputs: || {
+                vec![
+                    PortSpec::item("volume", ValueKind::Number),
+                    PortSpec::list("points", ValueKind::Vector),
+                ]
+            },
+            outputs: || vec![PortSpec::item("annotation", ValueKind::LeaderAnnotation)],
+            eval: |inputs, _| {
+                let volume = util::num(inputs, 0, "volume")?;
+                measurement_leader(inputs, &crate::volume_annotation_label(volume)?)
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "annotation_planar_text_edit",
             label: "Set Planar Annotation Text",
             category: "Params",

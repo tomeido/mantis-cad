@@ -139,6 +139,28 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         Arc::new(FnComponent {
+            type_name: "closed_mesh_volume",
+            label: "Closed Mesh Volume",
+            category: "Analysis",
+            inputs: || vec![PortSpec::item("mesh", ValueKind::Mesh)],
+            outputs: || vec![PortSpec::item("volume", ValueKind::Number)],
+            eval: |inputs, _| {
+                let mesh = util::mesh(inputs, 0, "mesh")?;
+                let topology = mantis_kernel::solid::check_mesh_topology(&mesh, 1e-7)?;
+                if topology.boundary_edges != 0 || topology.has_integrity_issues() {
+                    return Err(
+                        "A volume dimension requires a closed, consistently oriented mesh.".into(),
+                    );
+                }
+                let reference = mesh.positions[mesh.indices[0][0] as usize];
+                let volume = mesh.signed_volume_about(reference).abs();
+                if !volume.is_finite() || volume <= 0.0 {
+                    return Err("The selected mesh must enclose a finite, positive volume.".into());
+                }
+                Ok(vec![Value::Number(volume)])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "mesh_info",
             label: "Mesh Info",
             category: "Analysis",

@@ -13,8 +13,9 @@ pub mod parameters;
 pub mod value;
 
 pub use annotations::{
-    area_annotation_label, curve_length_annotation_label, AngularDimension, LeaderAnnotation,
-    OrdinateDimension, PlanarText, RadialDimension, MAX_LEADER_POINTS,
+    area_annotation_label, curve_length_annotation_label, volume_annotation_label,
+    AngularDimension, LeaderAnnotation, OrdinateDimension, PlanarText, RadialDimension,
+    MAX_LEADER_POINTS,
 };
 pub use component::{Access, Component, PortSpec, Registry};
 pub use eval::{EvalOutput, Evaluator};

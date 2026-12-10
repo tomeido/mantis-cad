@@ -139,6 +139,12 @@ impl Mesh {
     /// against the origin); meaningful for closed meshes, positive when
     /// triangles are CCW seen from outside.
     pub fn volume(&self) -> f64 {
+        self.signed_volume_about(Vec3::ZERO)
+    }
+
+    /// Integrate signed tetrahedra from a reference point near a closed mesh.
+    /// A local reference reduces cancellation on models far from the origin.
+    pub fn signed_volume_about(&self, reference: Vec3) -> f64 {
         let n = self.positions.len();
         let mut acc = 0.0;
         for tri in &self.indices {
@@ -146,7 +152,7 @@ impl Mesh {
             if ia >= n || ib >= n || ic >= n {
                 continue;
             }
-            let (a, b, c) = (self.positions[ia], self.positions[ib], self.positions[ic]);
+            let [a, b, c] = [ia, ib, ic].map(|id| self.positions[id] - reference);
             acc += a.dot(b.cross(c)) / 6.0;
         }
         acc
