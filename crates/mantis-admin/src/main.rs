@@ -1058,16 +1058,19 @@ fn read_file_limited(path: &Path, limit: usize, label: &str) -> Result<Vec<u8>, 
 fn write_new(path: &Path, bytes: &[u8], private: bool) -> Result<(), String> {
     let tmp = write_temporary_sibling(path, bytes, private)?;
     let result = (|| {
-        // A hard link is an atomic, no-clobber publish on the same filesystem.
-        // Checking `exists` before a replacing rename leaves a race in which a
-        // concurrently created key backup could be overwritten.
-        std::fs::hard_link(&tmp, path).map_err(|error| {
-            if path.exists() {
+        // Publish atomically without replacing an existing file or symlink.
+        #[cfg(target_os = "android")]
+        let published = rename_without_replace(&tmp, path);
+        #[cfg(not(target_os = "android"))]
+        let published = std::fs::hard_link(&tmp, path);
+        published.map_err(|error| {
+            if error.kind() == std::io::ErrorKind::AlreadyExists || path.exists() {
                 format!("refusing to overwrite {}", path.display())
             } else {
                 format!("cannot create {}: {error}", path.display())
             }
         })?;
+        #[cfg(not(target_os = "android"))]
         if let Err(error) = std::fs::remove_file(&tmp) {
             let rollback = rollback_new_file(path);
             return Err(match rollback {
@@ -1094,6 +1097,33 @@ fn write_new(path: &Path, bytes: &[u8], private: bool) -> Result<(), String> {
         let _ = std::fs::remove_file(&tmp);
     }
     result
+}
+
+#[cfg(target_os = "android")]
+fn rename_without_replace(source: &Path, destination: &Path) -> std::io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let source = CString::new(source.as_os_str().as_bytes())?;
+    let destination = CString::new(destination.as_os_str().as_bytes())?;
+    // Android app storage can disallow hard links. Calling the kernel directly
+    // also works on Android versions whose libc does not export renameat2.
+    // SAFETY: Both path pointers refer to live NUL-terminated strings.
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            source.as_ptr(),
+            libc::AT_FDCWD,
+            destination.as_ptr(),
+            libc::RENAME_NOREPLACE as libc::c_uint,
+        )
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
 }
 
 fn rollback_new_file(path: &Path) -> Result<(), String> {
