@@ -897,7 +897,7 @@ const COMMANDS: &[CommandSpec] = &[
         name: "BoundingBox",
         component: "bbox",
         example: "BoundingBox",
-        help: "Show minimum and maximum coordinates, or add Box to create bounds around selected objects. Use World or CPlane and optional Cumulative=No.",
+        help: "Show minimum and maximum coordinates, or use Box or Output=Curves to create enclosing geometry. Supports World, CPlane, and Cumulative=No.",
     },
     CommandSpec {
         name: "Series",
@@ -4949,16 +4949,18 @@ fn create_bounding_boxes(
 ) -> Result<CommandResult, String> {
     let mut individual = false;
     let mut plane = None;
+    let mut curves = false;
     for option in args {
         match option.to_ascii_lowercase().as_str() {
-            "box" | "meshes" | "output=meshes" => {}
+            "box" | "meshes" | "output=meshes" => curves = false,
+            "curves" | "output=curves" => curves = true,
             "world" | "coordinatesystem=world" => plane = None,
             "cplane" | "coordinatesystem=cplane" => plane = construction_plane,
             "cumulative=yes" => individual = false,
             "cumulative=no" | "individual" => individual = true,
             _ => {
                 return Err(
-                    "Use BoundingBox Box with optional World, CPlane, or Cumulative=No.".into(),
+                    "Use BoundingBox Box or Output=Curves with optional World, CPlane, or Cumulative=No.".into(),
                 )
             }
         }
@@ -4988,12 +4990,25 @@ fn create_bounding_boxes(
                 ],
             )
         });
+    let curve_output = curves.then(|| {
+        let toggle = recipe.add("bool_toggle");
+        recipe.param(toggle, "value", ParamValue::Bool(true));
+        recipe.param(
+            toggle,
+            "label",
+            ParamValue::Text("Bounding face curves".into()),
+        );
+        toggle
+    });
     let mut result = BTreeSet::new();
     for source in sources {
         let id = recipe.add("bounding_box_geometry");
         recipe.wire(source, id, 0);
         if let Some(frame) = frame {
             recipe.wire(frame, id, 1);
+        }
+        if let Some(toggle) = curve_output {
+            recipe.wire(toggle, id, 2);
         }
         if let Some(layer) = layer {
             recipe.param(
@@ -11611,6 +11626,30 @@ BLOCK_RECORD
         assert!(points
             .iter()
             .all(|point| point.dot(plane.normal()).abs() < 1e-9));
+    }
+
+    #[test]
+    fn bounding_box_curve_output_exports_six_closed_rectangles_for_a_solid() {
+        use crate::viewport::ObjectVisibility;
+        use mantis_kernel::dxf::{self, DxfGeometry};
+
+        let mut d = doc();
+        let object = run(&mut d, &BTreeSet::new(), "Box 2 3 4");
+        let bounds = run(&mut d, &object, "BoundingBox Output=Curves");
+        assert_eq!(bounds.len(), 1);
+        let (file, omitted) = visible_dxf(&mut d, &ObjectVisibility::default()).unwrap();
+        assert_eq!(omitted, 1);
+        let drawing = dxf::read_ascii(file.as_bytes()).unwrap();
+        let mut perimeters = Vec::new();
+        for entity in &drawing.entities {
+            let DxfGeometry::Curve(curve) = &entity.geometry else {
+                panic!("Expected a bounding face curve");
+            };
+            assert!(curve.is_closed());
+            perimeters.push(curve.length());
+        }
+        perimeters.sort_by(f64::total_cmp);
+        assert_eq!(perimeters, [10.0, 10.0, 12.0, 12.0, 14.0, 14.0]);
     }
 
     #[test]
