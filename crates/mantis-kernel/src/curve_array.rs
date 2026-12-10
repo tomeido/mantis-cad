@@ -204,6 +204,66 @@ fn freeform(
 }
 
 impl Curve {
+    /// Move a source plane to a fraction of the curve's arc length.
+    /// The source X axis is tangent by default. In perpendicular mode its
+    /// normal is tangent. Additional rotation is about the curve tangent.
+    pub fn orient_on_curve(
+        &self,
+        fraction: f64,
+        source: &Plane,
+        perpendicular: bool,
+        flip: bool,
+        rotation: f64,
+    ) -> Result<Mat4, String> {
+        if !(0.0..=1.0).contains(&fraction) || !rotation.is_finite() {
+            return Err("OrientOnCrv needs a fraction from 0 to 1 and a finite rotation.".into());
+        }
+        let map = ArcLengthMap::new(self);
+        let length = map.length();
+        if !length.is_finite() || length <= crate::math::EPS {
+            return Err("OrientOnCrv needs a curve with positive finite length.".into());
+        }
+        let (t, point) = map.station(fraction * length);
+        let tangent = self.tangent_at(t) * if flip { -1.0 } else { 1.0 };
+        let normal = source.normal();
+        let horizontal = source.x_axis.normalized();
+        if !tangent.is_finite()
+            || tangent == Vec3::ZERO
+            || horizontal == Vec3::ZERO
+            || normal == Vec3::ZERO
+            || !normal.is_finite()
+            || !point.is_finite()
+            || !source.origin.is_finite()
+        {
+            return Err("OrientOnCrv needs a valid base plane and target tangent.".into());
+        }
+        let (forward, lateral) = if perpendicular {
+            (normal, horizontal)
+        } else {
+            (horizontal, normal)
+        };
+        let start = Frame::new(forward, lateral);
+        let preferred = if tangent.cross(lateral).length() > crate::math::EPS {
+            lateral
+        } else {
+            source.y_axis
+        };
+        let end = Frame::new(tangent, preferred);
+        let rolled =
+            Mat4::rotation_axis(Vec3::ZERO, tangent, rotation).transform_vector(end.normal);
+        let end = Frame::new(tangent, rolled);
+        let transform = between(&start, &end, source.origin, point);
+        if transform
+            .0
+            .iter()
+            .flatten()
+            .any(|coefficient| !coefficient.is_finite())
+        {
+            return Err("OrientOnCrv placement exceeds the numeric range.".into());
+        }
+        Ok(transform)
+    }
+
     /// Return rigid placements for evenly spaced copies along this path.
     /// With a base point, map it to each station. With the implicit path
     /// start as the base, the first placement preserves the original pose.
@@ -278,6 +338,39 @@ impl Curve {
 mod tests {
     use super::*;
     use crate::polycurve::PolyCurve;
+
+    #[test]
+    fn orient_on_curve_uses_arc_length_and_aligns_the_chosen_axis() {
+        let path = Curve::PolyCurve(
+            PolyCurve::new(
+                vec![
+                    Curve::Line {
+                        a: Vec3::ZERO,
+                        b: Vec3::X,
+                    },
+                    Curve::Line {
+                        a: Vec3::X,
+                        b: Vec3::new(1.0, 5.0, 0.0),
+                    },
+                ],
+                false,
+            )
+            .unwrap(),
+        );
+        let base = Plane::world_xy_at(Vec3::new(7.0, 3.0, 1.0));
+        let tangent = path.orient_on_curve(0.5, &base, false, false, 0.0).unwrap();
+        let target = Vec3::new(1.0, 2.0, 0.0);
+        assert!(tangent.transform_point(base.origin).distance(target) < 1e-9);
+        assert!(tangent.transform_vector(Vec3::X).distance(Vec3::Y) < 1e-9);
+        assert!(tangent.transform_vector(Vec3::Z).distance(Vec3::Z) < 1e-9);
+        let perpendicular = path
+            .orient_on_curve(0.5, &base, true, true, std::f64::consts::FRAC_PI_2)
+            .unwrap();
+        assert!(perpendicular.transform_vector(Vec3::Z).distance(-Vec3::Y) < 1e-9);
+        assert!(perpendicular.transform_vector(Vec3::X).distance(Vec3::Z) < 1e-9);
+        assert!((perpendicular.linear_determinant() - 1.0).abs() < 1e-9);
+        assert!(path.orient_on_curve(1.5, &base, false, false, 0.0).is_err());
+    }
 
     #[test]
     fn fixed_interval_across_parts_keeps_the_base_on_the_path() {
