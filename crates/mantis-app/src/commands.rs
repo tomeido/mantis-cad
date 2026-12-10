@@ -808,6 +808,14 @@ const VIEW_COMMANDS: &[CommandSpec] = &[
         help: "Hide the viewport curvature graph.",
     },
     CommandSpec {
+        name: "ShowEnds", component: "", example: "ShowEnds",
+        help: "Mark selected curves' Starts, Ends, Seams, or Joints. Use ShowEnds Zoom with All, Current, Next, or Previous.",
+    },
+    CommandSpec {
+        name: "ShowEndsOff", component: "", example: "ShowEndsOff",
+        help: "Hide the curve endpoint markers.",
+    },
+    CommandSpec {
         name: "Check", component: "", example: "Check",
         help: "Inspect selected meshes for invalid faces, open or non-manifold edges, and inconsistent winding.",
     },
@@ -1323,6 +1331,12 @@ impl CommandPalette {
                             message,
                         })
                 }
+                Ok((spec, options)) if matches!(spec.name, "ShowEnds" | "ShowEndsOff") => viewport
+                    .curve_ends_command(spec.name, &options, selection)
+                    .map(|message| CommandResult {
+                        selection: selection.clone(),
+                        message,
+                    }),
                 Ok((spec, options)) if matches!(spec.name, "ZoomNaked" | "ZoomNonManifold") => {
                     use mantis_kernel::solid::MeshEdgeKind;
                     let kind = if spec.name == "ZoomNaked" {

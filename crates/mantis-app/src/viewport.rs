@@ -8,6 +8,7 @@ mod boundary_selection;
 mod construction_plane;
 mod curvature_graph;
 mod curve_chain_selection;
+mod curve_ends;
 mod curve_grips;
 mod curve_snap;
 mod drawing;
@@ -25,6 +26,7 @@ mod transform_handles;
 use crate::state::Document;
 pub use construction_plane::{ConstructionPlanes, NamedConstructionPlanes};
 use curvature_graph::CurvatureGraph;
+use curve_ends::CurveEnds;
 use curve_grips::CurveGrips;
 pub(crate) use drawing::CoordinateAxes;
 use drawing::{Drawing, SnapPreview, Tool};
@@ -1434,6 +1436,7 @@ pub struct ViewportPanel {
     pub named_selections: NamedSelections,
     edge_overlay: Option<EdgeOverlay>,
     curvature_graph: Option<CurvatureGraph>,
+    curve_ends: Option<CurveEnds>,
     curve_grips: CurveGrips,
     drawing: Drawing,
     transform_handles: TransformHandles,
@@ -1465,6 +1468,7 @@ impl ViewportPanel {
             named_selections: NamedSelections::default(),
             edge_overlay: None,
             curvature_graph: None,
+            curve_ends: None,
             curve_grips: CurveGrips::default(),
             drawing: Drawing::default(),
             transform_handles: TransformHandles::default(),
@@ -1492,6 +1496,9 @@ impl ViewportPanel {
         }
         if let Some(graph) = &mut self.curvature_graph {
             graph.refresh(&items);
+        }
+        if let Some(ends) = &mut self.curve_ends {
+            ends.refresh(&items);
         }
         self.curve_grips.refresh(&items, selection);
         self.selection_bbox = selection_bounds(&items, selection);
@@ -1846,6 +1853,40 @@ impl ViewportPanel {
             graph.curve_count()
         );
         self.curvature_graph = Some(graph);
+        Ok(message)
+    }
+
+    pub fn curve_ends_command(
+        &mut self,
+        command: &str,
+        options: &[&str],
+        selection: &BTreeSet<NodeId>,
+    ) -> Result<String, String> {
+        if command == "ShowEndsOff" {
+            if !options.is_empty() {
+                return Err("ShowEndsOff takes no arguments.".into());
+            }
+            self.curve_ends = None;
+            return Ok("Curve endpoint markers hidden.".into());
+        }
+        if let Some((mode, args)) = options.split_first() {
+            if mode.eq_ignore_ascii_case("zoom") {
+                let ends = self
+                    .curve_ends
+                    .as_mut()
+                    .ok_or("Show curve ends before zooming.")?;
+                let (bounds, message) = ends.zoom(args)?;
+                if bounds.min == bounds.max {
+                    self.camera.target = bounds.center();
+                } else {
+                    self.camera.zoom_to_fit(&bounds, self.last_aspect);
+                }
+                return Ok(message);
+            }
+        }
+        let ends = CurveEnds::new(selection, options, &self.scene)?;
+        let message = format!("Showing {} curve endpoint markers.", ends.count());
+        self.curve_ends = Some(ends);
         Ok(message)
     }
 
@@ -2491,6 +2532,9 @@ impl ViewportPanel {
         }
         if let Some(graph) = &self.curvature_graph {
             graph.paint(&painter, &ViewportProjection::new(&self.camera, rect));
+        }
+        if let Some(ends) = &self.curve_ends {
+            ends.paint(&painter, &ViewportProjection::new(&self.camera, rect));
         }
         if self.curve_grips.enabled {
             self.curve_grips
