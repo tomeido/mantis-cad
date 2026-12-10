@@ -70,6 +70,7 @@ pub fn twist_curve(curve: &Curve, start: Vec3, end: Vec3, angle: f64) -> Result<
     deform_curve_polyline(
         curve,
         "Twist",
+        MAX_TWIST_STEP,
         |point| Ok(axis.rotation(point)),
         |point, rotation| axis.rotate(point, rotation),
     )

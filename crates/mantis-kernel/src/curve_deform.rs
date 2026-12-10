@@ -1,7 +1,4 @@
 use crate::{Curve, Vec3};
-use std::f64::consts::PI;
-
-const STEP: f64 = PI / 12.0;
 const MAX_CURVE_POINTS: usize = 65_536;
 
 pub(crate) fn in_section(
@@ -29,11 +26,13 @@ pub(crate) fn in_section(
 pub(crate) fn deform_curve_polyline(
     curve: &Curve,
     name: &str,
+    step: f64,
     phase: impl Fn(Vec3) -> Result<f64, String>,
     transform: impl Fn(Vec3, f64) -> Vec3,
 ) -> Result<Curve, String> {
     let sampling = Sampling {
         name,
+        step,
         phase,
         transform,
     };
@@ -52,6 +51,7 @@ pub(crate) fn deform_curve_polyline(
 
 struct Sampling<'a, F, G> {
     name: &'a str,
+    step: f64,
     phase: F,
     transform: G,
 }
@@ -110,7 +110,7 @@ where
         output: &mut Vec<Vec3>,
     ) -> Result<(), String> {
         let span = ((self.phase)(point_at(1.0))? - (self.phase)(point_at(0.0))?).abs();
-        let count = (span / STEP).ceil().max(1.0);
+        let count = (span / self.step).ceil().max(1.0);
         if !span.is_finite() || count >= (MAX_CURVE_POINTS - output.len()) as f64 {
             return Err(format!(
                 "{} exceeds the curve sampling limit. Use a longer axis or smaller angle.",

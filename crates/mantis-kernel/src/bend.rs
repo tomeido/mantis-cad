@@ -198,6 +198,7 @@ pub fn bend_curve(
     let sampled = deform_curve_polyline(
         curve,
         "Bend",
+        MAX_BEND_STEP,
         |point| spine.phase(point),
         |point, phase| spine.point(point, phase),
     )?;
