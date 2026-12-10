@@ -1,7 +1,9 @@
 use super::intersection_snaps::IntersectionSnaps;
 use super::snapping::{self, Snap, SnapTarget, SNAP_DISTANCE};
 use super::{annotation, selection_bounds, DrawingSettings, SceneItem, ViewportProjection};
-use mantis_graph::{AlignedDimension, AngularDimension, DimensionAxis, NodeId, RadialDimension};
+use mantis_graph::{
+    AlignedDimension, AngularDimension, DimensionAxis, NodeId, RadialDimension, MAX_LEADER_POINTS,
+};
 use mantis_kernel::{Curve, KnotSpacing, Mat4, Plane, Vec3};
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -77,6 +79,7 @@ pub(super) enum Tool {
     LinearDimension,
     RadialDimension,
     AngularDimension,
+    Leader,
     Move,
     Copy,
     Rotate,
@@ -104,7 +107,7 @@ impl Tool {
     }
 
     pub fn accepts_point_sequence(self) -> bool {
-        matches!(self, Self::Polyline | Self::InterpCrv)
+        matches!(self, Self::Polyline | Self::InterpCrv | Self::Leader)
     }
 }
 
@@ -123,6 +126,10 @@ pub enum Draw {
         diameter: bool,
     },
     AngularDimension([Vec3; 4]),
+    Leader {
+        points: Vec<Vec3>,
+        text: Arc<str>,
+    },
     CurveAngle {
         sources: BTreeSet<NodeId>,
         placement: Vec3,
@@ -235,6 +242,14 @@ impl Draw {
                 for Vec3 { x, y, z } in points {
                     let _ = write!(command, " {x} {y} {z}");
                 }
+                command
+            }
+            Self::Leader { points, text } => {
+                let mut command = String::from("Leader");
+                for Vec3 { x, y, z } in points {
+                    let _ = write!(command, " {x} {y} {z}");
+                }
+                let _ = write!(command, " | {text}");
                 command
             }
             Self::CurveAngle {
@@ -364,6 +379,7 @@ pub(super) struct Drawing {
     curve_reference: Option<CurveDimensionReference>,
     dimension_axis: Option<DimensionAxis>,
     angle_source: Option<AngleSource>,
+    leader_text: Option<Arc<str>>,
 }
 
 struct CurveDimensionReference {
@@ -415,6 +431,11 @@ pub(super) enum SnapPreview {
 }
 
 impl Drawing {
+    pub(super) fn prepare_leader(&mut self, text: Arc<str>) {
+        self.tool = Tool::Leader;
+        self.leader_text = Some(text);
+    }
+
     pub(super) fn prepare_angular_dimension(&mut self, source: Option<AngleSource>) {
         self.tool = Tool::AngularDimension;
         self.angle_source = source;
@@ -456,6 +477,7 @@ impl Drawing {
                         | Tool::LinearDimension
                         | Tool::RadialDimension
                         | Tool::AngularDimension
+                        | Tool::Leader
                 ))
         {
             self.cancel();
@@ -483,6 +505,7 @@ impl Drawing {
             }
             Tool::RadialDimension => "DimRadius",
             Tool::AngularDimension => "DimAngle",
+            Tool::Leader => "Leader",
             Tool::Move => "Move",
             Tool::Copy => "Copy",
             Tool::Rotate => "Rotate",
@@ -523,6 +546,7 @@ impl Drawing {
             self.curve_reference = None;
             self.dimension_axis = None;
             self.angle_source = None;
+            self.leader_text = None;
             if self.tool.transforms_objects() {
                 self.transform_sources.extend(
                     items
@@ -707,6 +731,8 @@ impl Drawing {
     pub fn hint(&self) -> &'static str {
         match (self.tool, self.points.is_empty()) {
             (Tool::Point, _) => "Click a point · Esc cancel",
+            (Tool::Leader, true) => "Click the leader arrow point · Esc cancel",
+            (Tool::Leader, false) => "Click leader vertices · Enter finish · Esc cancel",
             (Tool::Line, true) => "Click the line start · Esc cancel",
             (Tool::Line, false) => "Click the line end · Esc cancel",
             (Tool::AlignedDimension | Tool::LinearDimension, true) => {
@@ -777,6 +803,7 @@ impl Drawing {
         self.curve_reference = None;
         self.dimension_axis = None;
         self.angle_source = None;
+        self.leader_text = None;
     }
 
     pub fn accept_transform(&mut self, scene: &[SceneItem]) -> Result<(), &'static str> {
@@ -804,9 +831,14 @@ impl Drawing {
     fn take_sequence(&mut self, closed: bool) -> Draw {
         let points = std::mem::take(&mut self.points);
         let tool = self.tool;
+        let leader_text = self.leader_text.take();
         self.cancel();
         match tool {
             Tool::InterpCrv => Draw::InterpolatedCurve(points, closed),
+            Tool::Leader => Draw::Leader {
+                points,
+                text: leader_text.unwrap_or_else(|| Arc::from("Note")),
+            },
             _ => Draw::Polyline(points, closed),
         }
     }
@@ -986,6 +1018,20 @@ impl Drawing {
                 self.points.push(point);
                 return Ok(None);
             }
+            (Tool::Leader, Some(_)) => {
+                if self.points.len() == MAX_LEADER_POINTS {
+                    return Err("Press Enter to finish this 32-point leader.");
+                }
+                if self
+                    .points
+                    .last()
+                    .is_some_and(|last| last.distance(point) <= 1e-9)
+                {
+                    return Err("Choose a different leader point.");
+                }
+                self.points.push(point);
+                return Ok(None);
+            }
             (Tool::Rectangle, Some(start)) => {
                 let corners = rectangle(start, point, plane)
                     .ok_or("Choose an opposite corner with nonzero width and height.")?;
@@ -1021,7 +1067,7 @@ impl Drawing {
         ortho: bool,
         settings: DrawingSettings,
     ) -> Option<(Vec3, SnapPreview)> {
-        if self.tool.accepts_point_sequence() && self.points.len() >= 3 {
+        if matches!(self.tool, Tool::Polyline | Tool::InterpCrv) && self.points.len() >= 3 {
             let first = self.points[0];
             if project
                 .point(first)

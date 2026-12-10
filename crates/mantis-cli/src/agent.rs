@@ -125,6 +125,12 @@ fn runtime_value_json(value: &Value) -> JsonValue {
             "angle_degrees": json_number(dimension.radians().to_degrees()),
             "bounds": bbox_json(dimension.bounds()),
         }),
+        Value::LeaderAnnotation(leader) => json!({
+            "kind": "LeaderAnnotation",
+            "points": leader.points().iter().copied().map(vec3_json).collect::<Vec<_>>(),
+            "text": leader.text.as_ref(),
+            "bounds": bbox_json(leader.bounds()),
+        }),
         Value::Plane(p) => json!({ "kind": "Plane", "value": plane_json(*p) }),
         Value::Curve(curve) => json!({
             "kind": "Curve",
@@ -173,6 +179,7 @@ fn default_value_json(value: &Value) -> JsonValue {
         | Value::AlignedDimension(_)
         | Value::RadialDimension(_)
         | Value::AngularDimension(_)
+        | Value::LeaderAnnotation(_)
         | Value::List(_) => runtime_value_json(value),
     }
 }
@@ -191,6 +198,7 @@ fn kind_name(kind: ValueKind) -> &'static str {
         ValueKind::AlignedDimension => "AlignedDimension",
         ValueKind::RadialDimension => "RadialDimension",
         ValueKind::AngularDimension => "AngularDimension",
+        ValueKind::LeaderAnnotation => "LeaderAnnotation",
     }
 }
 

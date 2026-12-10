@@ -15,17 +15,9 @@ impl AnnotationDot {
         if !anchor.is_finite() {
             return Err("An annotation dot needs a finite anchor point.".into());
         }
-        let text = text.trim();
-        if text.is_empty()
-            || text.chars().count() > 160
-            || text.chars().any(|ch| ch.is_control() && ch != '\n')
-        {
-            return Err("Annotation dots need between 1 and 160 characters.".into());
-        }
-        Ok(Self {
-            anchor,
-            text: Arc::from(text),
-        })
+        let text = crate::annotations::annotation_text(text)
+            .ok_or("Annotation dots need between 1 and 160 characters.")?;
+        Ok(Self { anchor, text })
     }
 }
 
@@ -197,6 +189,7 @@ pub enum Value {
     AlignedDimension(AlignedDimension),
     RadialDimension(crate::RadialDimension),
     AngularDimension(crate::AngularDimension),
+    LeaderAnnotation(crate::LeaderAnnotation),
     List(Vec<Value>),
 }
 
@@ -215,6 +208,7 @@ pub enum ValueKind {
     AlignedDimension,
     RadialDimension,
     AngularDimension,
+    LeaderAnnotation,
 }
 
 impl Value {
@@ -232,6 +226,7 @@ impl Value {
             (Value::AlignedDimension(_), ValueKind::AlignedDimension) => true,
             (Value::RadialDimension(_), ValueKind::RadialDimension) => true,
             (Value::AngularDimension(_), ValueKind::AngularDimension) => true,
+            (Value::LeaderAnnotation(_), ValueKind::LeaderAnnotation) => true,
             // Grasshopper-style implicit coercions the `as_*` helpers implement:
             // a point stands in for a world-XY plane at that origin, and a
             // number stands in for a bool (0 = false). Kept in lockstep with
@@ -306,6 +301,15 @@ impl Value {
                 let endpoints = [dimension.first, dimension.second].map(point_in_frame);
                 bbox.union(BBox::from_points(&endpoints))
             }
+            Value::LeaderAnnotation(leader) => {
+                let points: Vec<_> = leader
+                    .points()
+                    .iter()
+                    .copied()
+                    .map(point_in_frame)
+                    .collect();
+                BBox::from_points(&points)
+            }
             Value::Plane(plane) => BBox::from_points([&point_in_frame(plane.origin)]),
             Value::Curve(curve) => match coordinates {
                 Some(matrix) => curve.transformed(matrix).bbox(),
@@ -356,6 +360,7 @@ impl Value {
                 dimension.radians().to_degrees()
             ),
             Value::List(l) => format!("List [{}]", l.len()),
+            Value::LeaderAnnotation(leader) => format!("Leader: {}", leader.text),
         }
     }
 }

@@ -1,5 +1,5 @@
 use super::{clip_segment_depth, screen_segment_hit, SceneGeom, SceneItem, ViewportProjection};
-use mantis_graph::{AlignedDimension, AngularDimension, NodeId, RadialDimension};
+use mantis_graph::{AlignedDimension, AngularDimension, LeaderAnnotation, NodeId, RadialDimension};
 use mantis_kernel::Vec3;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -47,6 +47,10 @@ fn label(
                 format!("{:.3}°", dimension.radians().to_degrees()),
             )
         }
+        SceneGeom::LeaderAnnotation(leader) => (
+            projection.point(*leader.points().last()?)?,
+            leader.text.to_string(),
+        ),
         _ => return None,
     };
     if !projection.rect.contains(anchor) {
@@ -59,7 +63,18 @@ fn label(
         TEXT_COLOR,
         wrap_width,
     );
-    let bounds = egui::Rect::from_center_size(anchor, text.size() + PADDING * 2.0);
+    let size = text.size() + PADDING * 2.0;
+    let center = if let SceneGeom::LeaderAnnotation(leader) = &item.geom {
+        let (_, previous) = leader.points().split_last()?;
+        let direction = previous
+            .last()
+            .and_then(|point| projection.point(*point))
+            .map_or(1.0, |point| if point.x <= anchor.x { 1.0 } else { -1.0 });
+        anchor + egui::vec2(direction * (size.x * 0.5 + 4.0), 0.0)
+    } else {
+        anchor
+    };
+    let bounds = egui::Rect::from_center_size(center, size);
     Some((bounds, text))
 }
 
@@ -125,6 +140,19 @@ pub(super) fn paint_angular_dimension(
     }
 }
 
+fn paint_leader(
+    leader: &LeaderAnnotation,
+    projection: &ViewportProjection,
+    painter: &egui::Painter,
+    color: egui::Color32,
+) {
+    let points = leader.points();
+    paint_strokes(leader.segments(), projection, painter, color);
+    if let (Some(tip), Some(next)) = (projection.point(points[0]), projection.point(points[1])) {
+        paint_arrow(painter, tip, next, color);
+    }
+}
+
 fn paint_strokes(
     segments: impl IntoIterator<Item = [Vec3; 2]>,
     projection: &ViewportProjection,
@@ -179,6 +207,7 @@ pub(super) fn pick(
                 SceneGeom::AlignedDimension(dimension) => dimension.segments().into_iter().any(hit),
                 SceneGeom::RadialDimension(dimension) => dimension.segments().into_iter().any(hit),
                 SceneGeom::AngularDimension(dimension) => dimension.segments().any(hit),
+                SceneGeom::LeaderAnnotation(ref leader) => leader.segments().any(hit),
                 _ => false,
             };
             picked.then_some(item.node)
@@ -213,6 +242,9 @@ pub(super) fn paint(
             }
             SceneGeom::AngularDimension(dimension) => {
                 paint_angular_dimension(dimension, projection, painter, border)
+            }
+            SceneGeom::LeaderAnnotation(ref leader) => {
+                paint_leader(leader, projection, painter, border)
             }
             _ => {}
         }

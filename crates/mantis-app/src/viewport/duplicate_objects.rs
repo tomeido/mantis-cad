@@ -196,6 +196,15 @@ fn geometry_signature(geom: &SceneGeom) -> Option<Fingerprint> {
             }
             Some(hash.finalize().into())
         }
+        SceneGeom::LeaderAnnotation(leader) => {
+            let mut hash = Sha256::new_with_prefix(b"annotation leader");
+            hash.update((leader.points().len() as u64).to_le_bytes());
+            for &point in leader.points() {
+                add_point(&mut hash, point_key(point)?);
+            }
+            hash.update(leader.text.as_bytes());
+            Some(hash.finalize().into())
+        }
         SceneGeom::Curve(curve) => {
             let mut pieces = Vec::new();
             curve_pieces(curve, &mut pieces, 0)?;

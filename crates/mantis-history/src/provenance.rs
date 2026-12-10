@@ -108,6 +108,7 @@ impl ContractHash {
                 ValueKind::AlignedDimension => 9,
                 ValueKind::RadialDimension => 10,
                 ValueKind::AngularDimension => 11,
+                ValueKind::LeaderAnnotation => 12,
             });
             self.tag(match port.access {
                 Access::Item => 0,
@@ -200,6 +201,11 @@ impl ContractHash {
                 self.vector(dimension.first);
                 self.vector(dimension.second);
                 self.vector(dimension.placement);
+            }
+            Value::LeaderAnnotation(leader) => {
+                self.tag(14);
+                self.vectors(leader.points());
+                self.text(&leader.text);
             }
         }
     }
