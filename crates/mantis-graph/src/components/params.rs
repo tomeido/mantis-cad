@@ -127,9 +127,7 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
                     .get("text")
                     .and_then(ParamValue::as_text)
                     .unwrap_or(&dot.text);
-                Ok(vec![Value::AnnotationDot(crate::AnnotationDot::new(
-                    dot.anchor, text,
-                )?)])
+                Ok(vec![Value::AnnotationDot(dot.with_text(text)?)])
             },
         }),
         Arc::new(FnComponent {
