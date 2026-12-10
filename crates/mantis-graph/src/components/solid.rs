@@ -3,7 +3,7 @@
 
 use super::{util, FnComponent};
 use crate::component::{Component, PortSpec};
-use crate::value::{Value, ValueKind};
+use crate::value::{ParamValue, Value, ValueKind};
 use mantis_kernel::{
     solid::{self, BooleanOp},
     Curve, Plane, Vec3,
@@ -369,7 +369,7 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
                 ]
             },
             outputs: curve_output,
-            eval: |inputs, _| {
+            eval: |inputs, params| {
                 let meshes = util::list(inputs, 0, "meshes")?
                     .iter()
                     .map(|value| match value {
@@ -380,9 +380,16 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
                 let plane = util::plane(inputs, 1, "plane")?;
                 let offset = util::vector(inputs, 2, "drawing offset")?;
                 let tolerance = util::finite(inputs, 3, "tolerance")?;
-                Ok(curves(solid::mesh_make_2d(
-                    &meshes, plane, offset, tolerance,
-                )?))
+                let draw = if params
+                    .get("hidden")
+                    .and_then(ParamValue::as_bool)
+                    .unwrap_or_default()
+                {
+                    solid::mesh_make_2d_hidden
+                } else {
+                    solid::mesh_make_2d
+                };
+                Ok(curves(draw(&meshes, plane, offset, tolerance)?))
             },
         }),
         Arc::new(FnComponent {
