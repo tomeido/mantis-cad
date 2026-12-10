@@ -263,6 +263,11 @@ fn cage_inputs(kind: ValueKind, name: &'static str) -> Vec<PortSpec> {
         ValueKind::Bool,
         Value::Bool(false),
     ));
+    ports.push(PortSpec::item_default(
+        "falloff distance",
+        ValueKind::Number,
+        Value::Number(0.0),
+    ));
     ports
 }
 
@@ -279,20 +284,21 @@ fn evaluate_cage(inputs: &[Value]) -> Result<Vec<Value>, String> {
         *point = util::vector(inputs, i + 3, name)?;
     }
     let bounds = mantis_kernel::BBox { min, max };
+    let cage = mantis_kernel::cage::Cage::new(bounds, controls)?.with_falloff(util::finite(
+        inputs,
+        12,
+        "falloff distance",
+    )?)?;
     if util::boolean(inputs, 11, "rigid")? && matches!(geometry, Value::Curve(_) | Value::Mesh(_)) {
         let object = geometry.geometry_bounds(None)?;
-        let transform = mantis_kernel::cage::rigid_cage_transform(object, bounds, controls)?;
+        let transform = cage.rigid_transform(object)?;
         let result = transform_geo(geometry, &transform, "Rigid CageEdit")?;
         util::finite_geometry(&result)?;
         return Ok(vec![result]);
     }
     let result = match geometry {
-        Value::Mesh(mesh) => Value::Mesh(Arc::new(mantis_kernel::cage::deform_with_cage(
-            mesh, bounds, controls,
-        )?)),
-        Value::Curve(curve) => Value::Curve(Arc::new(mantis_kernel::cage::deform_curve_with_cage(
-            curve, bounds, controls,
-        )?)),
+        Value::Mesh(mesh) => Value::Mesh(Arc::new(cage.deform_mesh(mesh)?)),
+        Value::Curve(curve) => Value::Curve(Arc::new(cage.deform_curve(curve)?)),
         _ => return Err("CageEdit needs a curve or mesh.".into()),
     };
     Ok(vec![result])

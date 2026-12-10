@@ -723,7 +723,7 @@ const COMMANDS: &[CommandSpec] = &[
         name: "CageEdit",
         component: "cage_edit_geometry",
         example: "CageEdit 8 0 0 1",
-        help: "Create an eight-point box cage around selected curves or meshes. Enter a corner number and XYZ offset, or enter Reuse with an existing cage result and new objects selected. Add optional Rigid and Copy last.",
+        help: "Create an eight-point box cage, or use Reuse to share an existing cage. Add Local and a falloff distance for partial deformation, Rigid to preserve shape, and Copy last to keep originals.",
     },
     CommandSpec {
         name: "Stretch",
@@ -5062,6 +5062,20 @@ fn execute_with_context(
     if cage_rigid {
         args.pop();
     }
+    let cage_falloff = match args.as_slice() {
+        [.., option, distance]
+            if spec.name == "CageEdit" && option.eq_ignore_ascii_case("local") =>
+        {
+            let distance = distance
+                .parse::<f64>()
+                .ok()
+                .filter(|value| value.is_finite() && *value > 0.0)
+                .ok_or("CageEdit Local needs a finite, positive falloff distance.")?;
+            args.truncate(args.len() - 2);
+            Some(distance)
+        }
+        _ => None,
+    };
     let reuse_cage = spec.name == "CageEdit"
         && matches!(args.as_slice(), [option] if option.eq_ignore_ascii_case("reuse"));
     if reuse_cage {
@@ -5996,6 +6010,22 @@ fn execute_with_context(
         recipe.param(id, "label", ParamValue::Text("Rigid cage motion".into()));
         id
     });
+    let cage_falloff_slider = cage_falloff.map(|distance| {
+        let id = recipe.add("number_slider");
+        recipe.param(id, "value", ParamValue::Number(distance));
+        recipe.param(id, "min", ParamValue::Number(0.0));
+        recipe.param(
+            id,
+            "max",
+            ParamValue::Number((distance * 2.0).clamp(10.0, f64::MAX)),
+        );
+        recipe.param(
+            id,
+            "label",
+            ParamValue::Text("Cage falloff distance".into()),
+        );
+        id
+    });
     let mesh_join = joining
         && selected.iter().all(|&node| match first_output(node) {
             Some(Value::Mesh(_)) => true,
@@ -6753,6 +6783,9 @@ fn execute_with_context(
                 }
                 if let Some(toggle) = cage_rigid_toggle {
                     recipe.wire(toggle, id, 11);
+                }
+                if let Some(slider) = cage_falloff_slider {
+                    recipe.wire(slider, id, 12);
                 }
             }
             "Stretch" => {
@@ -11061,6 +11094,32 @@ BLOCK_RECORD
         d.undo_pending().unwrap();
         d.undo_pending().unwrap();
         assert_eq!(d.graph, before);
+    }
+
+    #[test]
+    fn cage_edit_local_fades_reused_control_motion_beyond_the_rest_box() {
+        let mut d = doc();
+        let source = run(&mut d, &BTreeSet::new(), "Line 0 0 0 2 2 2");
+        let caged = run(&mut d, &source, "CageEdit 8 0 0 1");
+        let other = run(&mut d, &BTreeSet::new(), "Line -2 1 1 4 1 1");
+        let selected = caged.union(&other).copied().collect();
+        let before = d.graph.clone();
+        assert!(execute(&mut d, &selected, "CageEdit Reuse Local -1").is_err());
+        assert_eq!(d.graph, before);
+
+        let added = run(&mut d, &selected, "CageEdit Reuse Local 1");
+        let result = *added.first().unwrap();
+        d.evaluate();
+        let Value::Curve(curve) = &d.last_eval.outputs[&result][0] else {
+            panic!("Expected an evaluated local cage deformation");
+        };
+        let mantis_kernel::Curve::Polyline { points, .. } = &**curve else {
+            panic!("Expected a curve across the falloff region to become a polyline");
+        };
+        for (x, z) in [(-2.0, 1.0), (2.0, 1.25), (2.5, 1.15625), (4.0, 1.0)] {
+            let expected = mantis_kernel::Vec3::new(x, 1.0, z);
+            assert!(points.iter().any(|point| point.distance(expected) < 1e-9));
+        }
     }
 
     #[test]

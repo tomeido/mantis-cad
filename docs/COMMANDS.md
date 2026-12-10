@@ -746,6 +746,10 @@ Loft의 단면 순서는 노드 위치의 위→아래, 같은 높이에서는 �
 기존 케이지 결과 한 개와 새 곡선이나 메시를 함께 선택하고 `CageEdit Reuse`를
 실행하면 같은 제어점에 새 객체를 연결합니다. 이후 제어점을 옮기면 연결된 모든
 객체가 갱신됩니다. `Reuse` 뒤에 `Rigid`나 `Copy`를 추가할 수 있습니다.
+`CageEdit Reuse Local 2`는 상자 안에 변형을 전부 적용하고, 바깥에서는 상자로부터
+거리가 2가 될 때까지 변형량을 부드럽게 줄입니다. `Local 2 Rigid`는 각 객체 중심에서
+변형량을 계산하면서 객체의 길이와 모양을 유지합니다. 감쇠 구간을 통과하는 곡선은
+편집 가능한 폴리라인으로 저장됩니다.
 [Rhino CageEdit 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/cageedit.htm)
 
 케이지 결과를 선택하고 `SelControls`를 실행하면 연결된 제어점이 그래프에서
