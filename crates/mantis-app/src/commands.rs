@@ -2096,6 +2096,20 @@ pub fn import_geometry_file(
                 let geometry = match entity.geometry {
                     DxfGeometry::Point(point) => GeometryData::Point { point },
                     DxfGeometry::Curve(curve) => GeometryData::Curve { curve },
+                    DxfGeometry::SolidHatch(mut fills) => {
+                        if fills.len() == 1 {
+                            GeometryData::Mesh {
+                                mesh: fills.pop().expect("one hatch fill"),
+                            }
+                        } else {
+                            GeometryData::Collection {
+                                items: fills
+                                    .into_iter()
+                                    .map(|mesh| GeometryData::Mesh { mesh })
+                                    .collect(),
+                            }
+                        }
+                    }
                     DxfGeometry::LinearDimension(dimension) => GeometryData::LinearDimension {
                         start: dimension.start,
                         end: dimension.end,
@@ -7914,6 +7928,40 @@ mod tests {
         assert_eq!(d.graph, before);
         d.undo_pending().unwrap();
         assert!(d.graph.nodes.is_empty());
+    }
+
+    #[test]
+    fn dxf_solid_hatch_import_preserves_the_layer_and_undo() {
+        let mut document = doc();
+        let input = concat!(
+            "0\nSECTION\n2\nENTITIES\n0\nHATCH\n8\nCut Fill\n",
+            "10\n0\n20\n0\n30\n3\n2\nSOLID\n70\n1\n91\n1\n",
+            "92\n3\n72\n0\n73\n1\n93\n4\n",
+            "10\n0\n20\n0\n10\n4\n20\n0\n10\n4\n20\n3\n10\n0\n20\n3\n",
+            "97\n0\n75\n0\n76\n1\n98\n0\n0\nENDSEC\n0\nEOF\n",
+        );
+        let imported = import_geometry_file(
+            &mut document,
+            GeometryImportFormat::Dxf,
+            "Fill.dxf",
+            input.as_bytes(),
+        )
+        .unwrap();
+        let mesh = first(&mut document, &imported.selection).as_mesh().unwrap();
+        assert!((mesh.area() - 12.0).abs() < 1e-9);
+        assert!(mesh
+            .positions
+            .iter()
+            .all(|point| (point.z - 3.0).abs() < 1e-9));
+        let id = *imported.selection.first().unwrap();
+        let layer =
+            crate::viewport::layers::membership(&document.graph, &document.graph.nodes[&id])
+                .unwrap();
+        assert!(crate::viewport::layers::entries(&document.graph)
+            .iter()
+            .any(|(id, name)| *id == layer && name == "Cut Fill"));
+        document.undo_pending().unwrap();
+        assert!(document.graph.nodes.is_empty());
     }
 
     #[test]

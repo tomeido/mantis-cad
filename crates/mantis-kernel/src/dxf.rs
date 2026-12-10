@@ -1,6 +1,6 @@
 //! ASCII DXF model-space geometry.
 
-use crate::{curve::IntersectingLines, polycurve::PolyCurve, Curve, NurbsCurve, Plane, Vec3};
+use crate::{curve::IntersectingLines, polycurve::PolyCurve, Curve, Mesh, NurbsCurve, Plane, Vec3};
 use std::f64::consts::TAU;
 
 #[path = "dxf_export.rs"]
@@ -27,6 +27,7 @@ pub struct DxfEntity {
 pub enum DxfGeometry {
     Point(Vec3),
     Curve(Curve),
+    SolidHatch(Vec<Mesh>),
     MultilineText(DxfText),
     SingleLineText(DxfText),
     LinearDimension(DxfLinearDimension),
@@ -837,6 +838,7 @@ fn parse_entity(name: &str, fields: Fields<'_>, scale: f64) -> Result<Option<Dxf
         "MTEXT" => return parse_mtext(fields, scale),
         "TEXT" => return parse_single_line_text(fields, scale),
         "DIMENSION" => return parse_dimension(fields, scale),
+        "HATCH" => return parse_solid_hatch(fields, scale),
         "LINE" => {
             let a = fields.point(10, scale)?;
             let b = fields.point(11, scale)?;
@@ -875,6 +877,81 @@ fn parse_entity(name: &str, fields: Fields<'_>, scale: f64) -> Result<Option<Dxf
         _ => return Ok(None),
     };
     Ok(Some(DxfGeometry::Curve(curve)))
+}
+
+fn parse_solid_hatch(fields: Fields<'_>, scale: f64) -> Result<Option<DxfGeometry>, String> {
+    // Preserve normal island behavior. Other fill styles need different
+    // boundary semantics and cannot be represented by the same mesh.
+    if fields.flags(70)? != 1 || fields.flags(450)? != 0 || fields.flags(75)? != 0 {
+        return Ok(None);
+    }
+    let loops = fields.flags(91)? as usize;
+    if !(1..=32).contains(&loops) {
+        return Err("Solid hatch needs 1 to 32 boundary loops.".into());
+    }
+    let (header, body) = fields.0.split_at(
+        fields
+            .0
+            .iter()
+            .position(|group| group.code == 92)
+            .ok_or("Solid hatch is missing its boundary loops.")?,
+    );
+    let plane = Fields(header).ocs()?;
+    let elevation = Fields(header).scaled(30, Some(0.0), scale)?;
+    let end = body
+        .iter()
+        .position(|group| matches!(group.code, 75 | 76 | 78 | 98 | 450))
+        .unwrap_or(body.len());
+    let mut remaining = &body[..end];
+    let mut boundaries = Vec::with_capacity(loops);
+    let mut vertices = 0;
+
+    for _ in 0..loops {
+        let (flags, following) = remaining
+            .split_first()
+            .filter(|(flag, _)| flag.code == 92)
+            .ok_or("Solid hatch is missing a boundary path.")?;
+        if Fields(std::slice::from_ref(flags)).flags(92)? & 2 == 0 {
+            return Ok(None);
+        }
+        let end = following
+            .iter()
+            .position(|group| group.code == 92)
+            .unwrap_or(following.len());
+        let (path, rest) = following.split_at(end);
+        remaining = rest;
+        let path = Fields(path);
+        let count = path.flags(93)? as usize;
+        if count < 2 || count > 8192 - vertices || path.flags(73)? != 1 {
+            return Err(
+                "Solid hatch boundary needs a closed path with 2 or more vertices and at most 8192 total."
+                    .into(),
+            );
+        }
+        let mut points = Vec::with_capacity(count);
+        let mut bulges = Vec::with_capacity(count);
+        for coords in point_records(path) {
+            if points.len() == count {
+                return Err(
+                    "Solid hatch boundary vertex count does not match its declaration.".into(),
+                );
+            }
+            let x = coords.scaled(10, None, scale)?;
+            let y = coords.scaled(20, None, scale)?;
+            points.push(plane.point_at_3(x, y, elevation));
+            bulges.push(coords.number(42, Some(0.0))?);
+        }
+        if points.len() != count {
+            return Err("Solid hatch boundary vertex count does not match its declaration.".into());
+        }
+        vertices += count;
+        boundaries.push(polyline_curve(points, bulges, true, plane.normal())?);
+    }
+    if !remaining.is_empty() {
+        return Err("Solid hatch has more boundary paths than declared.".into());
+    }
+    let fills = crate::ops::planar_hatch_solid(&boundaries, 64)?;
+    Ok(Some(DxfGeometry::SolidHatch(fills)))
 }
 
 fn lightweight_polyline(fields: Fields<'_>, scale: f64) -> Result<Curve, String> {
@@ -1113,6 +1190,57 @@ mod tests {
 
     fn drawing(units: u8, entities: &str) -> String {
         format!("0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n{units}\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n{entities}0\nENDSEC\n0\nEOF\n")
+    }
+
+    #[test]
+    fn solid_hatch_import_preserves_holes_elevation_and_drawing_units() {
+        let input = concat!(
+            "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n1\n0\nENDSEC\n",
+            "0\nSECTION\n2\nENTITIES\n0\nHATCH\n8\nFloors\n",
+            "10\n0\n20\n0\n30\n2\n210\n0\n220\n1\n230\n0\n2\nSOLID\n70\n1\n71\n0\n91\n2\n",
+            "92\n3\n72\n0\n73\n1\n93\n4\n10\n0\n20\n0\n10\n10\n20\n0\n10\n10\n20\n8\n10\n0\n20\n8\n97\n0\n",
+            "92\n2\n72\n0\n73\n1\n93\n4\n10\n3\n20\n2\n10\n7\n20\n2\n10\n7\n20\n6\n10\n3\n20\n6\n97\n0\n",
+            "75\n0\n76\n1\n98\n0\n0\nENDSEC\n0\nEOF\n",
+        );
+        let parsed = read_ascii(input.as_bytes()).unwrap();
+        assert_eq!(parsed.skipped, 0);
+        let [entity] = parsed.entities.as_slice() else {
+            panic!("expected one HATCH");
+        };
+        assert_eq!(entity.layer, "Floors");
+        let DxfGeometry::SolidHatch(fills) = &entity.geometry else {
+            panic!("expected a solid fill");
+        };
+        let [mesh] = fills.as_slice() else {
+            panic!("expected a filled region with a hole");
+        };
+        assert!((mesh.area() - 64.0 * 25.4f64.powi(2)).abs() < 1e-8);
+        assert!(mesh.positions.iter().all(|p| (p.y - 50.8).abs() < 1e-9));
+        let malformed = input.replacen("93\n4", "93\n5", 1);
+        assert!(read_ascii(malformed.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn solid_hatch_import_uses_bulged_paths_and_skips_patterned_entities() {
+        let input = concat!(
+            "0\nSECTION\n2\nENTITIES\n",
+            "0\nHATCH\n8\nBent\n10\n0\n20\n0\n30\n0\n2\nSOLID\n70\n1\n91\n1\n",
+            "92\n3\n72\n1\n73\n1\n93\n2\n10\n-3\n20\n0\n42\n1\n10\n3\n20\n0\n42\n1\n97\n0\n75\n0\n76\n1\n98\n0\n",
+            "0\nPOINT\n10\n0\n20\n0\n0\nENDSEC\n0\nEOF\n",
+        );
+        let drawing = read_ascii(input.as_bytes()).unwrap();
+        let DxfGeometry::SolidHatch(fills) = &drawing.entities[0].geometry else {
+            panic!("expected a filled circle with a bulged boundary");
+        };
+        assert!((fills[0].area() - 9.0 * std::f64::consts::PI).abs() < 0.05);
+        let patterned = input.replacen("2\nSOLID\n70\n1", "2\nANSI31\n70\n0", 1);
+        let drawing = read_ascii(patterned.as_bytes()).unwrap();
+        assert_eq!(drawing.skipped, 1);
+        assert_eq!(drawing.entities.len(), 1);
+        assert!(matches!(
+            drawing.entities[0].geometry,
+            DxfGeometry::Point(_)
+        ));
     }
 
     #[test]
