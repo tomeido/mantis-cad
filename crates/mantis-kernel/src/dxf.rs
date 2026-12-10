@@ -1,18 +1,16 @@
 //! ASCII DXF model-space geometry.
 
-use crate::{
-    curve::IntersectingLines,
-    ops::{planar_hatch_families, HatchFamily},
-    polycurve::PolyCurve,
-    Curve, Mesh, NurbsCurve, Plane, Vec3,
-};
+use crate::{curve::IntersectingLines, polycurve::PolyCurve, Curve, Mesh, NurbsCurve, Plane, Vec3};
 use std::f64::consts::TAU;
 
 #[path = "dxf_export.rs"]
 mod export;
+#[path = "dxf_hatch_pattern.rs"]
+mod hatch_pattern;
 #[path = "dxf_leader.rs"]
 mod leader;
 pub use export::{can_export_solid_hatch, write_ascii};
+pub use hatch_pattern::DxfHatchMark;
 
 pub const MAX_DXF_BYTES: usize = 32 * 1024 * 1024;
 const MAX_GROUPS: usize = 1_000_000;
@@ -33,7 +31,7 @@ pub enum DxfGeometry {
     Point(Vec3),
     Curve(Curve),
     SolidHatch(Vec<Mesh>),
-    PatternHatch(Vec<Curve>),
+    PatternHatch(Vec<DxfHatchMark>),
     MultilineText(DxfText),
     SingleLineText(DxfText),
     LinearDimension(DxfLinearDimension),
@@ -964,13 +962,13 @@ fn parse_hatch(fields: Fields<'_>, scale: f64) -> Result<Option<DxfGeometry>, St
     );
     let mut plane = Fields(header).ocs()?;
     plane.origin = plane.normal() * Fields(header).scaled(30, Some(0.0), scale)?;
-    let families = if solid {
-        Vec::new()
+    let pattern = if solid {
+        None
     } else {
-        let Some(families) = hatch_pattern_families(fields, plane, scale)? else {
+        let Some(pattern) = hatch_pattern::HatchPattern::parse(fields, plane, scale)? else {
             return Ok(None);
         };
-        families
+        Some(pattern)
     };
     let end = body
         .iter()
@@ -1023,73 +1021,12 @@ fn parse_hatch(fields: Fields<'_>, scale: f64) -> Result<Option<DxfGeometry>, St
     if boundaries.is_empty() {
         return Ok(None);
     }
-    if solid {
-        let fills = crate::ops::planar_hatch_solid(&boundaries, 64)?;
-        return Ok(Some(DxfGeometry::SolidHatch(fills)));
+    match pattern {
+        Some(pattern) => Ok(pattern.clip(&boundaries)?.map(DxfGeometry::PatternHatch)),
+        None => Ok(Some(DxfGeometry::SolidHatch(
+            crate::ops::planar_hatch_solid(&boundaries, 64)?,
+        ))),
     }
-    let lines = planar_hatch_families(&boundaries, &families, 64)?;
-    // One source HATCH becomes one application geometry collection.
-    Ok((1..=1024)
-        .contains(&lines.len())
-        .then_some(DxfGeometry::PatternHatch(lines)))
-}
-
-fn hatch_pattern_families(
-    fields: Fields<'_>,
-    plane: Plane,
-    scale: f64,
-) -> Result<Option<Vec<HatchFamily>>, String> {
-    let count = fields.flags(78)? as usize;
-    if !(1..=32).contains(&count) {
-        return Ok(None);
-    }
-    let start = fields
-        .0
-        .iter()
-        .position(|group| group.code == 78)
-        .ok_or("Hatch is missing its pattern line count.")?;
-    let mut lines = &fields.0[start + 1..];
-    let end = lines
-        .iter()
-        .position(|group| matches!(group.code, 47 | 98 | 450 | 1001))
-        .unwrap_or(lines.len());
-    lines = &lines[..end];
-    let mut families = Vec::with_capacity(count);
-    for _ in 0..count {
-        let (first, remaining) = lines
-            .split_first()
-            .filter(|(group, _)| group.code == 53)
-            .ok_or("Hatch pattern line count does not match its declaration.")?;
-        let end = remaining
-            .iter()
-            .position(|group| group.code == 53)
-            .map_or(lines.len(), |index| index + 1);
-        let (line, rest) = lines.split_at(end);
-        lines = rest;
-        let line = Fields(line);
-        if line.flags(79)? != 0 || line.get(49).is_some() {
-            return Ok(None);
-        }
-        let angle = real(53, first.value)?.rem_euclid(360.0).to_radians();
-        let (sin, cos) = angle.sin_cos();
-        let origin = plane.point_at(line.scaled(43, None, scale)?, line.scaled(44, None, scale)?);
-        let offset_x = line.scaled(45, None, scale)?;
-        let offset_y = line.scaled(46, None, scale)?;
-        // A continuous line family repeats by the offset perpendicular to the line.
-        let spacing = (offset_y * cos - offset_x * sin).abs();
-        if spacing <= offset_x.hypot(offset_y) * 1e-12 {
-            return Ok(None);
-        }
-        families.push(HatchFamily {
-            spacing,
-            angle,
-            reference: Plane { origin, ..plane },
-        });
-    }
-    if !lines.is_empty() {
-        return Err("Hatch pattern line count does not match its declaration.".into());
-    }
-    Ok(Some(families))
 }
 
 fn hatch_polyline(
@@ -1648,7 +1585,7 @@ mod tests {
         assert_eq!(lines.len(), 10);
         let mut length = 0.0;
         for (i, line) in lines.iter().enumerate() {
-            let Curve::Line { a, b } = line else {
+            let DxfHatchMark::Stroke(Curve::Line { a, b }) = line else {
                 panic!("expected a hatch line");
             };
             for point in [a, b] {
@@ -1673,8 +1610,72 @@ mod tests {
                 && matches!(entity.geometry, DxfGeometry::Curve(Curve::Line { .. }))
         }));
 
-        let dashed = input.replacen("79\n0\n53\n90", "79\n2\n49\n1\n49\n-1\n53\n90", 1);
-        let parsed = read_ascii(dashed.as_bytes()).unwrap();
+        let wrong_count = input.replacen("78\n2", "78\n1", 1);
+        assert!(
+            matches!(read_ascii(wrong_count.as_bytes()), Err(error) if error.contains("pattern line count"))
+        );
+    }
+
+    #[test]
+    fn patterned_hatch_import_preserves_dash_phase_dots_and_holes() {
+        let input = drawing(
+            4,
+            concat!(
+                "0\nHATCH\n8\nDashed\n10\n0\n20\n0\n30\n3\n2\nCustom\n70\n0\n91\n2\n",
+                "92\n3\n72\n0\n73\n1\n93\n4\n10\n0\n20\n0\n10\n10\n20\n0\n10\n10\n20\n8\n10\n0\n20\n8\n97\n0\n",
+                "92\n18\n72\n0\n73\n1\n93\n4\n10\n3\n20\n2\n10\n7\n20\n2\n10\n7\n20\n6\n10\n3\n20\n6\n97\n0\n",
+                "75\n0\n76\n2\n78\n1\n53\n0\n43\n1\n44\n5\n45\n1\n46\n-2\n79\n4\n49\n2\n49\n-1\n49\n0\n49\n-1\n",
+                "98\n0\n0\nPOINT\n10\n0\n20\n0\n",
+            ),
+        );
+        let parsed = read_ascii(input.as_bytes()).unwrap();
+        assert_eq!(parsed.skipped, 0);
+        let DxfGeometry::PatternHatch(marks) = &parsed.entities[0].geometry else {
+            panic!("expected a dash-and-dot hatch");
+        };
+        let row = |y: f64| {
+            let coordinate = |x: f64| (x * 1e9).round() / 1e9;
+            let mut positions: Vec<_> = marks
+                .iter()
+                .filter_map(|mark| match mark {
+                    DxfHatchMark::Stroke(Curve::Line { a, b }) if coordinate(a.y) == y => {
+                        assert_eq!((coordinate(a.z), coordinate(b.z)), (3.0, 3.0));
+                        Some((coordinate(a.x), coordinate(b.x)))
+                    }
+                    DxfHatchMark::Dot(point) if coordinate(point.y) == y => {
+                        assert_eq!(coordinate(point.z), 3.0);
+                        Some((coordinate(point.x), coordinate(point.x)))
+                    }
+                    _ => None,
+                })
+                .collect();
+            positions.sort_by(|a, b| a.0.total_cmp(&b.0));
+            positions
+        };
+        assert_eq!(row(3.0), [(1.0, 1.0), (2.0, 3.0), (7.0, 8.0), (9.0, 9.0)]);
+        assert_eq!(row(5.0), [(0.0, 0.0), (1.0, 3.0), (8.0, 8.0), (9.0, 10.0)]);
+        assert_eq!(
+            row(7.0),
+            [(0.0, 2.0), (3.0, 3.0), (4.0, 6.0), (7.0, 7.0), (8.0, 10.0)]
+        );
+
+        let exported = write_ascii(&parsed.entities[..1]).unwrap();
+        let exported = read_ascii(exported.as_bytes()).unwrap();
+        assert_eq!(exported.entities.len(), marks.len());
+        assert!(exported.entities.iter().any(|entity| {
+            entity.layer == "Dashed" && matches!(entity.geometry, DxfGeometry::Point(_))
+        }));
+
+        let malformed = input.replacen("79\n4", "79\n3", 1);
+        assert!(
+            matches!(read_ascii(malformed.as_bytes()), Err(error) if error.contains("dash count"))
+        );
+        let dense = input.replacen(
+            "49\n2\n49\n-1\n49\n0\n49\n-1",
+            "49\n1e-6\n49\n-1e-6\n49\n0\n49\n-1e-6",
+            1,
+        );
+        let parsed = read_ascii(dense.as_bytes()).unwrap();
         assert_eq!(parsed.skipped, 1);
         assert!(matches!(
             parsed.entities.as_slice(),
@@ -1683,10 +1684,6 @@ mod tests {
                 ..
             }]
         ));
-        let wrong_count = input.replacen("78\n2", "78\n1", 1);
-        assert!(
-            matches!(read_ascii(wrong_count.as_bytes()), Err(error) if error.contains("pattern line count"))
-        );
     }
 
     #[test]

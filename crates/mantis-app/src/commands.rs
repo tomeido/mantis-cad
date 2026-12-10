@@ -2099,10 +2099,13 @@ pub fn import_geometry_file(
                 let geometry = match entity.geometry {
                     DxfGeometry::Point(point) => GeometryData::Point { point },
                     DxfGeometry::Curve(curve) => GeometryData::Curve { curve },
-                    DxfGeometry::PatternHatch(lines) => GeometryData::Collection {
-                        items: lines
+                    DxfGeometry::PatternHatch(marks) => GeometryData::Collection {
+                        items: marks
                             .into_iter()
-                            .map(|curve| GeometryData::Curve { curve })
+                            .map(|mark| match mark {
+                                dxf::DxfHatchMark::Stroke(curve) => GeometryData::Curve { curve },
+                                dxf::DxfHatchMark::Dot(point) => GeometryData::Point { point },
+                            })
                             .collect(),
                     },
                     DxfGeometry::SolidHatch(mut fills) => {
