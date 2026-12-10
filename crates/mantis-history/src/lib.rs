@@ -181,6 +181,10 @@ pub enum GeometryDetails {
     Point {
         position: Option<[f64; 3]>,
     },
+    AnnotationDot {
+        position: Option<[f64; 3]>,
+        text: String,
+    },
     Curve {
         curve_type: String,
         closed: bool,
@@ -200,6 +204,7 @@ impl GeometryDetails {
     fn kind_name(&self) -> &'static str {
         match self {
             GeometryDetails::Point { .. } => "point",
+            GeometryDetails::AnnotationDot { .. } => "annotation_dot",
             GeometryDetails::Curve { .. } => "curve",
             GeometryDetails::Mesh { .. } => "mesh",
         }
@@ -207,7 +212,8 @@ impl GeometryDetails {
 
     fn bounds(&self) -> Option<Bounds3> {
         match self {
-            GeometryDetails::Point { position } => position.map(|point| Bounds3 {
+            GeometryDetails::Point { position }
+            | GeometryDetails::AnnotationDot { position, .. } => position.map(|point| Bounds3 {
                 min: point,
                 max: point,
             }),
@@ -217,7 +223,8 @@ impl GeometryDetails {
 
     fn metrics_are_finite(&self) -> bool {
         match self {
-            GeometryDetails::Point { position } => position.is_some(),
+            GeometryDetails::Point { position }
+            | GeometryDetails::AnnotationDot { position, .. } => position.is_some(),
             GeometryDetails::Curve { length, bounds, .. } => length.is_some() && bounds.is_some(),
             GeometryDetails::Mesh {
                 vertices,
@@ -238,8 +245,8 @@ impl GeometryDetails {
 pub struct GeometryObject {
     pub id: GeometryObjectId,
     pub node_type: String,
-    /// SHA-256 over the exact point/curve definition or mesh positions and
-    /// triangle indices. Mesh normals are deliberately excluded.
+    /// SHA-256 over the object definition. Mesh fingerprints cover positions
+    /// and triangle indices and exclude normals.
     pub fingerprint: String,
     pub details: GeometryDetails,
 }
@@ -257,6 +264,8 @@ pub struct GeometrySummary {
     pub point_count: usize,
     pub curve_count: usize,
     pub mesh_count: usize,
+    #[serde(default)]
+    pub annotation_count: usize,
     pub mesh_vertices: usize,
     pub mesh_triangles: usize,
     pub curve_length: Option<f64>,
@@ -684,7 +693,11 @@ fn component_may_output_geometry(node: &Node, registry: &Registry) -> bool {
     component.outputs().iter().any(|port| {
         matches!(
             port.ty,
-            ValueKind::Any | ValueKind::Vector | ValueKind::Curve | ValueKind::Mesh
+            ValueKind::Any
+                | ValueKind::Vector
+                | ValueKind::Curve
+                | ValueKind::Mesh
+                | ValueKind::AnnotationDot
         )
     })
 }
@@ -714,6 +727,21 @@ fn collect_geometry_value(
                 position: vec3_array(*point),
             },
         }),
+        Value::AnnotationDot(dot) => {
+            let mut hasher = Sha256::new();
+            hasher.update(b"mantis-annotation-dot-v1");
+            hash_vec3(&mut hasher, dot.anchor);
+            hasher.update(dot.text.as_bytes());
+            Some(GeometryObject {
+                id: id(),
+                node_type: node_type.to_string(),
+                fingerprint: finish_hex(hasher),
+                details: GeometryDetails::AnnotationDot {
+                    position: vec3_array(dot.anchor),
+                    text: dot.text.to_string(),
+                },
+            })
+        }
         Value::Curve(curve) => {
             let length = finite(curve.length());
             let bounds = Bounds3::from_bbox(curve.bbox());
@@ -773,6 +801,7 @@ fn summarize_geometry(objects: &[GeometryObject]) -> GeometrySummary {
     let mut point_count = 0;
     let mut curve_count = 0;
     let mut mesh_count = 0;
+    let mut annotation_count = 0;
     let mut mesh_vertices = 0usize;
     let mut mesh_triangles = 0usize;
     let mut curve_length = Some(0.0);
@@ -795,6 +824,7 @@ fn summarize_geometry(objects: &[GeometryObject]) -> GeometrySummary {
         }
         match &object.details {
             GeometryDetails::Point { .. } => point_count += 1,
+            GeometryDetails::AnnotationDot { .. } => annotation_count += 1,
             GeometryDetails::Curve { length, .. } => {
                 curve_count += 1;
                 accumulate_optional(&mut curve_length, *length);
@@ -830,6 +860,7 @@ fn summarize_geometry(objects: &[GeometryObject]) -> GeometrySummary {
         point_count,
         curve_count,
         mesh_count,
+        annotation_count,
         mesh_vertices,
         mesh_triangles,
         curve_length,

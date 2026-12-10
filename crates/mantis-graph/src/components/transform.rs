@@ -6,7 +6,7 @@
 
 use super::{analysis, util, FnComponent};
 use crate::component::{Component, PortSpec};
-use crate::value::{Value, ValueKind};
+use crate::value::{AnnotationDot, Value, ValueKind};
 use mantis_kernel::curve_projection::project_curve_to_plane;
 use mantis_kernel::orient::{orient_three, orient_two, OrientScale};
 use mantis_kernel::{
@@ -18,11 +18,15 @@ use std::sync::Arc;
 fn transform_geo(v: &Value, m: &Mat4, verb: &str) -> Result<Value, String> {
     match v {
         Value::Vector(p) => Ok(Value::Vector(m.transform_point(*p))),
+        Value::AnnotationDot(dot) => Ok(Value::AnnotationDot(AnnotationDot {
+            anchor: m.transform_point(dot.anchor),
+            text: dot.text.clone(),
+        })),
         Value::Plane(p) => Ok(Value::Plane(p.transformed(m))),
         Value::Curve(c) => Ok(Value::Curve(Arc::new(c.transformed(m)))),
         Value::Mesh(mesh) => Ok(Value::Mesh(Arc::new(mesh.transformed(m)))),
         other => Err(format!(
-            "{verb}: cannot transform {} (expected Vector/Plane/Curve/Mesh)",
+            "{verb}: cannot transform {} (expected point, plane, curve, mesh, or annotation)",
             other.describe()
         )),
     }

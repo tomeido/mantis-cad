@@ -4,6 +4,7 @@
 //! Camera/projection math is written with `mantis_kernel::Mat4` (f64) and
 //! converted to f32 column-major arrays right before upload.
 
+mod annotation;
 mod boundary_selection;
 mod construction_plane;
 mod curvature_graph;
@@ -429,6 +430,7 @@ pub enum SceneGeom {
     Mesh(Arc<Mesh>),
     Curve(Arc<Curve>),
     Point(Vec3),
+    AnnotationDot(mantis_graph::AnnotationDot),
 }
 
 impl SceneGeom {
@@ -437,6 +439,7 @@ impl SceneGeom {
             Self::Mesh(mesh) => mesh.bbox(),
             Self::Curve(curve) => curve.bbox(),
             Self::Point(point) => BBox::from_points([point]),
+            Self::AnnotationDot(dot) => BBox::from_points([&dot.anchor]),
         }
     }
 }
@@ -594,6 +597,7 @@ pub fn pick_scene(
                     hit(*point, item.node);
                 }
             }
+            SceneGeom::AnnotationDot(_) => {}
             SceneGeom::Curve(curve) => {
                 let mut points = viewport_curve_points(curve);
                 if curve.is_closed() {
@@ -793,6 +797,11 @@ fn collect_value(node: NodeId, locked: bool, v: &Value, items: &mut Vec<SceneIte
             geom: SceneGeom::Point(*p),
             locked,
         }),
+        Value::AnnotationDot(dot) => items.push(SceneItem {
+            node,
+            geom: SceneGeom::AnnotationDot(dot.clone()),
+            locked,
+        }),
         Value::List(l) if depth < 8 => {
             for e in l {
                 collect_value(node, locked, e, items, depth + 1);
@@ -816,6 +825,7 @@ pub fn scene_byte_size(items: &[SceneItem]) -> usize {
                 _ => 64,
             },
             SceneGeom::Point(_) => 24,
+            SceneGeom::AnnotationDot(dot) => 24 + dot.text.len(),
         })
         .sum()
 }
@@ -1045,6 +1055,7 @@ fn build_batches(
                     layer_batch(batch, &mut colored, color).push_vertex(*p, Vec3::ZERO);
                 }
             }
+            SceneGeom::AnnotationDot(dot) => stats.bbox.include(dot.anchor),
         }
     }
 
@@ -1786,6 +1797,7 @@ impl ViewportPanel {
                 ("SelOpenCrv", SceneGeom::Curve(curve)) => !curve.is_closed(),
                 ("SelClosedCrv", SceneGeom::Curve(curve)) => curve.is_closed(),
                 ("SelMesh", SceneGeom::Mesh(_)) | ("SelPt", SceneGeom::Point(_)) => true,
+                ("SelDot", SceneGeom::AnnotationDot(_)) => true,
                 _ => false,
             })
             .map(|item| item.node)
@@ -1811,6 +1823,7 @@ impl ViewportPanel {
         for item in self.scene.iter().filter(|item| !item.locked) {
             let invalid = match &item.geom {
                 SceneGeom::Point(point) => !point.is_finite(),
+                SceneGeom::AnnotationDot(dot) => !dot.anchor.is_finite(),
                 SceneGeom::Curve(curve) => !curve.has_valid_structure(),
                 SceneGeom::Mesh(mesh) => mantis_kernel::solid::check_mesh_topology(mesh, 1e-7)
                     .map_err(|error| format!("SelBadObjects: {error}"))?
@@ -2364,6 +2377,18 @@ impl ViewportPanel {
         }
         let zoom_overlay = self.drag_zoom_window(ui, &response, rect);
         let project = ViewportProjection::new(&self.camera, rect);
+        let painter = ui.painter_at(rect);
+        let pick_object = |pointer| {
+            annotation::pick(&self.scene, &project, &painter, pointer).or_else(|| {
+                pick_scene(
+                    &self.scene,
+                    &self.camera,
+                    rect,
+                    pointer,
+                    self.surface_display,
+                )
+            })
+        };
         let drawing = self.drawing.tool != Tool::Select;
         let (moving_control, control_edit) =
             self.curve_grips.interact(ui, &response, &project, editable);
@@ -2430,14 +2455,8 @@ impl ViewportPanel {
                         ));
                     }
                 } else if picking_layer {
-                    if let Some(selected) = pick_scene(
-                        &self.scene,
-                        &self.camera,
-                        rect,
-                        pointer,
-                        self.surface_display,
-                    )
-                    .and_then(|node| self.select_picked_layer(graph, node))
+                    if let Some(selected) =
+                        pick_object(pointer).and_then(|node| self.select_picked_layer(graph, node))
                     {
                         event = Some(ViewportEvent::RestoreSelection(selected));
                         self.layer_pick = false;
@@ -2469,13 +2488,7 @@ impl ViewportPanel {
                     };
                 } else if !response.double_clicked() {
                     event = Some(ViewportEvent::Select {
-                        node: pick_scene(
-                            &self.scene,
-                            &self.camera,
-                            rect,
-                            pointer,
-                            self.surface_display,
-                        ),
+                        node: pick_object(pointer),
                         additive: shift,
                     });
                 }
@@ -2555,7 +2568,6 @@ impl ViewportPanel {
         ui.painter().add(callback);
 
         // --- overlay text ---------------------------------------------------
-        let painter = ui.painter_at(rect);
         if self.scene.is_empty() {
             painter.text(rect.center(), egui::Align2::CENTER_CENTER,
                 "Start a model with Ctrl / Cmd + K\nTry: Box 10 20 30 or Circle 5\nOpen a .mantis file from File, or drop it here",
@@ -2587,6 +2599,12 @@ impl ViewportPanel {
             self.curve_grips
                 .paint(&painter, &ViewportProjection::new(&self.camera, rect));
         }
+        annotation::paint(
+            &self.scene,
+            &ViewportProjection::new(&self.camera, rect),
+            &painter,
+            selection,
+        );
         painter.text(
             rect.left_top() + egui::vec2(8.0, 6.0),
             egui::Align2::LEFT_TOP,

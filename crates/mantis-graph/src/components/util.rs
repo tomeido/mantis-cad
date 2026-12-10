@@ -121,6 +121,7 @@ pub(crate) fn finite_geometry(value: &Value) -> Result<(), String> {
         |p: &Plane| p.origin.is_finite() && p.x_axis.is_finite() && p.y_axis.is_finite();
     let valid = match value {
         Value::Vector(v) => v.is_finite(),
+        Value::AnnotationDot(dot) => dot.anchor.is_finite(),
         Value::Plane(p) => valid_plane(p),
         Value::Curve(c) => finite_curve(c),
         Value::Mesh(m) => {

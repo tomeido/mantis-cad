@@ -271,7 +271,8 @@ fn geometry_coverage(
     display: SurfaceDisplay,
 ) -> Option<Coverage> {
     match geom {
-        SceneGeom::Point(point) => {
+        SceneGeom::Point(point)
+        | SceneGeom::AnnotationDot(mantis_graph::AnnotationDot { anchor: point, .. }) => {
             let inside = boundary.contains(visible_point(projection, *point)?);
             Some(Coverage {
                 inside,

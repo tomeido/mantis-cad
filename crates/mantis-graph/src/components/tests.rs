@@ -38,6 +38,8 @@ const FROZEN_TYPE_NAMES: &[&str] = &[
     "bool_toggle",
     "panel",
     "point_xyz",
+    "annotation_dot",
+    "annotation_dot_text",
     "pi_const",
     "imported_geometry",
     "constant_list",

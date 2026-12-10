@@ -4,6 +4,31 @@ use mantis_kernel::{BBox, Curve, Mat4, Mesh, Plane, Vec3};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnnotationDot {
+    pub anchor: Vec3,
+    pub text: Arc<str>,
+}
+
+impl AnnotationDot {
+    pub fn new(anchor: Vec3, text: &str) -> Result<Self, String> {
+        if !anchor.is_finite() {
+            return Err("An annotation dot needs a finite anchor point.".into());
+        }
+        let text = text.trim();
+        if text.is_empty()
+            || text.chars().count() > 160
+            || text.chars().any(|ch| ch.is_control() && ch != '\n')
+        {
+            return Err("Annotation dots need between 1 and 160 characters.".into());
+        }
+        Ok(Self {
+            anchor,
+            text: Arc::from(text),
+        })
+    }
+}
+
 /// A value on a wire. Heavy geometry is Arc'd — clones are cheap.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
@@ -15,6 +40,7 @@ pub enum Value {
     Plane(Plane),
     Curve(Arc<Curve>),
     Mesh(Arc<Mesh>),
+    AnnotationDot(AnnotationDot),
     List(Vec<Value>),
 }
 
@@ -29,6 +55,7 @@ pub enum ValueKind {
     Plane,
     Curve,
     Mesh,
+    AnnotationDot,
 }
 
 impl Value {
@@ -42,6 +69,7 @@ impl Value {
             (Value::Plane(_), ValueKind::Plane) => true,
             (Value::Curve(_), ValueKind::Curve) => true,
             (Value::Mesh(_), ValueKind::Mesh) => true,
+            (Value::AnnotationDot(_), ValueKind::AnnotationDot) => true,
             // Grasshopper-style implicit coercions the `as_*` helpers implement:
             // a point stands in for a world-XY plane at that origin, and a
             // number stands in for a bool (0 = false). Kept in lockstep with
@@ -99,6 +127,7 @@ impl Value {
         let point_in_frame = |point| coordinates.map_or(point, |m| m.transform_point(point));
         let bounds = match self {
             Value::Vector(point) => BBox::from_points([&point_in_frame(*point)]),
+            Value::AnnotationDot(dot) => BBox::from_points([&point_in_frame(dot.anchor)]),
             Value::Plane(plane) => BBox::from_points([&point_in_frame(plane.origin)]),
             Value::Curve(curve) => match coordinates {
                 Some(matrix) => curve.transformed(matrix).bbox(),
@@ -137,6 +166,7 @@ impl Value {
             Value::Plane(_) => "Plane".into(),
             Value::Curve(_) => "Curve".into(),
             Value::Mesh(m) => format!("Mesh ({} v, {} f)", m.vertex_count(), m.triangle_count()),
+            Value::AnnotationDot(dot) => format!("Dot: {}", dot.text),
             Value::List(l) => format!("List [{}]", l.len()),
         }
     }
