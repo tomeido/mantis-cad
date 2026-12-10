@@ -709,9 +709,9 @@ const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "Flow",
-        component: "flow_mesh",
+        component: "flow_geometry",
         example: "Flow Stretch",
-        help: "Map selected meshes from a straight base line to a target curve. Select both guides and the meshes. Add Stretch, Rigid, or Copy as needed.",
+        help: "Map selected curves and meshes from a straight base line to a target curve. Select both guides and the objects. Add Stretch, Rigid, or Copy as needed.",
     },
     CommandSpec {
         name: "Mirror",
@@ -1198,7 +1198,7 @@ impl CommandPalette {
                     "MeshBooleanSplit" => Some((false, "Target mesh. The other selected mesh is the cutter.")),
                     "Sweep1" => Some((false, "Rail curve. The other selected curves are sections.")),
                     "Sweep2" => Some((true, "Choose the first and second rail. The other selected curves are sections.")),
-                    "Flow" => Some((true, "Choose the straight base line first and the target curve second. The other selected nodes are meshes.")),
+                    "Flow" => Some((true, "Choose the straight base line first and the target curve second. The other selected nodes are curves or meshes.")),
                     "Project" | "Pull" => Some((false, "Target mesh. The other selected nodes are points or curves.")),
                     "Match" => Some((false, "Curve to edit. The other curve provides the reference endpoint.")),
                     "ArrayCrv" => Some((false, "Path curve. The other selected nodes are copied along it.")),
@@ -5448,7 +5448,8 @@ fn execute_with_context(
     let flow = spec.name == "Flow";
     if flow && !(3..=34).contains(&selected.len()) {
         return Err(
-            "Select a straight base line, target curve, and 1 to 32 meshes for Flow.".into(),
+            "Select a straight base line, target curve, and 1 to 32 curves or meshes for Flow."
+                .into(),
         );
     }
     let mesh_projection = matches!(spec.name, "Project" | "Pull");

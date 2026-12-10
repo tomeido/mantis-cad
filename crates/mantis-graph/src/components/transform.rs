@@ -181,6 +181,34 @@ fn evaluate_taper(inputs: &[Value]) -> Result<Vec<Value>, String> {
     Ok(vec![output])
 }
 
+fn flow_inputs(kind: ValueKind, name: &'static str) -> Vec<PortSpec> {
+    vec![
+        PortSpec::item(name, kind),
+        PortSpec::item("base line", ValueKind::Curve),
+        PortSpec::item("target curve", ValueKind::Curve),
+        PortSpec::item_default("stretch", ValueKind::Bool, Value::Bool(false)),
+        PortSpec::item_default("rigid", ValueKind::Bool, Value::Bool(false)),
+    ]
+}
+
+fn evaluate_flow(inputs: &[Value]) -> Result<Vec<Value>, String> {
+    let geometry = util::any(inputs, 0, "geometry")?;
+    let base = util::curve(inputs, 1, "base line")?;
+    let target = util::curve(inputs, 2, "target curve")?;
+    let stretch = util::boolean(inputs, 3, "stretch")?;
+    let rigid = util::boolean(inputs, 4, "rigid")?;
+    let result = match geometry {
+        Value::Mesh(mesh) => Value::Mesh(Arc::new(mantis_kernel::flow::flow_mesh(
+            mesh, &base, &target, stretch, rigid,
+        )?)),
+        Value::Curve(curve) => Value::Curve(Arc::new(mantis_kernel::flow::flow_curve(
+            curve, &base, &target, stretch, rigid,
+        )?)),
+        _ => return Err("Flow needs a curve or mesh.".into()),
+    };
+    Ok(vec![result])
+}
+
 fn plane_in() -> PortSpec {
     PortSpec::item_default("plane", ValueKind::Plane, Value::Plane(Plane::world_xy()))
 }
@@ -435,28 +463,19 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
         }),
         Arc::new(FnComponent {
             type_name: "flow_mesh",
+            label: "Flow Mesh",
+            category: "Transform",
+            inputs: || flow_inputs(ValueKind::Mesh, "mesh"),
+            outputs: || vec![PortSpec::item("mesh", ValueKind::Mesh)],
+            eval: |inputs, _| evaluate_flow(inputs),
+        }),
+        Arc::new(FnComponent {
+            type_name: "flow_geometry",
             label: "Flow",
             category: "Transform",
-            inputs: || {
-                vec![
-                    PortSpec::item("mesh", ValueKind::Mesh),
-                    PortSpec::item("base line", ValueKind::Curve),
-                    PortSpec::item("target curve", ValueKind::Curve),
-                    PortSpec::item_default("stretch", ValueKind::Bool, Value::Bool(false)),
-                    PortSpec::item_default("rigid", ValueKind::Bool, Value::Bool(false)),
-                ]
-            },
-            outputs: || vec![PortSpec::item("mesh", ValueKind::Mesh)],
-            eval: |inputs, _| {
-                let mesh = util::mesh(inputs, 0, "mesh")?;
-                let base = util::curve(inputs, 1, "base line")?;
-                let target = util::curve(inputs, 2, "target curve")?;
-                let stretch = util::boolean(inputs, 3, "stretch")?;
-                let rigid = util::boolean(inputs, 4, "rigid")?;
-                Ok(vec![Value::Mesh(Arc::new(mantis_kernel::flow::flow_mesh(
-                    &mesh, &base, &target, stretch, rigid,
-                )?))])
-            },
+            inputs: || flow_inputs(ValueKind::Any, "geometry"),
+            outputs: geo_out,
+            eval: |inputs, _| evaluate_flow(inputs),
         }),
         Arc::new(FnComponent {
             type_name: "scale",

@@ -28,7 +28,7 @@ pub(crate) fn deform_curve_polyline(
     name: &str,
     step: f64,
     phase: impl Fn(Vec3) -> Result<f64, String>,
-    transform: impl Fn(Vec3, f64) -> Vec3,
+    transform: impl Fn(Vec3, f64) -> Result<Vec3, String>,
 ) -> Result<Curve, String> {
     let sampling = Sampling {
         name,
@@ -41,7 +41,7 @@ pub(crate) fn deform_curve_polyline(
     sampling.sample_curve(curve, &mut points)?;
     if !closed {
         let end = curve.point_at(1.0);
-        points.push((sampling.transform)(end, (sampling.phase)(end)?));
+        points.push((sampling.transform)(end, (sampling.phase)(end)?)?);
     }
     if points.len() < 2 || points.iter().any(|point| !point.is_finite()) {
         return Err(format!("{name} needs a curve with finite points."));
@@ -59,7 +59,7 @@ struct Sampling<'a, F, G> {
 impl<F, G> Sampling<'_, F, G>
 where
     F: Fn(Vec3) -> Result<f64, String>,
-    G: Fn(Vec3, f64) -> Vec3,
+    G: Fn(Vec3, f64) -> Result<Vec3, String>,
 {
     fn sample_curve(&self, curve: &Curve, output: &mut Vec<Vec3>) -> Result<(), String> {
         match curve {
@@ -112,15 +112,12 @@ where
         let span = ((self.phase)(point_at(1.0))? - (self.phase)(point_at(0.0))?).abs();
         let count = (span / self.step).ceil().max(1.0);
         if !span.is_finite() || count >= (MAX_CURVE_POINTS - output.len()) as f64 {
-            return Err(format!(
-                "{} exceeds the curve sampling limit. Use a longer axis or smaller angle.",
-                self.name
-            ));
+            return Err(format!("{} exceeds the curve sampling limit.", self.name));
         }
         let count = count as usize;
         for i in 0..count {
             let point = point_at(i as f64 / count as f64);
-            output.push((self.transform)(point, (self.phase)(point)?));
+            output.push((self.transform)(point, (self.phase)(point)?)?);
         }
         Ok(())
     }

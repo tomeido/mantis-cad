@@ -1,9 +1,12 @@
 use crate::{
     curve::ArcLengthMap,
+    curve_deform::{deform_curve_polyline, in_section},
+    math::EPS,
     mesh_deform::{deform_mesh, validate_mesh},
     rotation_frame::Frame,
-    Curve, Mat4, Mesh, Vec3,
+    Curve, Mat4, Mesh, Plane, Vec3,
 };
+use std::f64::consts::TAU;
 
 const FRAME_DIVISIONS: usize = 128;
 const MESH_DIVISIONS: f64 = 64.0;
@@ -26,7 +29,7 @@ impl<'a> FlowPath<'a> {
             return Err("Flow needs a straight base line.".into());
         };
         let length = a.distance(*b);
-        if !a.is_finite() || !b.is_finite() || !length.is_finite() || length <= crate::math::EPS {
+        if !a.is_finite() || !b.is_finite() || !length.is_finite() || length <= EPS {
             return Err("Flow needs two distinct, finite base line endpoints.".into());
         }
         if matches!(target, Curve::Polyline { .. } | Curve::PolyCurve(_)) {
@@ -34,7 +37,7 @@ impl<'a> FlowPath<'a> {
         }
         let length_map = ArcLengthMap::new(target);
         let total = length_map.length();
-        if !total.is_finite() || total <= crate::math::EPS {
+        if !total.is_finite() || total <= EPS {
             return Err("Flow needs a target with positive, finite length.".into());
         }
         let scale = if stretch { total / length } else { 1.0 };
@@ -134,6 +137,90 @@ impl<'a> FlowPath<'a> {
         Ok(center + frame.world(Vec3::new(offset.x, offset.y, 0.0)))
     }
 
+    fn affine_at(&self, reference: Vec3, axial_scale: f64) -> Result<Mat4, String> {
+        let distance = self.distance(reference)?;
+        let (point, frame) = self.section(distance)?;
+        let offset = self.source_frame.local(reference - self.source);
+        let destination = point + frame.world(Vec3::new(offset.x, offset.y, 0.0));
+        let mut matrix = Mat4::identity();
+        for (index, axis) in [Vec3::X, Vec3::Y, Vec3::Z].into_iter().enumerate() {
+            let mut local = self.source_frame.local(axis);
+            local.z *= axial_scale;
+            let column = frame.world(local);
+            matrix.0[index] = [column.x, column.y, column.z, 0.0];
+        }
+        let translation = destination - matrix.transform_vector(reference);
+        matrix.0[3] = [translation.x, translation.y, translation.z, 1.0];
+        Ok(matrix)
+    }
+
+    fn axial_curve(&self, start: Vec3, end: Vec3) -> Result<Option<Curve>, String> {
+        let (guide, target_sweep) = match self.target {
+            Curve::Arc {
+                plane,
+                start_angle,
+                end_angle,
+                ..
+            } => (plane, end_angle - start_angle),
+            Curve::Circle { plane, .. } => (plane, TAU),
+            _ => return Ok(None),
+        };
+        let delta = end - start;
+        let tolerance = 1e-9 * delta.length().max(1.0);
+        let local_delta = self.source_frame.local(delta);
+        if local_delta.x.hypot(local_delta.y) > tolerance {
+            return Ok(None);
+        }
+        let first = self.distance(start)?;
+        let last = self.distance(end)?;
+        let total = self.length_map.length();
+        if !self.closed
+            && (first.min(last) < -1e-9 * total || first.max(last) > total * (1.0 + 1e-9))
+        {
+            return Ok(None);
+        }
+        let sweep = target_sweep * ((last - first) / total);
+        if sweep == 0.0 || sweep.abs() > TAU * (1.0 + 1e-10) || !sweep.is_finite() {
+            return Ok(None);
+        }
+        let normal = guide.normal();
+        let mapped_start = self.mapped(start, first)?;
+        let center = guide.origin + normal * normal.dot(mapped_start - guide.origin);
+        let radial = mapped_start - center;
+        let radius = radial.length();
+        if !radius.is_finite() || radius <= EPS {
+            return Err("Flow would collapse the axial line at the center of the target.".into());
+        }
+        let x_axis = radial / radius;
+        let y_axis = normal.cross(x_axis);
+        let result = if (sweep.abs() - TAU).abs() < 1e-10 {
+            Curve::Circle {
+                plane: Plane {
+                    origin: center,
+                    x_axis,
+                    y_axis: y_axis * sweep.signum(),
+                },
+                radius,
+            }
+        } else {
+            Curve::Arc {
+                plane: Plane {
+                    origin: center,
+                    x_axis,
+                    y_axis,
+                },
+                radius,
+                start_angle: 0.0,
+                end_angle: sweep,
+            }
+        };
+        let mapped_end = self.mapped(end, last)?;
+        let mapped_middle = self.mapped(start.lerp(end, 0.5), first * 0.5 + last * 0.5)?;
+        Ok((result.point_at(1.0).distance(mapped_end) <= tolerance
+            && result.point_at(0.5).distance(mapped_middle) <= tolerance)
+            .then_some(result))
+    }
+
     fn needs_split(&self, from: f64, to: f64) -> bool {
         let length = self.length_map.length();
         self.frames.len() > 1
@@ -159,19 +246,7 @@ pub fn flow_mesh(
         if bbox.is_empty() {
             return Err("Flow needs a mesh with vertices.".into());
         }
-        let center = bbox.center();
-        let distance = flow.distance(center)?;
-        let (point, frame) = flow.section(distance)?;
-        let offset = flow.source_frame.local(center - flow.source);
-        let destination = point + frame.world(Vec3::new(offset.x, offset.y, 0.0));
-        let mut matrix = Mat4::identity();
-        for (index, axis) in [Vec3::X, Vec3::Y, Vec3::Z].into_iter().enumerate() {
-            let col = frame.world(flow.source_frame.local(axis));
-            matrix.0[index] = [col.x, col.y, col.z, 0.0];
-        }
-        let translation = destination - matrix.transform_vector(center);
-        matrix.0[3] = [translation.x, translation.y, translation.z, 1.0];
-        let result = mesh.transformed(&matrix);
+        let result = mesh.transformed(&flow.affine_at(bbox.center(), 1.0)?);
         validate_mesh(&result, "Flow", MESH_LIMIT)?;
         return Ok(result);
     }
@@ -181,6 +256,49 @@ pub fn flow_mesh(
         MESH_LIMIT,
         |point| flow.distance(point),
         |_, _, from, to| flow.needs_split(from, to),
+        |point, distance| flow.mapped(point, distance),
+    )
+}
+
+/// Flow a curve while keeping affine sections and axial circular arcs exact.
+pub fn flow_curve(
+    curve: &Curve,
+    base: &Curve,
+    target: &Curve,
+    stretch: bool,
+    rigid: bool,
+) -> Result<Curve, String> {
+    let flow = FlowPath::new(base, target, stretch)?;
+    let bbox = curve.bbox();
+    if bbox.is_empty() {
+        return Err("Flow needs a curve with finite points.".into());
+    }
+    if rigid {
+        return Ok(curve.transformed(&flow.affine_at(bbox.center(), 1.0)?));
+    }
+    if matches!(target, Curve::Line { .. }) {
+        return Ok(curve.transformed(&flow.affine_at(flow.source, flow.scale)?));
+    }
+    let start = curve.point_at(0.0);
+    let axis = flow.source_frame.tangent;
+    let tolerance = 1e-9 * bbox.min.distance(bbox.max).max(1.0);
+    if in_section(
+        curve,
+        &|point| (point - start).dot(axis).abs() <= tolerance,
+        &|direction, extent| (direction.dot(axis) * extent).abs() <= tolerance,
+    ) {
+        return Ok(curve.transformed(&flow.affine_at(start, 1.0)?));
+    }
+    if let Curve::Line { a, b } = curve {
+        if let Some(exact) = flow.axial_curve(*a, *b)? {
+            return Ok(exact);
+        }
+    }
+    deform_curve_polyline(
+        curve,
+        "Flow",
+        flow.length_map.length() / FRAME_DIVISIONS as f64,
+        |point| flow.distance(point),
         |point, distance| flow.mapped(point, distance),
     )
 }
@@ -235,6 +353,46 @@ mod tests {
                 .distance(arc.point_at(4.0 / arc.length()))
                 < 1e-9
         );
+    }
+
+    #[test]
+    fn flow_keeps_axial_arcs_and_cross_section_circles_exact() {
+        let base = source_line(4.0);
+        let target = quarter_circle();
+        let parallel = Curve::Line {
+            a: Vec3::Y,
+            b: Vec3::new(4.0, 1.0, 0.0),
+        };
+        let arc = flow_curve(&parallel, &base, &target, true, false).unwrap();
+        assert!(matches!(arc, Curve::Arc { radius, .. } if (radius - 3.0).abs() < 1e-9));
+        assert!(arc.point_at(0.0).distance(Vec3::Y) < 1e-9);
+        assert!(arc.point_at(1.0).distance(Vec3::new(3.0, 4.0, 0.0)) < 1e-9);
+        let reversed =
+            flow_curve(&parallel.reversed().unwrap(), &base, &target, true, false).unwrap();
+        assert!(reversed.point_at(0.0).distance(arc.point_at(1.0)) < 1e-9);
+        assert!(reversed.point_at(1.0).distance(arc.point_at(0.0)) < 1e-9);
+
+        let ring = Curve::Circle {
+            plane: Plane {
+                origin: Vec3::X * 2.0,
+                x_axis: Vec3::Y,
+                y_axis: Vec3::Z,
+            },
+            radius: 0.5,
+        };
+        let result = flow_curve(&ring, &base, &target, true, false).unwrap();
+        let Curve::Circle { plane, radius } = result else {
+            panic!("expected cross-section circle")
+        };
+        assert!((radius - 0.5).abs() < 1e-9);
+        assert!(plane.origin.distance(target.point_at(0.5)) < 1e-9);
+        assert!(plane.normal().distance(target.tangent_at(0.5)) < 1e-9);
+        let ellipse_source = Curve::Circle {
+            plane: Plane::world_xy(),
+            radius: 1.0,
+        };
+        let sampled = flow_curve(&ellipse_source, &base, &target, true, false).unwrap();
+        assert!(matches!(sampled, Curve::Polyline { closed: true, points } if points.len() >= 128));
     }
 
     #[test]

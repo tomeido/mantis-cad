@@ -72,7 +72,7 @@ pub fn twist_curve(curve: &Curve, start: Vec3, end: Vec3, angle: f64) -> Result<
         "Twist",
         MAX_TWIST_STEP,
         |point| Ok(axis.rotation(point)),
-        |point, rotation| axis.rotate(point, rotation),
+        |point, rotation| Ok(axis.rotate(point, rotation)),
     )
 }
 
