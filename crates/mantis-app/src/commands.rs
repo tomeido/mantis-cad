@@ -1831,6 +1831,21 @@ pub fn visible_dxf(
                 };
                 DxfGeometry::LinearDimension(annotation)
             }
+            SceneGeom::AngularDimension(dimension) => {
+                let mantis_kernel::Curve::Arc {
+                    plane, end_angle, ..
+                } = dimension.arc()
+                else {
+                    unreachable!("angular dimension always returns an arc");
+                };
+                DxfGeometry::AngularDimension(dxf::DxfAngularDimension {
+                    apex: dimension.apex,
+                    first: dimension.first,
+                    second: dimension.second,
+                    placement: dimension.label(),
+                    normal: plane.normal() * end_angle.signum(),
+                })
+            }
             SceneGeom::RadialDimension(dimension) => {
                 DxfGeometry::RadialDimension(dxf::DxfRadialDimension {
                     center: dimension.center,
@@ -1839,10 +1854,7 @@ pub fn visible_dxf(
                     diameter: dimension.diameter,
                 })
             }
-            SceneGeom::Mesh(_)
-            | SceneGeom::AnnotationDot(_)
-            | SceneGeom::AngularDimension(_)
-            | SceneGeom::LeaderAnnotation(_) => {
+            SceneGeom::Mesh(_) | SceneGeom::AnnotationDot(_) | SceneGeom::LeaderAnnotation(_) => {
                 omitted += 1;
                 continue;
             }
@@ -1981,6 +1993,12 @@ pub fn import_geometry_file(
                         end: dimension.end,
                         placement: dimension.placement,
                         plane: dimension.plane,
+                    },
+                    DxfGeometry::AngularDimension(dimension) => GeometryData::AngularDimension {
+                        apex: dimension.apex,
+                        first: dimension.first,
+                        second: dimension.second,
+                        placement: dimension.placement,
                     },
                     DxfGeometry::RadialDimension(dimension) => GeometryData::RadialDimension {
                         center: dimension.center,
@@ -6580,6 +6598,37 @@ BLOCK_RECORD
         };
         assert_eq!(exported.center, dimension.center);
         assert!(exported.label.distance(dimension.label) < 1e-9);
+    }
+
+    #[test]
+    fn dxf_angular_dimensions_remain_editable_and_keep_reflex_measurements() {
+        let mut document = doc();
+        let sample = "0\nSECTION\n2\nENTITIES\n0\nDIMENSION\n8\nAngles\n70\n37\n10\n1\n20\n1\n13\n0\n23\n4\n14\n3\n24\n0\n15\n0\n25\n0\n0\nENDSEC\n0\nEOF\n";
+        let imported = import_geometry_file(
+            &mut document,
+            GeometryImportFormat::Dxf,
+            "Angles.dxf",
+            sample.as_bytes(),
+        )
+        .unwrap();
+        let moved = run(&mut document, &imported.selection, "Move 10 0 0");
+        let Value::AngularDimension(dimension) = first(&mut document, &moved) else {
+            panic!("expected an editable angle");
+        };
+        assert_eq!(dimension.apex.x, 10.0);
+        assert!((dimension.radians().to_degrees() - 270.0).abs() < 1e-9);
+        let viewport = crate::viewport::Viewport::default();
+        let (dxf, omitted) = visible_dxf(&mut document, &viewport.object_visibility).unwrap();
+        assert_eq!(omitted, 0);
+        let drawing = mantis_kernel::dxf::read_ascii(dxf.as_bytes()).unwrap();
+        assert_eq!(drawing.entities[0].layer, "Angles");
+        let mantis_kernel::dxf::DxfGeometry::AngularDimension(exported) =
+            &drawing.entities[0].geometry
+        else {
+            panic!("expected an editable DXF angle");
+        };
+        assert_eq!(exported.apex, dimension.apex);
+        assert!(exported.placement.distance(dimension.label()) < 1e-9);
     }
 
     #[test]

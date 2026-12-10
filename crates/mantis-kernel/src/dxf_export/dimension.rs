@@ -1,6 +1,6 @@
 use super::{object_plane, DxfText, Writer, MAX_DXF_BYTES};
 use crate::{
-    dxf::{DxfLinearDimension, DxfRadialDimension},
+    dxf::{DxfAngularDimension, DxfLinearDimension, DxfRadialDimension},
     Curve, Plane, Vec3,
 };
 
@@ -8,6 +8,7 @@ use crate::{
 pub(super) enum DimensionPicture<'a> {
     Linear(&'a DxfLinearDimension),
     Radial(&'a DxfRadialDimension),
+    Angular(&'a DxfAngularDimension),
 }
 
 pub(super) struct BlockRecord {
@@ -126,6 +127,13 @@ impl RadialGraphic {
     }
 }
 
+fn angular_graphic(dimension: &DxfAngularDimension) -> Result<(Curve, Plane), String> {
+    let arc = dimension.arc().ok_or(
+        "A DXF angular dimension needs coplanar legs, a nonzero sweep, and a positive radius.",
+    )?;
+    Ok((arc, object_plane(dimension.normal)?))
+}
+
 fn from_world(plane: Plane, point: Vec3) -> Vec3 {
     Vec3::new(
         point.dot(plane.x_axis),
@@ -190,6 +198,7 @@ impl Writer {
                 match picture {
                     DimensionPicture::Linear(dimension) => self.dimension_picture(dimension)?,
                     DimensionPicture::Radial(dimension) => self.radial_picture(dimension)?,
+                    DimensionPicture::Angular(dimension) => self.angular_picture(dimension)?,
                 }
             }
             self.entity("ENDBLK", "0", "AcDbBlockEnd");
@@ -287,6 +296,80 @@ impl Writer {
                 text: label,
             },
         )
+    }
+
+    fn angular_picture(&mut self, dimension: &DxfAngularDimension) -> Result<(), String> {
+        let (arc, ocs) = angular_graphic(dimension)?;
+        let Curve::Arc {
+            radius, end_angle, ..
+        } = arc
+        else {
+            unreachable!("angular graphics always contain an arc");
+        };
+        let normal = ocs.normal();
+        let from = arc.point_at(0.0);
+        let to = arc.point_at(1.0);
+        self.picture_line(ocs, dimension.first, from)?;
+        self.picture_line(ocs, dimension.second, to)?;
+        let local_frame = Plane {
+            origin: from_world(ocs, dimension.apex),
+            x_axis: from_world(ocs, (from - dimension.apex).normalized()),
+            y_axis: from_world(ocs, normal.cross((from - dimension.apex).normalized())),
+        };
+        self.curve(
+            "0",
+            &Curve::Arc {
+                plane: local_frame,
+                radius,
+                start_angle: 0.0,
+                end_angle,
+            },
+        )?;
+        let height = (radius * 0.12).clamp(1e-8, 5.0);
+        let arrow = height.min(radius * end_angle * 0.2);
+        for (point, sign) in [(from, 1.0), (to, -1.0)] {
+            let radial = (point - dimension.apex).normalized();
+            let tangent = normal.cross(radial);
+            self.picture_arrow(ocs, point, tangent * (sign * arrow), radial * (arrow * 0.3))?;
+        }
+
+        let label = format!("{}°", measurement_label(end_angle.to_degrees()));
+        let center = arc.point_at(0.5);
+        let up = (center - dimension.apex).normalized();
+        let right = up.cross(normal);
+        let origin =
+            center - right * (label.chars().count() as f64 * height * 0.3) + up * (height * 0.2);
+        self.single_line_text(
+            "0",
+            &DxfText {
+                origin: from_world(ocs, origin),
+                right: from_world(ocs, right) * height,
+                up: from_world(ocs, up) * height,
+                text: label,
+            },
+        )
+    }
+
+    pub(super) fn angular_dimension(
+        &mut self,
+        layer: &str,
+        dimension: &DxfAngularDimension,
+        block: &BlockRecord,
+    ) -> Result<(), String> {
+        let (arc, ocs) = angular_graphic(dimension)?;
+        let center = arc.point_at(0.5);
+        self.entity("DIMENSION", layer, "AcDbDimension");
+        self.group(2, &block.name);
+        self.point(10, center)?;
+        self.point(11, from_world(ocs, center))?;
+        self.group(70, 37);
+        self.group(3, "Standard");
+        self.point(210, ocs.normal())?;
+        self.group(100, "AcDb3PointAngularDimension");
+        self.point(13, dimension.first)?;
+        self.point(14, dimension.second)?;
+        self.point(15, dimension.apex)?;
+        Ok(())
     }
 
     pub(super) fn radial_dimension(
