@@ -2415,20 +2415,34 @@ mod tests {
             },
             source: None,
         };
-        let selected = insert_records(&mut d, vec![source.clone()], None, &[], None).unwrap();
+        let metadata = json!({
+            "model_layer_styles": {
+                "Review": { "color": [87, 112, 160], "visible": true }
+            }
+        });
+        let selected =
+            insert_records(&mut d, vec![source.clone()], Some(metadata), &[], None).unwrap();
         let modified = crate::commands::execute(&mut d, &selected, "SetDotText 검토 완료")
             .unwrap()
             .selection;
         let moved = crate::commands::execute(&mut d, &modified, "Move 4 0 0")
             .unwrap()
             .selection;
-        let ExportPayload::Geometry { objects, .. } =
-            prepare_geometry_export(&mut d, Some(&moved), true).unwrap()
+        let ExportPayload::Geometry {
+            objects, layers, ..
+        } = prepare_geometry_export(&mut d, Some(&moved), true).unwrap()
         else {
             panic!("expected Rhino geometry export");
         };
         assert_eq!(objects.len(), 1);
         assert_eq!(objects[0].layer, "Review");
+        assert_eq!(
+            layers["Review"],
+            ExportLayer {
+                color: Some([87, 112, 160]),
+                visible: true
+            }
+        );
         assert_eq!(
             objects[0].geometry,
             GeometryData::AnnotationDot {
