@@ -25,6 +25,34 @@ pub struct DxfEntity {
 pub enum DxfGeometry {
     Point(Vec3),
     Curve(Curve),
+    MultilineText(DxfText),
+}
+
+pub struct DxfText {
+    pub origin: Vec3,
+    pub right: Vec3,
+    pub up: Vec3,
+    pub text: String,
+}
+
+impl DxfText {
+    pub fn can_export(&self) -> bool {
+        let (width, height) = (self.right.length(), self.up.length());
+        (1e-9..=1e12).contains(&height)
+            && height > 1e-9
+            && [self.origin.x, self.origin.y, self.origin.z]
+                .into_iter()
+                .all(|coordinate| coordinate.abs() <= 1e12)
+            && (width - height).abs() <= height * 1e-8
+            && self.right.normalized().dot(self.up.normalized()).abs() <= 1e-8
+            && valid_plain_text(&self.text)
+    }
+}
+
+fn valid_plain_text(text: &str) -> bool {
+    !text.trim().is_empty()
+        && text.chars().count() <= 160
+        && text.chars().all(|ch| !ch.is_control() || ch == '\n')
 }
 
 #[derive(Clone, Copy)]
@@ -39,7 +67,7 @@ impl Group<'_> {
     }
 }
 
-/// Read editable model-space points, lines, circles, arcs, polylines and splines.
+/// Read editable model-space points, curves, and plain multiline text.
 /// Drawing units convert to millimeters when the header declares them.
 pub fn read_ascii(bytes: &[u8]) -> Result<DxfDrawing, String> {
     if bytes.len() > MAX_DXF_BYTES {
@@ -109,10 +137,12 @@ fn read_groups(bytes: &[u8]) -> Result<Vec<Group<'_>>, String> {
             .trim()
             .parse::<i16>()
             .map_err(|_| format!("Invalid DXF group code on line {}.", i * 2 + 1))?;
-        let value = lines
-            .next()
-            .ok_or("DXF group is missing its value.")?
-            .trim();
+        let value = lines.next().ok_or("DXF group is missing its value.")?;
+        let value = if matches!(code, 1 | 3) {
+            value
+        } else {
+            value.trim()
+        };
         if code != 999 {
             groups.push(Group { code, value });
         }
@@ -265,12 +295,98 @@ fn real(code: i16, value: &str) -> Result<f64, String> {
         .ok_or_else(|| format!("Group {code} requires a finite number."))
 }
 
+fn parse_mtext(fields: Fields<'_>, scale: f64) -> Result<Option<DxfGeometry>, String> {
+    if !matches!(fields.flags(71)?, 0 | 1) || !matches!(fields.flags(72)?, 0 | 1 | 5) {
+        return Ok(None);
+    }
+    if fields.get(75).is_some_and(|kind| kind != "0") || fields.flags(90)? != 0 {
+        return Ok(None);
+    }
+    if fields.get(1).is_none() {
+        return Err("Missing the multiline text content.".into());
+    }
+    let mut encoded = String::new();
+    for group in fields.0.iter().filter(|group| matches!(group.code, 1 | 3)) {
+        if encoded.len().saturating_add(group.value.len()) > 1280 {
+            return Ok(None);
+        }
+        encoded.push_str(group.value);
+    }
+    let Some(text) = decode_mtext(&encoded) else {
+        return Ok(None);
+    };
+    if !valid_plain_text(&text) {
+        return Ok(None);
+    }
+    let height = fields.scaled(40, None, scale)?;
+    if height <= 1e-9 {
+        return Err("Multiline text height must be positive.".into());
+    }
+    let width = fields.scaled(41, Some(0.0), scale)?;
+    if width < 0.0 {
+        return Err("Multiline text width must not be negative.".into());
+    }
+    if width > 0.0
+        && text
+            .lines()
+            .any(|line| (line.chars().count() as f64) * height * 1.5 > width)
+    {
+        return Ok(None);
+    }
+    let ocs = fields.ocs()?;
+    let normal = ocs.normal();
+    let right = if fields.get(11).is_some() {
+        let direction = fields.point(11, 1.0)?;
+        (direction - normal * direction.dot(normal)).normalized()
+    } else {
+        // ASCII group 50 represents degrees as written by DXF readers and writers.
+        let (sin, cos) = fields.number(50, Some(0.0))?.to_radians().sin_cos();
+        ocs.x_axis * cos + ocs.y_axis * sin
+    };
+    if !right.is_finite() || right == Vec3::ZERO {
+        return Err("Multiline text direction must lie in its drawing plane.".into());
+    }
+    Ok(Some(DxfGeometry::MultilineText(DxfText {
+        origin: fields.point(10, scale)?,
+        right: right * height,
+        up: normal.cross(right) * height,
+        text,
+    })))
+}
+
+fn decode_mtext(encoded: &str) -> Option<String> {
+    let mut text = String::new();
+    let mut chars = encoded.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '{' | '}' => {}
+            '\\' => match chars.next()? {
+                'P' => text.push('\n'),
+                '~' => text.push('\u{a0}'),
+                literal @ ('\\' | '{' | '}') => text.push(literal),
+                'U' => {
+                    if chars.next()? != '+' {
+                        return None;
+                    }
+                    let code = (0..4)
+                        .try_fold(0, |value, _| Some(value * 16 + chars.next()?.to_digit(16)?))?;
+                    text.push(char::from_u32(code)?);
+                }
+                _ => return None,
+            },
+            plain => text.push(plain),
+        }
+    }
+    Some(text)
+}
+
 fn parse_entity(name: &str, fields: Fields<'_>, scale: f64) -> Result<Option<DxfGeometry>, String> {
     if fields.flags(67)? != 0 {
         return Ok(None);
     }
     let curve = match name {
         "POINT" => return Ok(Some(DxfGeometry::Point(fields.point(10, scale)?))),
+        "MTEXT" => return parse_mtext(fields, scale),
         "LINE" => {
             let a = fields.point(10, scale)?;
             let b = fields.point(11, scale)?;
@@ -618,6 +734,52 @@ mod tests {
             drawing(4, "0\nLWPOLYLINE\n90\n5\n10\n0\n20\n0\n10\n2\n20\n0\n").as_bytes()
         )
         .is_err());
+    }
+
+    #[test]
+    fn dxf_round_trips_multiline_hangul_and_tilted_plane_axes() {
+        let text = format!("{}\nA {{B}} \\P", "한글".repeat(60));
+        let input = DxfEntity {
+            layer: "Labels".into(),
+            geometry: DxfGeometry::MultilineText(DxfText {
+                origin: Vec3::new(2.0, 4.0, 6.0),
+                right: Vec3::Y * 2.5,
+                up: Vec3::Z * 2.5,
+                text: text.clone(),
+            }),
+        };
+        let written = write_ascii(&[input]).unwrap();
+        assert!(written.contains("0\nMTEXT\n"));
+        assert!(written.contains("3\n한글"));
+        let read = read_ascii(written.as_bytes()).unwrap();
+        assert_eq!(read.skipped, 0);
+        assert_eq!(read.entities[0].layer, "Labels");
+        let DxfGeometry::MultilineText(actual) = &read.entities[0].geometry else {
+            panic!("expected DXF multiline text");
+        };
+        assert_eq!(actual.origin, Vec3::new(2.0, 4.0, 6.0));
+        assert_eq!(actual.right, Vec3::Y * 2.5);
+        assert_eq!(actual.up, Vec3::Z * 2.5);
+        assert_eq!(actual.text, text);
+    }
+
+    #[test]
+    fn dxf_imports_plain_text_and_counts_non_default_layouts() {
+        let entities = concat!(
+            "0\nMTEXT\n8\nNotes\n10\n1\n20\n2\n30\n0\n40\n2\n50\n90\n",
+            "1\n\\U+D55C\\U+AE00\\PSecond\n",
+            "0\nMTEXT\n71\n5\n1\nCentered\n",
+            "0\nMTEXT\n71\n1\n1\n{\\fArial|b1;Styled}\n",
+        );
+        let read = read_ascii(drawing(1, entities).as_bytes()).unwrap();
+        assert_eq!(read.skipped, 2);
+        let DxfGeometry::MultilineText(annotation) = &read.entities[0].geometry else {
+            panic!("expected plain MTEXT");
+        };
+        assert_eq!(annotation.text, "한글\nSecond");
+        assert_eq!(annotation.origin, Vec3::new(25.4, 50.8, 0.0));
+        assert!(annotation.right.distance(Vec3::Y * 50.8) < 1e-10);
+        assert!(annotation.up.distance(-Vec3::X * 50.8) < 1e-10);
     }
 
     #[test]

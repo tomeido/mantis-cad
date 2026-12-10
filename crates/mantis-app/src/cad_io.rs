@@ -1805,9 +1805,11 @@ fn collect_geometry_records(
         if let Some(data) = imported {
             spend_geometry(&mut budget, data.len())?;
             let record = GeometryRecord::from_json(data)?;
-            if include_annotations || !matches!(record.geometry, GeometryData::AnnotationDot { .. })
-            {
-                objects.push(record);
+            match record.geometry {
+                // DXF text cannot be written by the pinned native exchange bridge.
+                GeometryData::PlanarText { .. } => {}
+                GeometryData::AnnotationDot { .. } if !include_annotations => {}
+                _ => objects.push(record),
             }
         } else if placement.is_none() {
             if let Some(values) = doc.last_eval.outputs.get(&node.id) {
