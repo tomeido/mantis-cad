@@ -1,6 +1,6 @@
 //! ASCII DXF model-space geometry.
 
-use crate::{polycurve::PolyCurve, Curve, NurbsCurve, Plane, Vec3};
+use crate::{curve::IntersectingLines, polycurve::PolyCurve, Curve, NurbsCurve, Plane, Vec3};
 use std::f64::consts::TAU;
 
 #[path = "dxf_export.rs"]
@@ -544,38 +544,106 @@ fn parse_dimension(fields: Fields<'_>, scale: f64) -> Result<Option<DxfGeometry>
     match kind {
         0 | 1 if flags & 128 == 0 => parse_linear_dimension(fields, scale, kind == 0),
         3 | 4 => parse_radial_dimension(fields, scale, kind == 3),
-        5 if flags & 128 == 0 => parse_angular_dimension(fields, scale),
+        2 | 5 if flags & 128 == 0 => parse_angular_dimension(fields, scale, kind == 2),
         _ => Ok(None),
     }
 }
 
-fn parse_angular_dimension(fields: Fields<'_>, scale: f64) -> Result<Option<DxfGeometry>, String> {
+fn parse_angular_dimension(
+    fields: Fields<'_>,
+    scale: f64,
+    two_lines: bool,
+) -> Result<Option<DxfGeometry>, String> {
     if fields.number(53, Some(0.0))? != 0.0 {
         return Ok(None);
     }
-    let mut dimension = DxfAngularDimension {
-        apex: fields.point(15, scale)?,
-        first: fields.point(13, scale)?,
-        second: fields.point(14, scale)?,
-        placement: fields.point(10, scale)?,
-        normal: fields.ocs()?.normal(),
+    let mut dimension = if two_lines {
+        let Some(dimension) = parse_two_line_angle(fields, scale)? else {
+            return Ok(None);
+        };
+        dimension
+    } else {
+        DxfAngularDimension {
+            apex: fields.point(15, scale)?,
+            first: fields.point(13, scale)?,
+            second: fields.point(14, scale)?,
+            placement: fields.point(10, scale)?,
+            normal: fields.ocs()?.normal(),
+        }
     };
     let Some(arc) = dimension.arc() else {
         return Ok(None);
     };
-    // Group 10 selects the arc radius. The ordered legs and extrusion select the sweep.
+    // Store a point on the arc in the resolved sector for editable import.
     dimension.placement = arc.point_at(0.5);
     if [
-        dimension.placement.x,
-        dimension.placement.y,
-        dimension.placement.z,
+        dimension.apex,
+        dimension.first,
+        dimension.second,
+        dimension.placement,
     ]
-    .iter()
-    .any(|coordinate| coordinate.abs() > 1e12)
-    {
+    .into_iter()
+    .any(|point| {
+        [point.x, point.y, point.z]
+            .into_iter()
+            .any(|coordinate| coordinate.abs() > 1e12)
+    }) {
         return Ok(None);
     }
     Ok(Some(DxfGeometry::AngularDimension(dimension)))
+}
+
+fn parse_two_line_angle(
+    fields: Fields<'_>,
+    scale: f64,
+) -> Result<Option<DxfAngularDimension>, String> {
+    if [10, 13, 14, 15, 16]
+        .into_iter()
+        .any(|group| fields.get(group).is_none() || fields.get(group + 10).is_none())
+    {
+        return Ok(None);
+    }
+    let first_line = Curve::Line {
+        a: fields.point(13, scale)?,
+        b: fields.point(14, scale)?,
+    };
+    let second_line = Curve::Line {
+        a: fields.point(15, scale)?,
+        b: fields.point(10, scale)?,
+    };
+    let Ok(lines) = IntersectingLines::new(&first_line, &second_line) else {
+        return Ok(None);
+    };
+    let plane = lines.plane();
+    let normal = plane.normal();
+    let ocs = fields.ocs()?;
+    if normal.cross(ocs.normal()).length() > 1e-8 {
+        return Ok(None);
+    }
+    let definition = fields.point(16, scale)?;
+    let on_plane = |point: Vec3| {
+        let relative = point - plane.origin;
+        relative.dot(normal).abs() <= relative.length().max(1.0) * 1e-8
+    };
+    let mut placement = ocs.point_at_3(definition.x, definition.y, definition.z);
+    if !on_plane(placement) {
+        // Some writers emit group 16 in world coordinates for tilted dimensions.
+        if !on_plane(definition) {
+            return Ok(None);
+        }
+        placement = definition;
+    }
+    let Ok([first, second]) = lines.sector_rays(placement) else {
+        return Ok(None);
+    };
+    let apex = plane.origin;
+    Ok(Some(DxfAngularDimension {
+        apex,
+        first,
+        second,
+        placement,
+        normal: (first - apex).cross(second - apex).normalized(),
+    }))
 }
 
 fn parse_radial_dimension(
@@ -1038,6 +1106,39 @@ mod tests {
         assert!(plane.x_axis.distance(Vec3::Z) < 1e-9);
         assert!(plane.normal().distance(Vec3::X) < 1e-9);
         assert!(((rotated.end - rotated.start).dot(plane.x_axis) - 101.6).abs() < 1e-9);
+    }
+
+    #[test]
+    fn dxf_imports_two_line_sectors_and_tilted_arc_placement() {
+        let file = "0\nSECTION\n2\nENTITIES\n\
+            0\nDIMENSION\n8\nDraft\n70\n34\n13\n2\n23\n0\n14\n5\n24\n0\n15\n2\n25\n2\n10\n4\n20\n4\n16\n3\n26\n1\n\
+            0\nDIMENSION\n8\nDraft\n70\n34\n13\n10\n23\n20\n33\n32\n14\n10\n24\n20\n34\n35\n15\n10\n25\n22\n35\n32\n10\n10\n20\n24\n30\n34\n16\n-21\n26\n27\n36\n-10\n210\n-1\n220\n0\n230\n0\n\
+            0\nDIMENSION\n8\nDraft\n70\n34\n13\n10\n23\n20\n33\n32\n14\n10\n24\n20\n34\n35\n15\n10\n25\n22\n35\n32\n10\n10\n20\n24\n30\n34\n16\n10\n26\n21\n36\n27\n210\n-1\n220\n0\n230\n0\n\
+            0\nDIMENSION\n70\n34\n13\n2\n23\n0\n14\n5\n24\n0\n15\n2\n25\n2\n10\n5\n20\n2\n16\n3\n26\n1\n\
+            0\nENDSEC\n0\nEOF\n";
+        let drawing = read_ascii(file.as_bytes()).unwrap();
+        assert_eq!(drawing.skipped, 1);
+        assert_eq!(drawing.entities.len(), 3);
+        for (entity, angle, apex) in [
+            (0, 45.0, Vec3::ZERO),
+            (1, 135.0, Vec3::new(10.0, 20.0, 30.0)),
+            (2, 135.0, Vec3::new(10.0, 20.0, 30.0)),
+        ] {
+            let entity = &drawing.entities[entity];
+            assert_eq!(entity.layer, "Draft");
+            let DxfGeometry::AngularDimension(dimension) = &entity.geometry else {
+                panic!("expected selected dimension sector");
+            };
+            let Some(Curve::Arc {
+                end_angle, radius, ..
+            }) = dimension.arc()
+            else {
+                panic!("expected angle geometry");
+            };
+            assert!(dimension.apex.distance(apex) < 1e-9);
+            assert!((end_angle.to_degrees() - angle).abs() < 1e-9);
+            assert!((radius - 10.0_f64.sqrt()).abs() < 1e-9);
+        }
     }
 
     #[test]
