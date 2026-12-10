@@ -14,6 +14,7 @@ pub mod dxf;
 pub mod edge_surface;
 pub mod math;
 pub mod mesh;
+mod mesh_deform;
 mod mesh_obj;
 pub mod mesh_projection;
 pub mod mesh_pull;
@@ -24,6 +25,7 @@ pub mod polycurve;
 mod rotation_frame;
 pub mod solid;
 pub mod sweep;
+pub mod taper;
 pub mod twist;
 
 pub use curve::{

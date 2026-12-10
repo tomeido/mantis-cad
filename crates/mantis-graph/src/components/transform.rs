@@ -346,6 +346,30 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             eval: |inputs, _| evaluate_twist(inputs),
         }),
         Arc::new(FnComponent {
+            type_name: "taper_mesh",
+            label: "Taper Mesh",
+            category: "Transform",
+            inputs: || {
+                vec![
+                    PortSpec::item("mesh", ValueKind::Mesh),
+                    PortSpec::item("axis start", ValueKind::Vector),
+                    PortSpec::item("axis end", ValueKind::Vector),
+                    PortSpec::item("start distance", ValueKind::Number),
+                    PortSpec::item("end distance", ValueKind::Number),
+                ]
+            },
+            outputs: || vec![PortSpec::item("mesh", ValueKind::Mesh)],
+            eval: |inputs, _| {
+                let mesh = util::mesh(inputs, 0, "mesh")?;
+                let start = util::vector(inputs, 1, "axis start")?;
+                let end = util::vector(inputs, 2, "axis end")?;
+                let first = util::finite(inputs, 3, "start distance")?;
+                let last = util::finite(inputs, 4, "end distance")?;
+                let result = mantis_kernel::taper::taper_mesh(&mesh, start, end, first, last)?;
+                Ok(vec![Value::Mesh(Arc::new(result))])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "scale",
             label: "Scale",
             category: "Transform",
