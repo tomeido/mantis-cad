@@ -237,6 +237,11 @@ pub enum Draw {
         index: usize,
         position: Vec3,
     },
+    MoveCagePoint {
+        sources: BTreeSet<NodeId>,
+        index: usize,
+        position: Vec3,
+    },
     Circle {
         center: Vec3,
         normal: Vec3,
@@ -261,7 +266,8 @@ impl Draw {
             | Self::MeasuredDimension { sources, .. }
             | Self::MeasurementLeader { sources, .. }
             | Self::CurveAngle { sources, .. }
-            | Self::MoveControlPoint { sources, .. } => Some(sources),
+            | Self::MoveControlPoint { sources, .. }
+            | Self::MoveCagePoint { sources, .. } => Some(sources),
             _ => None,
         }
     }
@@ -275,6 +281,12 @@ impl Draw {
             } => {
                 let Vec3 { x, y, z } = position;
                 format!("SetControlPoint {} {x} {y} {z}", index + 1)
+            }
+            Self::MoveCagePoint {
+                index, position, ..
+            } => {
+                let Vec3 { x, y, z } = position;
+                format!("CageEdit Point {} {x} {y} {z}", index + 1)
             }
             Self::Line(a, b) => format!("Line {} {} {} {} {} {}", a.x, a.y, a.z, b.x, b.y, b.z),
             Self::AlignedDimension(dimension) => {
