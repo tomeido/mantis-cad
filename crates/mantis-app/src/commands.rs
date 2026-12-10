@@ -723,7 +723,7 @@ const COMMANDS: &[CommandSpec] = &[
         name: "CageEdit",
         component: "cage_edit_geometry",
         example: "CageEdit 8 0 0 1",
-        help: "Create an editable eight-point box cage around selected curves or meshes. Optionally enter a corner number from 1 to 8 and an initial XYZ offset. Add Copy to keep the originals.",
+        help: "Create an editable eight-point box cage around selected curves or meshes. Optionally enter a corner number and an XYZ offset. Add Rigid to keep each object's shape, and Copy last to keep the originals.",
     },
     CommandSpec {
         name: "Stretch",
@@ -5055,6 +5055,13 @@ fn execute_with_context(
     if keep_input_visible {
         args.pop();
     }
+    let cage_rigid = spec.name == "CageEdit"
+        && args
+            .last()
+            .is_some_and(|value| value.eq_ignore_ascii_case("rigid"));
+    if cage_rigid {
+        args.pop();
+    }
     let directional_scale = matches!(spec.name, "Scale1D" | "Scale2D");
     let scale_in_plane = directional_scale
         && args
@@ -5941,7 +5948,13 @@ fn execute_with_context(
             }
             point
         });
-        Some((minimum, maximum, handles))
+        let rigid = cage_rigid.then(|| {
+            let id = recipe.add("bool_toggle");
+            recipe.param(id, "value", ParamValue::Bool(true));
+            recipe.param(id, "label", ParamValue::Text("Rigid cage motion".into()));
+            id
+        });
+        Some((minimum, maximum, handles, rigid))
     } else {
         None
     };
@@ -6694,11 +6707,14 @@ fn execute_with_context(
                 recipe.number(id, 4, nums[9].to_radians(), "angle radians");
             }
             "CageEdit" => {
-                let (minimum, maximum, handles) = cage.as_ref().unwrap();
+                let (minimum, maximum, handles, rigid) = cage.as_ref().unwrap();
                 recipe.wire(*minimum, id, 1);
                 recipe.wire(*maximum, id, 2);
                 for (i, &handle) in handles.iter().enumerate() {
                     recipe.wire(handle, id, i as u16 + 3);
+                }
+                if let Some(toggle) = rigid {
+                    recipe.wire(*toggle, id, 11);
                 }
             }
             "Stretch" => {
@@ -10924,6 +10940,32 @@ BLOCK_RECORD
             caged
         );
         assert_eq!(d.graph, before);
+    }
+
+    #[test]
+    fn cage_edit_rigid_keeps_line_length_and_copy_keeps_its_source_visible() {
+        let mut d = doc();
+        let input = run(&mut d, &BTreeSet::new(), "Line 0 0 0 2 2 2");
+        let caged = run(&mut d, &input, "CageEdit 8 0 0 1 Rigid Copy");
+        let original = *input.first().unwrap();
+        let result = *caged.first().unwrap();
+        assert_ne!(
+            d.graph.nodes[&original].params.get("__preview"),
+            Some(&ParamValue::Bool(false))
+        );
+        d.evaluate();
+        let Value::Curve(curve) = &d.last_eval.outputs[&result][0] else {
+            panic!("Expected a rigidly moved line");
+        };
+        let mantis_kernel::Curve::Line { a, b } = **curve else {
+            panic!("Rigid CageEdit must preserve the line type");
+        };
+        assert!((a.distance(b) - 12.0_f64.sqrt()).abs() < 1e-9);
+        assert!(
+            a.lerp(b, 0.5)
+                .distance(mantis_kernel::Vec3::new(1.0, 1.0, 1.125))
+                < 1e-9
+        );
     }
 
     #[test]

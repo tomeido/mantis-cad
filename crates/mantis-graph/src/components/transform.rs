@@ -258,6 +258,11 @@ fn cage_inputs(kind: ValueKind, name: &'static str) -> Vec<PortSpec> {
     ports.extend(
         mantis_kernel::cage::CAGE_CORNERS.map(|name| PortSpec::item(name, ValueKind::Vector)),
     );
+    ports.push(PortSpec::item_default(
+        "rigid",
+        ValueKind::Bool,
+        Value::Bool(false),
+    ));
     ports
 }
 
@@ -274,6 +279,13 @@ fn evaluate_cage(inputs: &[Value]) -> Result<Vec<Value>, String> {
         *point = util::vector(inputs, i + 3, name)?;
     }
     let bounds = mantis_kernel::BBox { min, max };
+    if util::boolean(inputs, 11, "rigid")? && matches!(geometry, Value::Curve(_) | Value::Mesh(_)) {
+        let object = geometry.geometry_bounds(None)?;
+        let transform = mantis_kernel::cage::rigid_cage_transform(object, bounds, controls)?;
+        let result = transform_geo(geometry, &transform, "Rigid CageEdit")?;
+        util::finite_geometry(&result)?;
+        return Ok(vec![result]);
+    }
     let result = match geometry {
         Value::Mesh(mesh) => Value::Mesh(Arc::new(mantis_kernel::cage::deform_with_cage(
             mesh, bounds, controls,
