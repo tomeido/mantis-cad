@@ -897,7 +897,7 @@ const COMMANDS: &[CommandSpec] = &[
         name: "BoundingBox",
         component: "bbox",
         example: "BoundingBox",
-        help: "Show minimum and maximum coordinates, or use Box or Output=Curves to create enclosing geometry. Supports World, CPlane, and Cumulative=No.",
+        help: "Show minimum and maximum coordinates. Use Box or Output=Curves for enclosing geometry, or Output=None for a dimension report. Supports World, CPlane, and Cumulative=No.",
     },
     CommandSpec {
         name: "Series",
@@ -4940,7 +4940,79 @@ fn create_cage(
     })
 }
 
-fn create_bounding_boxes(
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BoundingBoxOutput {
+    Mesh,
+    Curves,
+    Report,
+}
+
+fn bounding_box_report(
+    doc: &mut Document,
+    selected: &[NodeId],
+    selection: &BTreeSet<NodeId>,
+    plane: Option<Plane>,
+    individual: bool,
+) -> Result<CommandResult, String> {
+    doc.evaluate();
+    let values = selected
+        .iter()
+        .map(|id| {
+            doc.last_eval
+                .outputs
+                .get(id)
+                .and_then(|outputs| outputs.first())
+                .ok_or("Selected geometry must evaluate before reporting bounds.")
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let frame_name = if plane.is_some() { "CPlane" } else { "World" };
+    let plane = plane.unwrap_or_else(Plane::world_xy);
+    let measurements = if individual {
+        values
+            .into_iter()
+            .map(|value| mantis_graph::bounds_in_plane([value], plane).map(|(bounds, _)| bounds))
+            .collect::<Result<Vec<_>, _>>()?
+    } else {
+        vec![mantis_graph::bounds_in_plane(values, plane)?.0]
+    };
+    let format_bounds = |bounds: mantis_kernel::BBox| {
+        let size = bounds.max - bounds.min;
+        let [x, y, z, min_x, min_y, min_z, max_x, max_y, max_z] = [
+            size.x,
+            size.y,
+            size.z,
+            bounds.min.x,
+            bounds.min.y,
+            bounds.min.z,
+            bounds.max.x,
+            bounds.max.y,
+            bounds.max.z,
+        ]
+        .map(|value| if value == 0.0 { 0.0 } else { value });
+        format!(
+            "{x} × {y} × {z} · Min ({min_x}, {min_y}, {min_z}) · Max ({max_x}, {max_y}, {max_z})",
+        )
+    };
+    let message =
+        if individual && measurements.len() > 1 {
+            let mut rows = vec![format!("{frame_name} bounding boxes")];
+            rows.extend(measurements.into_iter().enumerate().map(|(index, bounds)| {
+                format!("Object {} · {}", index + 1, format_bounds(bounds))
+            }));
+            rows.join("\n")
+        } else {
+            format!(
+                "{frame_name} bounding box · {}",
+                format_bounds(measurements[0])
+            )
+        };
+    Ok(CommandResult {
+        selection: selection.clone(),
+        message,
+    })
+}
+
+fn execute_bounding_box(
     doc: &mut Document,
     selection: &BTreeSet<NodeId>,
     args: &[&str],
@@ -4949,18 +5021,19 @@ fn create_bounding_boxes(
 ) -> Result<CommandResult, String> {
     let mut individual = false;
     let mut plane = None;
-    let mut curves = false;
+    let mut output = BoundingBoxOutput::Mesh;
     for option in args {
         match option.to_ascii_lowercase().as_str() {
-            "box" | "meshes" | "output=meshes" => curves = false,
-            "curves" | "output=curves" => curves = true,
+            "box" | "meshes" | "output=meshes" => output = BoundingBoxOutput::Mesh,
+            "curves" | "output=curves" => output = BoundingBoxOutput::Curves,
+            "none" | "output=none" => output = BoundingBoxOutput::Report,
             "world" | "coordinatesystem=world" => plane = None,
-            "cplane" | "coordinatesystem=cplane" => plane = construction_plane,
+            "cplane" | "coordinatesystem=cplane" => plane = Some(construction_plane.unwrap_or_else(Plane::world_xy)),
             "cumulative=yes" => individual = false,
             "cumulative=no" | "individual" => individual = true,
             _ => {
                 return Err(
-                    "Use BoundingBox Box or Output=Curves with optional World, CPlane, or Cumulative=No.".into(),
+                    "Use BoundingBox Box, Output=Curves, or Output=None with optional World, CPlane, or Cumulative=No.".into(),
                 )
             }
         }
@@ -4971,6 +5044,9 @@ fn create_bounding_boxes(
     }
     if selected.len() > 256 {
         return Err("Select at most 256 nodes for one command.".into());
+    }
+    if output == BoundingBoxOutput::Report {
+        return bounding_box_report(doc, &selected, selection, plane, individual);
     }
     let mut recipe = Recipe::default();
     let sources = if individual {
@@ -4990,7 +5066,7 @@ fn create_bounding_boxes(
                 ],
             )
         });
-    let curve_output = curves.then(|| {
+    let curve_output = (output == BoundingBoxOutput::Curves).then(|| {
         let toggle = recipe.add("bool_toggle");
         recipe.param(toggle, "value", ParamValue::Bool(true));
         recipe.param(
@@ -5280,7 +5356,7 @@ fn execute_with_context(
         return create_cage(doc, selection, &args);
     }
     if spec.name == "BoundingBox" && !args.is_empty() {
-        return create_bounding_boxes(doc, selection, &args, construction_plane, layer);
+        return execute_bounding_box(doc, selection, &args, construction_plane, layer);
     }
     if spec.name == "CageEdit"
         && args
@@ -11650,6 +11726,49 @@ BLOCK_RECORD
         }
         perimeters.sort_by(f64::total_cmp);
         assert_eq!(perimeters, [10.0, 10.0, 12.0, 12.0, 14.0, 14.0]);
+    }
+
+    #[test]
+    fn bounding_box_report_measures_in_the_requested_frame_without_editing_the_model() {
+        use mantis_kernel::Vec3;
+
+        let mut d = doc();
+        let first = run(&mut d, &BTreeSet::new(), "Box 2 3 4");
+        let second = run(&mut d, &first, "Copy 5 0 0");
+        let selected = first.union(&second).copied().collect();
+        let before = d.graph.clone();
+        let group = execute(&mut d, &selected, "BoundingBox Output=None").unwrap();
+        assert_eq!(group.selection, selected);
+        assert_eq!(
+            group.message,
+            "World bounding box · 7 × 3 × 4 · Min (0, 0, 0) · Max (7, 3, 4)"
+        );
+        let individual =
+            execute(&mut d, &selected, "BoundingBox Output=None Cumulative=No").unwrap();
+        assert!(individual
+            .message
+            .contains("Object 1 · 2 × 3 × 4 · Min (0, 0, 0) · Max (2, 3, 4)"));
+        assert!(individual
+            .message
+            .contains("Object 2 · 2 × 3 × 4 · Min (5, 0, 0) · Max (7, 3, 4)"));
+        let plane = Plane {
+            origin: Vec3::new(10.0, 20.0, 0.0),
+            x_axis: Vec3::Y,
+            y_axis: -Vec3::X,
+        };
+        let report = execute_viewport_command(
+            &mut d,
+            &first,
+            "BoundingBox CPlane Output=None",
+            plane,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            report.message,
+            "CPlane bounding box · 3 × 2 × 4 · Min (-20, 8, 0) · Max (-17, 10, 4)"
+        );
+        assert_eq!(d.graph, before);
     }
 
     #[test]

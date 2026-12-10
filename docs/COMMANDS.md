@@ -159,6 +159,8 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 현재 작업 평면을 사용하고, `Cumulative=No`는 객체마다 감싸는 형상을 만듭니다.
 `BoundingBox Output=Curves`는 3차원 경계 상자의 여섯 면을 닫힌 사각형 곡선으로 만듭니다.
 평면 형상의 경계는 닫힌 사각형 하나로 생성됩니다.
+`BoundingBox Output=None`은 선택한 좌표계의 세 치수와 최소·최대 모서리 좌표를
+명령 기록에 표시합니다.
 [Rhino BoundingBox 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/boundingbox.htm)
 
 형상 작업은 **3D 형상 또는 노드 에디터의 출력 노드를 선택한 후** 실행합니다.
