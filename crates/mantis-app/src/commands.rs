@@ -1760,6 +1760,39 @@ pub fn visible_mesh_stl(
     }
 }
 
+fn dxf_linear_dimension(
+    dimension: mantis_graph::AlignedDimension,
+) -> Option<mantis_kernel::dxf::DxfLinearDimension> {
+    let plane = if dimension.axis().is_some() {
+        let [first, second] = dimension.extension_ends();
+        let x_axis = (second - first).normalized();
+        let first_extension = first - dimension.start;
+        let second_extension = second - dimension.end;
+        let extension = if first_extension.length() >= second_extension.length() {
+            first_extension
+        } else {
+            second_extension
+        };
+        let y_axis = extension.normalized();
+        if y_axis == mantis_kernel::Vec3::ZERO || x_axis.dot(y_axis).abs() > 1e-8 {
+            return None;
+        }
+        Some(Plane {
+            origin: dimension.placement,
+            x_axis,
+            y_axis,
+        })
+    } else {
+        None
+    };
+    Some(mantis_kernel::dxf::DxfLinearDimension {
+        start: dimension.start,
+        end: dimension.end,
+        placement: dimension.placement,
+        plane,
+    })
+}
+
 pub fn visible_dxf(
     doc: &mut Document,
     visibility: &crate::viewport::ObjectVisibility,
@@ -1791,9 +1824,15 @@ pub fn visible_dxf(
                     continue;
                 }
             }
+            SceneGeom::AlignedDimension(dimension) => {
+                let Some(annotation) = dxf_linear_dimension(dimension) else {
+                    omitted += 1;
+                    continue;
+                };
+                DxfGeometry::LinearDimension(annotation)
+            }
             SceneGeom::Mesh(_)
             | SceneGeom::AnnotationDot(_)
-            | SceneGeom::AlignedDimension(_)
             | SceneGeom::RadialDimension(_)
             | SceneGeom::AngularDimension(_)
             | SceneGeom::LeaderAnnotation(_) => {
@@ -1811,7 +1850,7 @@ pub fn visible_dxf(
     }
     if entities.is_empty() {
         return Err(
-            "DXF export needs a visible point, curve, or supported planar text annotation.".into(),
+            "DXF export needs a visible point, curve, or supported drawing annotation.".into(),
         );
     }
     Ok((dxf::write_ascii(&entities)?, omitted))
@@ -6479,6 +6518,24 @@ mod tests {
         }
         lengths.sort_unstable_by(f64::total_cmp);
         assert_eq!(lengths, [3.0, 5.0]);
+        let viewport = crate::viewport::ViewportPanel::new();
+        let (exported, omitted) = visible_dxf(&mut d, &viewport.object_visibility).unwrap();
+        assert_eq!(omitted, 0);
+        assert!(exported.contains(
+            "0
+BLOCK_RECORD
+"
+        ));
+        let drawing = mantis_kernel::dxf::read_ascii(exported.as_bytes()).unwrap();
+        assert_eq!(drawing.entities.len(), 2);
+        for entity in drawing.entities {
+            assert_eq!(entity.layer, "Measures");
+            let mantis_kernel::dxf::DxfGeometry::LinearDimension(annotation) = entity.geometry
+            else {
+                panic!("expected a DXF dimension entity");
+            };
+            assert_eq!(annotation.start.x, 10.0);
+        }
         d.undo_pending().unwrap();
         assert_eq!(d.graph, original);
         d.undo_pending().unwrap();
