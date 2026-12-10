@@ -63,6 +63,18 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Change the text of the selected annotation dot.",
     },
     CommandSpec {
+        name: "Text",
+        component: "annotation_planar_text",
+        example: "Text 2 0 0 0 | Section A",
+        help: "Place model-space text aligned to the current construction plane. Supply a height and | followed by the text. Pick the origin or enter XYZ after the height.",
+    },
+    CommandSpec {
+        name: "SetText",
+        component: "",
+        example: "SetText Section B",
+        help: "Change the content of the selected planar text annotation.",
+    },
+    CommandSpec {
         name: "Leader",
         component: "annotation_leader",
         example: "Leader 0 0 0 2 2 0 | Review here",
@@ -938,6 +950,7 @@ const VIEW_COMMANDS: &[CommandSpec] = &[
     CommandSpec { name: "SelNonManifold", component: "", example: "SelNonManifold", help: "Select visible meshes with edges shared by more than two faces." },
     CommandSpec { name: "SelPt", component: "", example: "SelPt", help: "Select visible points." },
     CommandSpec { name: "SelDot", component: "", example: "SelDot", help: "Select visible annotation dots." },
+    CommandSpec { name: "SelText", component: "", example: "SelText", help: "Select visible planar text annotations." },
     CommandSpec {
         name: "Hide", component: "", example: "Hide",
         help: "Hide the selected visible objects in this workspace.",
@@ -1178,6 +1191,33 @@ impl CommandPalette {
         }
         if run && self.open {
             let result = match parse(&self.input) {
+                Ok((spec, _)) if spec.name == "Text" => {
+                    parse_planar_text(&self.input).and_then(|(height, origin, text)| {
+                        if !doc.editable() {
+                            return Err(
+                                "History is read-only; return to the latest block first.".into()
+                            );
+                        }
+                        if let Some(origin) = origin {
+                            let layer = viewport.active_layer(&doc.graph);
+                            place_planar_text(
+                                doc,
+                                height,
+                                origin,
+                                text,
+                                viewport.construction_plane(),
+                                layer,
+                            )
+                        } else {
+                            viewport
+                                .start_planar_text(height, text)
+                                .map(|message| CommandResult {
+                                    selection: selection.clone(),
+                                    message,
+                                })
+                        }
+                    })
+                }
                 Ok((spec, _)) if spec.name == "Leader" && !leader_uses_coordinates(&self.input) => {
                     let text = annotation_arguments(&self.input).unwrap_or("Note");
                     let text = text.trim_start().strip_prefix('|').unwrap_or(text);
@@ -1401,6 +1441,7 @@ impl CommandPalette {
                             | "SelNonManifold"
                             | "SelPt"
                             | "SelDot"
+                            | "SelText"
                     ) =>
                 {
                     viewport
@@ -1719,7 +1760,8 @@ pub fn visible_dxf(
             | SceneGeom::AlignedDimension(_)
             | SceneGeom::RadialDimension(_)
             | SceneGeom::AngularDimension(_)
-            | SceneGeom::LeaderAnnotation(_) => {
+            | SceneGeom::LeaderAnnotation(_)
+            | SceneGeom::PlanarText(_) => {
                 omitted += 1;
                 continue;
             }
@@ -2559,24 +2601,34 @@ fn leader_uses_coordinates(input: &str) -> bool {
     })
 }
 
+enum AnnotationTextKind {
+    Dot,
+    Leader,
+    Planar,
+}
+
 fn execute_annotation_text(
     doc: &mut Document,
     selection: &BTreeSet<NodeId>,
     input: &str,
-    leader: bool,
+    kind: AnnotationTextKind,
 ) -> Result<CommandResult, String> {
-    let (type_name, edit_type, error) = if leader {
-        (
+    let (type_name, edit_type, error) = match kind {
+        AnnotationTextKind::Leader => (
             "annotation_leader",
             "annotation_leader_text",
             "Select one annotation leader to edit its text.",
-        )
-    } else {
-        (
+        ),
+        AnnotationTextKind::Dot => (
             "annotation_dot",
             "annotation_dot_text",
             "Select one annotation dot to edit its text.",
-        )
+        ),
+        AnnotationTextKind::Planar => (
+            "annotation_planar_text",
+            "annotation_planar_text_edit",
+            "Select one planar text annotation to edit.",
+        ),
     };
     let mut selected = selection.iter().copied();
     let Some(id) = selected.next().filter(|_| selected.next().is_none()) else {
@@ -2584,10 +2636,12 @@ fn execute_annotation_text(
     };
     let node = doc.graph.nodes.get(&id).ok_or(error)?;
     let text = annotation_arguments(input).ok_or("Enter the annotation text.")?;
-    let text = if leader {
-        mantis_graph::LeaderAnnotation::validate_text(text)?
-    } else {
-        mantis_graph::AnnotationDot::new(mantis_kernel::Vec3::ZERO, text)?.text
+    let text = match kind {
+        AnnotationTextKind::Leader => mantis_graph::LeaderAnnotation::validate_text(text)?,
+        AnnotationTextKind::Dot => {
+            mantis_graph::AnnotationDot::new(mantis_kernel::Vec3::ZERO, text)?.text
+        }
+        AnnotationTextKind::Planar => mantis_graph::PlanarText::validate_text(text)?,
     };
     let mut recipe = Recipe::default();
     let result = if node.type_name == type_name || node.type_name == edit_type {
@@ -2596,11 +2650,14 @@ fn execute_annotation_text(
         let membership = crate::viewport::layers::membership(&doc.graph, node);
         doc.evaluate();
         let outputs = doc.last_eval.outputs.get(&id).map(Vec::as_slice);
-        let editable = if leader {
-            matches!(outputs, Some([Value::LeaderAnnotation(_)]))
-        } else {
-            matches!(outputs, Some([Value::AnnotationDot(_)]))
-        };
+        let editable = matches!(
+            (kind, outputs),
+            (
+                AnnotationTextKind::Leader,
+                Some([Value::LeaderAnnotation(_)])
+            ) | (AnnotationTextKind::Dot, Some([Value::AnnotationDot(_)]))
+                | (AnnotationTextKind::Planar, Some([Value::PlanarText(_)]))
+        );
         if !editable {
             return Err(error.into());
         }
@@ -2669,6 +2726,68 @@ fn execute_leader(
     Ok(CommandResult {
         selection: BTreeSet::from([id]),
         message: "Placed annotation leader.".into(),
+    })
+}
+
+fn parse_planar_text(input: &str) -> Result<(f64, Option<mantis_kernel::Vec3>, &str), String> {
+    let (position, text) = annotation_arguments(input)
+        .and_then(|arguments| arguments.split_once('|'))
+        .ok_or("Use Text height [X Y Z] | your text.")?;
+    let values = position
+        .split(|ch: char| ch.is_whitespace() || ch == ',')
+        .filter(|token| !token.is_empty())
+        .map(|token| {
+            token
+                .parse::<f64>()
+                .ok()
+                .filter(|value| value.abs() <= 1e9)
+                .ok_or("Text height and coordinates must be finite and within ±1,000,000,000.")
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let (height, origin) = match *values.as_slice() {
+        [height] => (height, None),
+        [height, x, y, z] => (height, Some(mantis_kernel::Vec3::new(x, y, z))),
+        _ => return Err("Use Text height [X Y Z] | your text.".into()),
+    };
+    if height <= 1e-9 {
+        return Err("Text height must be greater than 1e-9 model units.".into());
+    }
+    Ok((height, origin, text))
+}
+
+fn place_planar_text(
+    doc: &mut Document,
+    height: f64,
+    origin: mantis_kernel::Vec3,
+    text: &str,
+    plane: mantis_kernel::Plane,
+    layer: Option<NodeId>,
+) -> Result<CommandResult, String> {
+    let right = plane.x_axis * height;
+    let up = plane.y_axis * height;
+    let text = mantis_graph::PlanarText::new(origin, right, up, text)?;
+    let mut recipe = Recipe::default();
+    let id = recipe.add("annotation_planar_text");
+    recipe.param(id, "text", ParamValue::Text(text.text.to_string()));
+    for (port, (label, vector)) in ["Origin", "Width axis", "Height axis"]
+        .into_iter()
+        .zip([origin, right, up])
+        .enumerate()
+    {
+        recipe.vector(id, port as u16, &[vector.x, vector.y, vector.z], label);
+    }
+    if let Some(layer) = layer {
+        recipe.param(
+            id,
+            crate::viewport::layers::LAYER_MEMBERSHIP,
+            ParamValue::Text(layer.to_hex()),
+        );
+    }
+    recipe.layout(doc);
+    doc.apply_ops(recipe.ops)?;
+    Ok(CommandResult {
+        selection: BTreeSet::from([id]),
+        message: "Placed planar annotation text.".into(),
     })
 }
 
@@ -3013,8 +3132,26 @@ fn execute_with_context(
     if spec.name == "Leader" {
         return execute_leader(doc, input, layer);
     }
-    if matches!(spec.name, "SetDotText" | "SetLeaderText") {
-        return execute_annotation_text(doc, selection, input, spec.name == "SetLeaderText");
+    if spec.name == "Text" {
+        let (height, origin, text) = parse_planar_text(input)?;
+        let origin = origin.ok_or("Enter the text origin or place it in the viewport.")?;
+        return place_planar_text(
+            doc,
+            height,
+            origin,
+            text,
+            construction_plane.unwrap_or_else(mantis_kernel::Plane::world_xy),
+            layer,
+        );
+    }
+    let annotation_kind = match spec.name {
+        "SetDotText" => Some(AnnotationTextKind::Dot),
+        "SetLeaderText" => Some(AnnotationTextKind::Leader),
+        "SetText" => Some(AnnotationTextKind::Planar),
+        _ => None,
+    };
+    if let Some(kind) = annotation_kind {
+        return execute_annotation_text(doc, selection, input, kind);
     }
     if matches!(spec.name, "DimRadius" | "DimDiameter") {
         return execute_radial_dimension(doc, selection, &args, spec.name == "DimDiameter", layer);
@@ -4970,6 +5107,52 @@ mod tests {
             first(&mut document, &edited),
             expected(moved_anchor, "Only the copy")
         );
+    }
+
+    #[test]
+    fn planar_text_follows_the_construction_plane_and_edits_copies_independently() {
+        let mut document = doc();
+        let empty = BTreeSet::new();
+        assert!(execute(&mut document, &empty, "Text 0 1 2 3 | Invalid").is_err());
+        assert!(document.graph.nodes.is_empty());
+        let plane = mantis_kernel::Plane {
+            origin: Vec3::new(3.0, 4.0, 5.0),
+            x_axis: Vec3::Y,
+            y_axis: Vec3::Z,
+        };
+        let original = execute_viewport_command(
+            &mut document,
+            &empty,
+            "Text 2 1 2 3 | 검토 | A",
+            plane,
+            None,
+        )
+        .unwrap()
+        .selection;
+        let Value::PlanarText(text) = first(&mut document, &original) else {
+            panic!("expected planar text");
+        };
+        assert_eq!(text.origin, Vec3::new(1.0, 2.0, 3.0));
+        assert_eq!(text.right, Vec3::Y * 2.0);
+        assert_eq!(text.up, Vec3::Z * 2.0);
+        assert_eq!(&*text.text, "검토 | A");
+        let copy = run(&mut document, &original, "Copy 4 0 0");
+        let edit = run(&mut document, &copy, "SetText 검사 완료");
+        let Value::PlanarText(changed) = first(&mut document, &edit) else {
+            panic!("expected edited planar text");
+        };
+        assert_eq!(changed.origin, text.origin + Vec3::X * 4.0);
+        assert_eq!(changed.up, text.up);
+        assert_eq!(&*changed.text, "검사 완료");
+        assert_eq!(
+            first(&mut document, &original),
+            Value::PlanarText(text.clone())
+        );
+        document.undo_pending().unwrap();
+        let Value::PlanarText(copied) = first(&mut document, &copy) else {
+            panic!("expected original copy");
+        };
+        assert_eq!(copied.text, text.text);
     }
 
     #[test]
@@ -7442,6 +7625,7 @@ mod tests {
                 }
                 "SetPt" | "Align" => run(&mut d, &BTreeSet::new(), "Point 2 3 4"),
                 "SetDotText" => run(&mut d, &BTreeSet::new(), "Dot 0 0 0 Initial note"),
+                "SetText" => run(&mut d, &BTreeSet::new(), "Text 2 0 0 0 | Initial text"),
                 "SetLeaderText" => run(
                     &mut d,
                     &BTreeSet::new(),

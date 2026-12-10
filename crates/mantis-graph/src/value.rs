@@ -190,6 +190,7 @@ pub enum Value {
     RadialDimension(crate::RadialDimension),
     AngularDimension(crate::AngularDimension),
     LeaderAnnotation(crate::LeaderAnnotation),
+    PlanarText(crate::PlanarText),
     List(Vec<Value>),
 }
 
@@ -209,6 +210,7 @@ pub enum ValueKind {
     RadialDimension,
     AngularDimension,
     LeaderAnnotation,
+    PlanarText,
 }
 
 impl Value {
@@ -227,6 +229,7 @@ impl Value {
             (Value::RadialDimension(_), ValueKind::RadialDimension) => true,
             (Value::AngularDimension(_), ValueKind::AngularDimension) => true,
             (Value::LeaderAnnotation(_), ValueKind::LeaderAnnotation) => true,
+            (Value::PlanarText(_), ValueKind::PlanarText) => true,
             // Grasshopper-style implicit coercions the `as_*` helpers implement:
             // a point stands in for a world-XY plane at that origin, and a
             // number stands in for a bool (0 = false). Kept in lockstep with
@@ -310,6 +313,10 @@ impl Value {
                     .collect();
                 BBox::from_points(&points)
             }
+            Value::PlanarText(text) => {
+                let points = text.layout_corners().map(point_in_frame);
+                BBox::from_points(&points)
+            }
             Value::Plane(plane) => BBox::from_points([&point_in_frame(plane.origin)]),
             Value::Curve(curve) => match coordinates {
                 Some(matrix) => curve.transformed(matrix).bbox(),
@@ -361,6 +368,7 @@ impl Value {
             ),
             Value::List(l) => format!("List [{}]", l.len()),
             Value::LeaderAnnotation(leader) => format!("Leader: {}", leader.text),
+            Value::PlanarText(text) => format!("Text: {}", text.text),
         }
     }
 }

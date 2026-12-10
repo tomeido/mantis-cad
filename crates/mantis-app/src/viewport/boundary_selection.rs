@@ -314,6 +314,14 @@ fn geometry_coverage(
             .filter_map(|segment| projected_segment(projection, segment))
             .map(|segment| boundary.segment(segment))
             .reduce(Coverage::combine),
+        SceneGeom::PlanarText(text) => {
+            let [a, b, c, d] = text.layout_corners();
+            [[a, b, c], [a, c, d]]
+                .into_iter()
+                .filter_map(|triangle| clipped_face(projection, triangle))
+                .map(|polygon| boundary.filled_polygon(&polygon))
+                .reduce(Coverage::combine)
+        }
         SceneGeom::Mesh(mesh) => mesh
             .indices
             .iter()

@@ -200,6 +200,11 @@ pub enum GeometryDetails {
         angle_degrees: Option<f64>,
         bounds: Option<Bounds3>,
     },
+    PlanarText {
+        text: String,
+        height: Option<f64>,
+        bounds: Option<Bounds3>,
+    },
     LeaderAnnotation {
         points: usize,
         text: String,
@@ -230,6 +235,7 @@ impl GeometryDetails {
             GeometryDetails::RadialDimension { .. } => "radial_dimension",
             GeometryDetails::AngularDimension { .. } => "angular_dimension",
             GeometryDetails::LeaderAnnotation { .. } => "leader_annotation",
+            GeometryDetails::PlanarText { .. } => "planar_text",
             GeometryDetails::Curve { .. } => "curve",
             GeometryDetails::Mesh { .. } => "mesh",
         }
@@ -247,6 +253,7 @@ impl GeometryDetails {
             | GeometryDetails::RadialDimension { bounds, .. }
             | GeometryDetails::AngularDimension { bounds, .. }
             | GeometryDetails::LeaderAnnotation { bounds, .. }
+            | GeometryDetails::PlanarText { bounds, .. }
             | GeometryDetails::Mesh { bounds, .. } => *bounds,
         }
     }
@@ -264,7 +271,8 @@ impl GeometryDetails {
                 angle_degrees,
                 bounds,
             } => angle_degrees.is_some() && bounds.is_some(),
-            GeometryDetails::LeaderAnnotation { bounds, .. } => bounds.is_some(),
+            GeometryDetails::LeaderAnnotation { bounds, .. }
+            | GeometryDetails::PlanarText { bounds, .. } => bounds.is_some(),
             GeometryDetails::Mesh {
                 vertices,
                 surface_area,
@@ -741,6 +749,7 @@ fn component_may_output_geometry(node: &Node, registry: &Registry) -> bool {
                 | ValueKind::RadialDimension
                 | ValueKind::AngularDimension
                 | ValueKind::LeaderAnnotation
+                | ValueKind::PlanarText
         )
     })
 }
@@ -837,6 +846,24 @@ fn collect_geometry_value(
                 details: GeometryDetails::AngularDimension {
                     angle_degrees: finite(dimension.radians().to_degrees()),
                     bounds: Bounds3::from_bbox(dimension.bounds()),
+                },
+            })
+        }
+        Value::PlanarText(text) => {
+            let mut hasher = Sha256::new();
+            hasher.update(b"mantis-planar-text-v1");
+            for vector in [text.origin, text.right, text.up] {
+                hash_vec3(&mut hasher, vector);
+            }
+            hasher.update(text.text.as_bytes());
+            Some(GeometryObject {
+                id: id(),
+                node_type: node_type.to_string(),
+                fingerprint: finish_hex(hasher),
+                details: GeometryDetails::PlanarText {
+                    text: text.text.to_string(),
+                    height: finite(text.up.length()),
+                    bounds: Bounds3::from_bbox(text.bounds()),
                 },
             })
         }
@@ -946,7 +973,8 @@ fn summarize_geometry(objects: &[GeometryObject]) -> GeometrySummary {
             }
             GeometryDetails::RadialDimension { .. }
             | GeometryDetails::AngularDimension { .. }
-            | GeometryDetails::LeaderAnnotation { .. } => annotation_count += 1,
+            | GeometryDetails::LeaderAnnotation { .. }
+            | GeometryDetails::PlanarText { .. } => annotation_count += 1,
             GeometryDetails::Curve { length, .. } => {
                 curve_count += 1;
                 accumulate_optional(&mut curve_length, *length);

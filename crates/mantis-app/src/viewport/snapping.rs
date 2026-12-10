@@ -240,6 +240,7 @@ fn endpoint_targets(items: &[SceneItem]) -> Vec<SnapTarget> {
             SceneGeom::LeaderAnnotation(leader) => {
                 leader.points().iter().copied().for_each(&mut add)
             }
+            SceneGeom::PlanarText(text) => add(text.origin),
             SceneGeom::Curve(curve) => visit_endpoints(curve, &mut add),
             SceneGeom::Mesh(_) => {}
         }

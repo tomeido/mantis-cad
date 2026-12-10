@@ -436,6 +436,7 @@ pub enum SceneGeom {
     RadialDimension(mantis_graph::RadialDimension),
     AngularDimension(mantis_graph::AngularDimension),
     LeaderAnnotation(mantis_graph::LeaderAnnotation),
+    PlanarText(mantis_graph::PlanarText),
 }
 
 impl SceneGeom {
@@ -449,6 +450,7 @@ impl SceneGeom {
             Self::RadialDimension(dimension) => dimension.bounds(),
             Self::AngularDimension(dimension) => dimension.bounds(),
             Self::LeaderAnnotation(leader) => leader.bounds(),
+            Self::PlanarText(text) => text.bounds(),
         }
     }
 }
@@ -610,7 +612,8 @@ pub fn pick_scene(
             | SceneGeom::AlignedDimension(_)
             | SceneGeom::RadialDimension(_)
             | SceneGeom::AngularDimension(_)
-            | SceneGeom::LeaderAnnotation(_) => {}
+            | SceneGeom::LeaderAnnotation(_)
+            | SceneGeom::PlanarText(_) => {}
             SceneGeom::Curve(curve) => {
                 let mut points = viewport_curve_points(curve);
                 if curve.is_closed() {
@@ -835,6 +838,11 @@ fn collect_value(node: NodeId, locked: bool, v: &Value, items: &mut Vec<SceneIte
             geom: SceneGeom::LeaderAnnotation(leader.clone()),
             locked,
         }),
+        Value::PlanarText(text) => items.push(SceneItem {
+            node,
+            geom: SceneGeom::PlanarText(text.clone()),
+            locked,
+        }),
         Value::List(l) if depth < 8 => {
             for e in l {
                 collect_value(node, locked, e, items, depth + 1);
@@ -863,6 +871,7 @@ pub fn scene_byte_size(items: &[SceneItem]) -> usize {
             SceneGeom::RadialDimension(_) => 73,
             SceneGeom::AngularDimension(_) => 96,
             SceneGeom::LeaderAnnotation(leader) => 24 * leader.points().len() + leader.text.len(),
+            SceneGeom::PlanarText(text) => 72 + text.text.len(),
         })
         .sum()
 }
@@ -1103,6 +1112,7 @@ fn build_batches(
                 stats.bbox = stats.bbox.union(dimension.bounds())
             }
             SceneGeom::LeaderAnnotation(leader) => stats.bbox = stats.bbox.union(leader.bounds()),
+            SceneGeom::PlanarText(text) => stats.bbox = stats.bbox.union(text.bounds()),
         }
     }
 
@@ -1845,6 +1855,7 @@ impl ViewportPanel {
                 ("SelClosedCrv", SceneGeom::Curve(curve)) => curve.is_closed(),
                 ("SelMesh", SceneGeom::Mesh(_)) | ("SelPt", SceneGeom::Point(_)) => true,
                 ("SelDot", SceneGeom::AnnotationDot(_)) => true,
+                ("SelText", SceneGeom::PlanarText(_)) => true,
                 _ => false,
             })
             .map(|item| item.node)
@@ -1875,6 +1886,9 @@ impl ViewportPanel {
                 SceneGeom::AngularDimension(dimension) => !dimension.arc().has_valid_structure(),
                 SceneGeom::LeaderAnnotation(leader) => {
                     leader.points().iter().any(|point| !point.is_finite())
+                }
+                SceneGeom::PlanarText(text) => {
+                    text.layout_corners().iter().any(|point| !point.is_finite())
                 }
                 SceneGeom::AlignedDimension(dimension) => !dimension.is_valid(),
                 SceneGeom::Curve(curve) => !curve.has_valid_structure(),
@@ -2776,6 +2790,13 @@ impl ViewportPanel {
         };
         self.drawing.prepare_angular_dimension(source);
         Ok(message.into())
+    }
+
+    pub(crate) fn start_planar_text(&mut self, height: f64, text: &str) -> Result<String, String> {
+        let text = mantis_graph::PlanarText::validate_text(text)?;
+        self.cancel_drawing();
+        self.drawing.prepare_planar_text(height, text);
+        Ok("Pick the text origin.".into())
     }
 
     pub(crate) fn start_leader(&mut self, editable: bool, text: &str) -> Result<String, String> {

@@ -80,6 +80,7 @@ pub(super) enum Tool {
     RadialDimension,
     AngularDimension,
     Leader,
+    PlanarText,
     Move,
     Copy,
     Rotate,
@@ -128,6 +129,11 @@ pub enum Draw {
     AngularDimension([Vec3; 4]),
     Leader {
         points: Vec<Vec3>,
+        text: Arc<str>,
+    },
+    PlanarText {
+        origin: Vec3,
+        height: f64,
         text: Arc<str>,
     },
     CurveAngle {
@@ -244,6 +250,11 @@ impl Draw {
                 }
                 command
             }
+            Self::PlanarText {
+                origin: Vec3 { x, y, z },
+                height,
+                text,
+            } => format!("Text {height} {x} {y} {z} | {text}"),
             Self::Leader { points, text } => {
                 let mut command = String::from("Leader");
                 for Vec3 { x, y, z } in points {
@@ -380,6 +391,7 @@ pub(super) struct Drawing {
     dimension_axis: Option<DimensionAxis>,
     angle_source: Option<AngleSource>,
     leader_text: Option<Arc<str>>,
+    planar_text: Option<(f64, Arc<str>)>,
 }
 
 struct CurveDimensionReference {
@@ -431,6 +443,11 @@ pub(super) enum SnapPreview {
 }
 
 impl Drawing {
+    pub(super) fn prepare_planar_text(&mut self, height: f64, text: Arc<str>) {
+        self.tool = Tool::PlanarText;
+        self.planar_text = Some((height, text));
+    }
+
     pub(super) fn prepare_leader(&mut self, text: Arc<str>) {
         self.tool = Tool::Leader;
         self.leader_text = Some(text);
@@ -478,6 +495,7 @@ impl Drawing {
                         | Tool::RadialDimension
                         | Tool::AngularDimension
                         | Tool::Leader
+                        | Tool::PlanarText
                 ))
         {
             self.cancel();
@@ -506,6 +524,7 @@ impl Drawing {
             Tool::RadialDimension => "DimRadius",
             Tool::AngularDimension => "DimAngle",
             Tool::Leader => "Leader",
+            Tool::PlanarText => "Text",
             Tool::Move => "Move",
             Tool::Copy => "Copy",
             Tool::Rotate => "Rotate",
@@ -547,6 +566,7 @@ impl Drawing {
             self.dimension_axis = None;
             self.angle_source = None;
             self.leader_text = None;
+            self.planar_text = None;
             if self.tool.transforms_objects() {
                 self.transform_sources.extend(
                     items
@@ -732,6 +752,7 @@ impl Drawing {
         match (self.tool, self.points.is_empty()) {
             (Tool::Point, _) => "Click a point · Esc cancel",
             (Tool::Leader, true) => "Click the leader arrow point · Esc cancel",
+            (Tool::PlanarText, _) => "Click the text origin · Esc cancel",
             (Tool::Leader, false) => "Click leader vertices · Enter finish · Esc cancel",
             (Tool::Line, true) => "Click the line start · Esc cancel",
             (Tool::Line, false) => "Click the line end · Esc cancel",
@@ -804,6 +825,7 @@ impl Drawing {
         self.dimension_axis = None;
         self.angle_source = None;
         self.leader_text = None;
+        self.planar_text = None;
     }
 
     pub fn accept_transform(&mut self, scene: &[SceneItem]) -> Result<(), &'static str> {
@@ -885,6 +907,17 @@ impl Drawing {
                 }
             }
             (Tool::Point, _) => Draw::Point(point),
+            (Tool::PlanarText, _) => {
+                let (height, text) = self
+                    .planar_text
+                    .as_ref()
+                    .ok_or("Enter the annotation text.")?;
+                Draw::PlanarText {
+                    origin: point,
+                    height: *height,
+                    text: Arc::clone(text),
+                }
+            }
             (Tool::SetPoint, _) => Draw::SetCoordinates {
                 sources: self.transform_sources.clone(),
                 axes: self.coordinate_axes,
@@ -1283,6 +1316,16 @@ impl Drawing {
             };
             if let Ok(dimension) = dimension {
                 annotation::paint_dimension(dimension, project, painter, color);
+            }
+        }
+        if let Some((height, text)) = self.planar_text.as_ref() {
+            if let Ok(annotation) = mantis_graph::PlanarText::new(
+                point,
+                plane.x_axis * *height,
+                plane.y_axis * *height,
+                text,
+            ) {
+                annotation::paint_planar_text(&annotation, project, painter, color);
             }
         }
         let points: Vec<Vec3> = match (self.tool, start) {
