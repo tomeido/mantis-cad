@@ -33,7 +33,7 @@ mod rebuild;
 mod reduce_polyline;
 #[path = "curve_trim.rs"]
 mod trim;
-pub use intersection::{curve_intersections, CurveIntersection};
+pub use intersection::{curve_intersections, CurveIntersection, IntersectingLines};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Curve {
