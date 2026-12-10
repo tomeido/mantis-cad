@@ -69,10 +69,8 @@ jobs:
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/selfhost"
-          printf '%s
-' "$EXPECTED_REVISION" > source.sha
-          printf '%s
-' "$EXPECTED_VERSION" > version.txt
+          printf '%s\n' "$EXPECTED_REVISION" > source.sha
+          printf '%s\n' "$EXPECTED_VERSION" > version.txt
           find dist release -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
           sha256sum source.sha version.txt >> SHA256SUMS
 
