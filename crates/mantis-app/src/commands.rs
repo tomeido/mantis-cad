@@ -235,6 +235,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Remove an interior curve knot at a normalized parameter. Set a model-unit tolerance and add Copy to show the original.",
     },
     CommandSpec {
+        name: "RemoveMultiKnot",
+        component: "remove_multiple_curve_knots",
+        example: "RemoveMultiKnot",
+        help: "Remove repeated interior knots within a total tolerance. Add Full to include fully multiple knots and Copy to show the original.",
+    },
+    CommandSpec {
         name: "SetControlPoint",
         component: "edit_curve_control_point",
         example: "SetControlPoint 2 4 1 0",
@@ -5601,6 +5607,7 @@ fn execute_with_context(
             | "ReducePolyline"
             | "InsertKnot"
             | "RemoveKnot"
+            | "RemoveMultiKnot"
             | "FitCrv"
     ) && args
         .last()
@@ -5646,6 +5653,19 @@ fn execute_with_context(
         && args
             .first()
             .is_some_and(|value| value.eq_ignore_ascii_case("3point"));
+    let mut remove_fully_multiple = false;
+    if spec.name == "RemoveMultiKnot" {
+        match args.last().map(|arg| arg.to_ascii_lowercase()).as_deref() {
+            Some("full" | "removefullymultipleknots=yes") => {
+                remove_fully_multiple = true;
+                args.pop();
+            }
+            Some("removefullymultipleknots=no") => {
+                args.pop();
+            }
+            _ => {}
+        }
+    }
     let arity = |allowed: &[usize]| -> Result<(), String> {
         if allowed.contains(&args.len()) {
             Ok(())
@@ -6126,6 +6146,7 @@ fn execute_with_context(
         "Smooth" => arity(&[0, 1, 2])?,
         "ReducePolyline" | "InsertKnot" => arity(&[1])?,
         "RemoveKnot" => arity(&[1, 2])?,
+        "RemoveMultiKnot" => arity(&[0, 1])?,
         "OffsetMesh" => arity(&[1, 2, 3])?,
         "PlanarSrf" => arity(&[0, 1])?,
         "Cap" | "FillMeshHoles" => arity(&[0, 1])?,
@@ -6671,6 +6692,7 @@ fn execute_with_context(
             | "ReducePolyline"
             | "InsertKnot"
             | "RemoveKnot"
+            | "RemoveMultiKnot"
             | "FitCrv"
             | "Mirror"
             | "Flip"
@@ -7080,6 +7102,21 @@ fn execute_with_context(
                 recipe.number(id, 1, nums[0], "knot parameter");
                 if let Some(&tolerance) = nums.get(1) {
                     recipe.number(id, 2, tolerance, "removal tolerance");
+                }
+            }
+            "RemoveMultiKnot" => {
+                if let Some(&tolerance) = nums.first() {
+                    recipe.number(id, 1, tolerance, "removal tolerance");
+                }
+                if remove_fully_multiple {
+                    let toggle = recipe.add("bool_toggle");
+                    recipe.param(toggle, "value", ParamValue::Bool(true));
+                    recipe.param(
+                        toggle,
+                        "label",
+                        ParamValue::Text("Remove fully multiple knots".into()),
+                    );
+                    recipe.wire(toggle, id, 2);
                 }
             }
             "SetControlPoint" => {
@@ -7560,6 +7597,7 @@ fn execute_with_context(
         "ReducePolyline",
         "InsertKnot",
         "RemoveKnot",
+        "RemoveMultiKnot",
         "FitCrv",
         "Mirror",
         "ProjectToCPlane",
@@ -12175,6 +12213,11 @@ BLOCK_RECORD
                     "Polyline 0 0 0 1 0.02 0 2 0 0 2 2 0",
                 ),
                 "RemoveKnot" => run(&mut d, &BTreeSet::new(), "Polyline 0 0 0 2 0 0 4 0 0"),
+                "RemoveMultiKnot" => {
+                    let cubic = run(&mut d, &BTreeSet::new(), "Curve 0 0 0 1 3 0 4 2 0 5 0 0");
+                    let inserted = run(&mut d, &cubic, "InsertKnot 0.5");
+                    run(&mut d, &inserted, "InsertKnot 0.5")
+                }
                 "InsertKnot" | "SetControlPoint" => {
                     run(&mut d, &BTreeSet::new(), "Line 0 0 0 4 0 0")
                 }

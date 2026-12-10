@@ -135,6 +135,7 @@ const FROZEN_TYPE_NAMES: &[&str] = &[
     "reduce_polyline",
     "insert_curve_knot",
     "remove_curve_knot",
+    "remove_multiple_curve_knots",
     "block_definition",
     "block_instance",
     "explode_curves",
