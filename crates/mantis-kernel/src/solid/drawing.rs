@@ -1,4 +1,8 @@
-//! Orthographic feature curves with depth clipping against triangle faces.
+//! Orthographic and perspective feature curves clipped against triangle faces.
+
+mod projection;
+pub use projection::DrawingPerspective;
+use projection::Projection;
 
 use super::{edges::feature_segments, tolerance_valid, welded_mesh, Weld, MAX_FRAGMENTS};
 use crate::{BBox, Curve, Mesh, Plane, Vec3};
@@ -199,7 +203,13 @@ pub fn mesh_make_2d(
     offset: Vec3,
     tolerance: f64,
 ) -> Result<Vec<Curve>, String> {
-    mesh_drawing(meshes, plane, offset, tolerance, false)
+    mesh_drawing(
+        meshes,
+        Projection::Parallel(plane),
+        offset,
+        tolerance,
+        false,
+    )
 }
 
 /// Project occluded feature edges to world XY. Exclude spans drawn as visible
@@ -210,7 +220,25 @@ pub fn mesh_make_2d_hidden(
     offset: Vec3,
     tolerance: f64,
 ) -> Result<Vec<Curve>, String> {
-    mesh_drawing(meshes, plane, offset, tolerance, true)
+    mesh_drawing(meshes, Projection::Parallel(plane), offset, tolerance, true)
+}
+
+/// Project along sight lines from a perspective eye. Clip geometry at the near
+/// plane and place the image on world XY at the supplied drawing offset.
+pub fn mesh_make_2d_perspective(
+    meshes: &[&Mesh],
+    camera: DrawingPerspective,
+    offset: Vec3,
+    hidden: bool,
+    tolerance: f64,
+) -> Result<Vec<Curve>, String> {
+    mesh_drawing(
+        meshes,
+        Projection::Perspective(camera),
+        offset,
+        tolerance,
+        hidden,
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -283,19 +311,31 @@ pub fn mesh_make_2d_layout(
     ];
     let mut result = std::array::from_fn(|_| Vec::new());
     for ((plane, offset), lines) in placements.into_iter().zip(&mut result) {
-        *lines = mesh_drawing(meshes, plane, origin + offset, tolerance, hidden)?;
+        *lines = mesh_drawing(
+            meshes,
+            Projection::Parallel(plane),
+            origin + offset,
+            tolerance,
+            hidden,
+        )?;
     }
     Ok(result)
 }
 
 fn mesh_drawing(
     meshes: &[&Mesh],
-    plane: Plane,
+    projection: Projection,
     offset: Vec3,
     tolerance: f64,
     want_hidden: bool,
 ) -> Result<Vec<Curve>, String> {
     tolerance_valid(tolerance)?;
+    if !projection.is_valid() {
+        return Err(
+            "Make2D perspective needs a positive near plane and a finite focus distance".into(),
+        );
+    }
+    let plane = projection.frame();
     if !plane.origin.is_finite()
         || !plane.x_axis.is_finite()
         || !plane.y_axis.is_finite()
@@ -319,31 +359,37 @@ fn mesh_drawing(
         ));
     }
     let normal = plane.normal();
-    let project = |point: Vec3| {
-        let relative = point - plane.origin;
-        Vec3::new(
-            relative.dot(plane.x_axis),
-            relative.dot(plane.y_axis),
-            relative.dot(normal),
-        )
-    };
+    let local = |point| projection.local(point, normal);
     let mut segments = Vec::new();
     let mut faces = Vec::new();
     for input in meshes {
         let mesh = welded_mesh(input, tolerance, false, MAX_TRIANGLES)?;
-        let projected: Vec<_> = mesh.positions.iter().copied().map(project).collect();
-        if projected.iter().any(|point| !point.is_finite()) {
+        let vertices: Vec<_> = mesh.positions.iter().copied().map(local).collect();
+        if vertices.iter().any(|point| !point.is_finite()) {
             return Err("Make2D projection contains non-finite coordinates".into());
         }
-        segments.extend(
-            feature_segments(&mesh, false, Some(normal))
-                .into_iter()
-                .map(|segment| segment.map(project))
-                .filter(|[a, b]| flat(*b - *a).length() > tolerance),
-        );
-        faces.extend(mesh.indices.iter().filter_map(|indices| {
-            ProjectedFace::new(indices.map(|id| projected[id as usize]), tolerance)
-        }));
+        for segment in feature_segments(&mesh, false, Some(projection.observer(normal))) {
+            if let Some([a, b]) = projection.segment(segment.map(local)) {
+                if !a.is_finite() || !b.is_finite() {
+                    return Err("Make2D projection contains non-finite coordinates".into());
+                }
+                if flat(b - a).length() > tolerance {
+                    segments.push([a, b]);
+                }
+            }
+        }
+        for triangle in &mesh.indices {
+            let (polygon, count) = projection.triangle(triangle.map(|id| vertices[id as usize]));
+            if polygon[..count].iter().any(|point| !point.is_finite()) {
+                return Err("Make2D projection contains non-finite coordinates".into());
+            }
+            for pair in polygon[1..count.max(1)].windows(2) {
+                faces.extend(ProjectedFace::new(
+                    [polygon[0], pair[0], pair[1]],
+                    tolerance,
+                ));
+            }
+        }
     }
     if segments.len().saturating_mul(faces.len()) > MAX_EDGE_FACE_PAIRS {
         return Err("Make2D exceeded the visibility work limit. Reduce mesh resolution.".into());
@@ -354,11 +400,10 @@ fn mesh_drawing(
     let mut covered = Vec::new();
     for [a, b] in segments {
         let bounds = BBox::from_points(&[a, b]);
-        covered.extend(
-            faces
-                .iter()
-                .filter_map(|face| face.hidden_interval([a, b], bounds, tolerance)),
-        );
+        covered.extend(faces.iter().filter_map(|face| {
+            let depth_tolerance = projection.depth_tolerance(face.bounds, bounds, tolerance);
+            face.hidden_interval([a, b], bounds, depth_tolerance)
+        }));
         merge_intervals(&mut covered);
         let minimum = tolerance / flat(b - a).length();
         let project_span = |span: [f64; 2]| span.map(|t| flat(a.lerp(b, t)) + offset);
@@ -474,6 +519,70 @@ mod tests {
         assert_eq!(lower_top.min, Vec3::new(10.0, 16.5, 0.0));
         assert_eq!(lower_top.max, Vec3::new(12.0, 19.5, 0.0));
         assert!((lower_iso.min.x - 12.5).abs() < 1e-10 && (lower_iso.max.y - 19.5).abs() < 1e-10);
+    }
+
+    #[test]
+    fn perspective_projects_smaller_at_depth_and_conceals_with_reciprocal_depth() {
+        let panel = |origin, width, height| Mesh {
+            positions: [
+                Vec3::ZERO,
+                Vec3::X * width,
+                Vec3::new(width, height, 0.0),
+                Vec3::Y * height,
+            ]
+            .map(|point| point + origin)
+            .to_vec(),
+            indices: vec![[0, 1, 2], [0, 2, 3]],
+            normals: vec![],
+        };
+        let camera = DrawingPerspective {
+            frame: Plane::world_xy(),
+            focus: 10.0,
+            near: 0.05,
+        };
+        let farther = panel(Vec3::new(0.0, 0.0, -20.0), 6.0, 2.0);
+        let farther_lines =
+            mesh_make_2d_perspective(&[&farther], camera, Vec3::ZERO, false, 1e-7).unwrap();
+        let far_bounds = farther_lines
+            .iter()
+            .fold(BBox::EMPTY, |bounds, edge| bounds.union(edge.bbox()));
+        assert_eq!(far_bounds.max, Vec3::new(3.0, 1.0, 0.0));
+        let rear = panel(Vec3::new(0.0, 0.0, -10.0), 6.0, 2.0);
+        let front = panel(Vec3::new(1.0, -0.5, -5.0), 1.0, 1.0);
+        let hidden =
+            mesh_make_2d_perspective(&[&rear, &front], camera, Vec3::ZERO, true, 1e-7).unwrap();
+        assert_eq!(hidden.len(), 1);
+        assert_eq!(hidden[0].bbox().min, Vec3::new(2.0, 0.0, 0.0));
+        assert_eq!(hidden[0].bbox().max, Vec3::new(4.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn perspective_clips_crossing_edges_before_dividing_by_depth() {
+        let camera = DrawingPerspective {
+            frame: Plane::world_xy(),
+            focus: 2.0,
+            near: 1.0,
+        };
+        let panel = Mesh {
+            positions: vec![
+                Vec3::new(0.0, 1.0, 1.0),
+                Vec3::new(1.0, 0.0, -2.0),
+                Vec3::new(-1.0, 0.0, -2.0),
+            ],
+            indices: vec![[0, 1, 2]],
+            normals: vec![],
+        };
+        let lines = mesh_make_2d_perspective(&[&panel], camera, Vec3::ZERO, false, 1e-7).unwrap();
+        assert_eq!(lines.len(), 3);
+        assert!(lines
+            .iter()
+            .all(|edge| edge.length() > 0.0 && edge.length().is_finite()));
+        let bounds = lines
+            .iter()
+            .fold(BBox::EMPTY, |bounds, edge| bounds.union(edge.bbox()));
+        assert!((bounds.max.x - 4.0 / 3.0).abs() < 1e-12);
+        assert!((bounds.max.y - 2.0 / 3.0).abs() < 1e-12);
+        assert_eq!(bounds.max.z, 0.0);
     }
 
     #[test]
