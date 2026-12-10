@@ -1,0 +1,85 @@
+name: Self-hosted subpath build artifacts
+
+on:
+  push:
+    branches: [codex/selfhost-subpath-release-builds]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build self-hosted 0.2.${{ matrix.version }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: 229
+            revision: 41fa1226d5e5acf2a993cac5b329a3f6d352f5df
+          - version: 230
+            revision: ad68403c0b2b8e8d737cebe6fe85c292649a5ec9
+          - version: 231
+            revision: a6eefd4d2a8571b4164bf668d113b1f94dad3bff
+          - version: 232
+            revision: 9696304ccc01619d4c0457d64e12d264b5563b3f
+    env:
+      EXPECTED_REVISION: ${{ matrix.revision }}
+      EXPECTED_VERSION: 0.2.${{ matrix.version }}
+      TRUNK_VERSION: 0.21.14
+      MANTIS_WEB_BASE_PATH: /mantis
+      CARGO_BUILD_JOBS: 2
+    steps:
+      - name: Check out exact candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+
+      - name: Verify source and workspace version
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_REVISION"
+          test "$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')" = "$EXPECTED_VERSION"
+          install -d "$RUNNER_TEMP/selfhost/release" "$RUNNER_TEMP/selfhost/dist"
+
+      - name: Build Linux server and tools for Debian bookworm
+        run: |
+          set -euo pipefail
+          docker run --rm             --user "$(id -u):$(id -g)"             --mount "type=bind,source=$GITHUB_WORKSPACE,target=/src,readonly"             --mount "type=bind,source=$RUNNER_TEMP/selfhost/release,target=/out"             --workdir /src             --env CARGO_HOME=/tmp/cargo             --env CARGO_TARGET_DIR=/tmp/target             --env RUSTUP_TOOLCHAIN=1.96.0             --env CARGO_BUILD_JOBS             --env "MANTIS_GIT_SHA=$EXPECTED_REVISION"             rust:1.96.0-bookworm@sha256:5e2214abe154fe26e39f64488952e5c991eeed1d6d6da7cc8381ae83927f0cfc             bash -euo pipefail -c '
+              cargo build --locked --release -p mantis-server -p mantis-admin -p mantis-cli
+              for binary in mantis-server mantis-admin mantis-cli; do
+                install -m 0755 "/tmp/target/release/$binary" "/out/$binary"
+              done
+              /out/mantis-cli --version
+            '
+
+      - name: Build self-hosted web bundle at /mantis
+        working-directory: crates/mantis-app
+        run: |
+          set -euo pipefail
+          rustup show active-toolchain
+          cargo install --locked --version "$TRUNK_VERSION" trunk
+          MANTIS_GIT_SHA="$EXPECTED_REVISION" trunk build index.html --release --locked             --dist "$RUNNER_TEMP/selfhost/dist" --public-url /mantis/
+          cp ../../LICENSE ../../crates/mantis-kernel/THIRD_PARTY_LICENSES.md "$RUNNER_TEMP/selfhost/dist/"
+          test -s "$RUNNER_TEMP/selfhost/dist/index.html"
+
+      - name: Record source and checksums
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/selfhost"
+          printf '%s
+' "$EXPECTED_REVISION" > source.sha
+          printf '%s
+' "$EXPECTED_VERSION" > version.txt
+          find dist release -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+          sha256sum source.sha version.txt >> SHA256SUMS
+
+      - name: Upload candidate bytes
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: selfhost-v0.2.${{ matrix.version }}
+          path: ${{ runner.temp }}/selfhost/
+          if-no-files-found: error
+          retention-days: 3
