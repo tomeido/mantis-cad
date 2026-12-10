@@ -1,5 +1,68 @@
 use mantis_kernel::{BBox, Curve, Plane, Vec3};
 use std::f64::consts::TAU;
+use std::sync::Arc;
+
+pub(crate) fn annotation_text(text: &str) -> Option<Arc<str>> {
+    let trimmed = text.trim();
+    (!trimmed.is_empty()
+        && trimmed.chars().count() <= 160
+        && trimmed.chars().all(|ch| !ch.is_control() || ch == '\n'))
+    .then(|| Arc::from(trimmed))
+}
+
+pub const MAX_LEADER_POINTS: usize = 32;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LeaderAnnotation {
+    points: Arc<[Vec3]>,
+    pub text: Arc<str>,
+}
+
+impl LeaderAnnotation {
+    pub fn new(points: Vec<Vec3>, text: &str) -> Result<Self, &'static str> {
+        if !(2..=MAX_LEADER_POINTS).contains(&points.len()) {
+            return Err("A leader needs between 2 and 32 points.");
+        }
+        if points.iter().any(|point| !point.is_finite()) {
+            return Err("Leader coordinates must be finite.");
+        }
+        if points.windows(2).any(|pair| {
+            let length = pair[0].distance(pair[1]);
+            !length.is_finite() || length <= 1e-9
+        }) {
+            return Err("Consecutive leader points must be distinct.");
+        }
+        let text = Self::validate_text(text)?;
+        Ok(Self {
+            points: points.into(),
+            text,
+        })
+    }
+
+    pub fn points(&self) -> &[Vec3] {
+        &self.points
+    }
+
+    pub fn with_text(&self, text: &str) -> Result<Self, &'static str> {
+        let text = Self::validate_text(text)?;
+        Ok(Self {
+            points: Arc::clone(&self.points),
+            text,
+        })
+    }
+
+    pub fn validate_text(text: &str) -> Result<Arc<str>, &'static str> {
+        annotation_text(text).ok_or("Leader text needs between 1 and 160 characters.")
+    }
+
+    pub fn segments(&self) -> impl Iterator<Item = [Vec3; 2]> + '_ {
+        self.points.windows(2).map(|pair| [pair[0], pair[1]])
+    }
+
+    pub fn bounds(&self) -> BBox {
+        BBox::from_points(self.points.iter())
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AngularDimension {

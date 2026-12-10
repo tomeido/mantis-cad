@@ -276,6 +276,40 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         Arc::new(FnComponent {
+            type_name: "annotation_leader",
+            label: "Annotation Leader",
+            category: "Params",
+            inputs: || vec![PortSpec::list("points", ValueKind::Vector)],
+            outputs: || vec![PortSpec::item("leader", ValueKind::LeaderAnnotation)],
+            eval: |inputs, params| {
+                let points = util::vectors(inputs, 0, "points")?;
+                let text = params
+                    .get("text")
+                    .and_then(ParamValue::as_text)
+                    .unwrap_or("Note");
+                Ok(vec![Value::LeaderAnnotation(crate::LeaderAnnotation::new(
+                    points, text,
+                )?)])
+            },
+        }),
+        Arc::new(FnComponent {
+            type_name: "annotation_leader_text",
+            label: "Set Annotation Leader Text",
+            category: "Params",
+            inputs: || vec![PortSpec::item("leader", ValueKind::LeaderAnnotation)],
+            outputs: || vec![PortSpec::item("leader", ValueKind::LeaderAnnotation)],
+            eval: |inputs, params| {
+                let Value::LeaderAnnotation(leader) = util::any(inputs, 0, "leader")? else {
+                    return Err("Select one annotation leader to edit its text.".into());
+                };
+                let text = params
+                    .get("text")
+                    .and_then(ParamValue::as_text)
+                    .unwrap_or(&leader.text);
+                Ok(vec![Value::LeaderAnnotation(leader.with_text(text)?)])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "pi_const",
             label: "Pi",
             category: "Params",

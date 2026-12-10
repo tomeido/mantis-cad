@@ -166,6 +166,12 @@ impl Component for FnComponent {
                 Some(ParamValue::Text("Note".into())),
                 "Text displayed at the annotation anchor",
             )],
+            "annotation_leader" | "annotation_leader_text" => vec![ParamSpec::new(
+                "text",
+                ParamKind::Text,
+                Some(ParamValue::Text("Note".into())),
+                "Text displayed at the end of the leader",
+            )],
             "radial_dimension" => vec![ParamSpec::new(
                 "diameter",
                 ParamKind::Bool,

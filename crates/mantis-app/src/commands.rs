@@ -63,6 +63,18 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Change the text of the selected annotation dot.",
     },
     CommandSpec {
+        name: "Leader",
+        component: "annotation_leader",
+        example: "Leader 0 0 0 2 2 0 | Review here",
+        help: "Place an arrowed text note. Enter text and pick points, or enter two or more XYZ points followed by | and the text.",
+    },
+    CommandSpec {
+        name: "SetLeaderText",
+        component: "",
+        example: "SetLeaderText Review this edge",
+        help: "Change the text of the selected annotation leader.",
+    },
+    CommandSpec {
         name: "DimAligned",
         component: "aligned_dimension",
         example: "DimAligned 0 0 0 3 4 0 0 4 0",
@@ -1166,6 +1178,16 @@ impl CommandPalette {
         }
         if run && self.open {
             let result = match parse(&self.input) {
+                Ok((spec, _)) if spec.name == "Leader" && !leader_uses_coordinates(&self.input) => {
+                    let text = annotation_arguments(&self.input).unwrap_or("Note");
+                    let text = text.trim_start().strip_prefix('|').unwrap_or(text);
+                    viewport
+                        .start_leader(doc.editable(), text)
+                        .map(|message| CommandResult {
+                            selection: selection.clone(),
+                            message,
+                        })
+                }
                 Ok((spec, options))
                     if spec.name == "DimAngle" && strip_angle_points(&options).1.is_empty() =>
                 {
@@ -1696,7 +1718,8 @@ pub fn visible_dxf(
             | SceneGeom::AnnotationDot(_)
             | SceneGeom::AlignedDimension(_)
             | SceneGeom::RadialDimension(_)
-            | SceneGeom::AngularDimension(_) => {
+            | SceneGeom::AngularDimension(_)
+            | SceneGeom::LeaderAnnotation(_) => {
                 omitted += 1;
                 continue;
             }
@@ -2520,65 +2543,142 @@ fn execute_named_block(
     })
 }
 
-fn execute_annotation_dot(
+fn annotation_arguments(input: &str) -> Option<&str> {
+    input
+        .trim()
+        .split_once(|ch: char| ch.is_whitespace() || ch == ',')
+        .map(|(_, arguments)| arguments)
+}
+
+fn leader_uses_coordinates(input: &str) -> bool {
+    annotation_arguments(input).is_some_and(|arguments| {
+        arguments
+            .split(|ch: char| ch.is_whitespace() || ch == ',')
+            .find(|token| !token.is_empty())
+            .is_some_and(|first| first.parse::<f64>().is_ok())
+    })
+}
+
+fn execute_annotation_text(
     doc: &mut Document,
     selection: &BTreeSet<NodeId>,
     input: &str,
-    command: &str,
+    leader: bool,
+) -> Result<CommandResult, String> {
+    let (type_name, edit_type, error) = if leader {
+        (
+            "annotation_leader",
+            "annotation_leader_text",
+            "Select one annotation leader to edit its text.",
+        )
+    } else {
+        (
+            "annotation_dot",
+            "annotation_dot_text",
+            "Select one annotation dot to edit its text.",
+        )
+    };
+    let mut selected = selection.iter().copied();
+    let Some(id) = selected.next().filter(|_| selected.next().is_none()) else {
+        return Err(error.into());
+    };
+    let node = doc.graph.nodes.get(&id).ok_or(error)?;
+    let text = annotation_arguments(input).ok_or("Enter the annotation text.")?;
+    let text = if leader {
+        mantis_graph::LeaderAnnotation::validate_text(text)?
+    } else {
+        mantis_graph::AnnotationDot::new(mantis_kernel::Vec3::ZERO, text)?.text
+    };
+    let mut recipe = Recipe::default();
+    let result = if node.type_name == type_name || node.type_name == edit_type {
+        id
+    } else {
+        let membership = crate::viewport::layers::membership(&doc.graph, node);
+        doc.evaluate();
+        let outputs = doc.last_eval.outputs.get(&id).map(Vec::as_slice);
+        let editable = if leader {
+            matches!(outputs, Some([Value::LeaderAnnotation(_)]))
+        } else {
+            matches!(outputs, Some([Value::AnnotationDot(_)]))
+        };
+        if !editable {
+            return Err(error.into());
+        }
+        let edited = recipe.add(edit_type);
+        recipe.wire(id, edited, 0);
+        recipe.param(id, "__preview", ParamValue::Bool(false));
+        if let Some(membership) = membership {
+            recipe.param(
+                edited,
+                crate::viewport::layers::LAYER_MEMBERSHIP,
+                ParamValue::Text(membership.to_hex()),
+            );
+        }
+        edited
+    };
+    recipe.param(result, "text", ParamValue::Text(text.to_string()));
+    recipe.layout(doc);
+    doc.apply_ops(recipe.ops)?;
+    Ok(CommandResult {
+        selection: BTreeSet::from([result]),
+        message: "Updated annotation text.".into(),
+    })
+}
+
+fn execute_leader(
+    doc: &mut Document,
+    input: &str,
+    layer: Option<NodeId>,
+) -> Result<CommandResult, String> {
+    let (coordinates, text) = annotation_arguments(input)
+        .and_then(|arguments| arguments.split_once('|'))
+        .ok_or("Use Leader, the XYZ points, then | and the text.")?;
+    let coordinates = coordinates
+        .split(|ch: char| ch.is_whitespace() || ch == ',')
+        .filter(|token| !token.is_empty())
+        .map(|token| {
+            token
+                .parse::<f64>()
+                .ok()
+                .filter(|value| value.abs() <= 1e9)
+                .ok_or("Leader coordinates must be finite and within ±1,000,000,000.")
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if coordinates.len() % 3 != 0 {
+        return Err("Every leader point needs X, Y and Z coordinates.".into());
+    }
+    let points = coordinates
+        .chunks_exact(3)
+        .map(|position| mantis_kernel::Vec3::new(position[0], position[1], position[2]))
+        .collect();
+    let leader = mantis_graph::LeaderAnnotation::new(points, text)?;
+    let mut recipe = Recipe::default();
+    let id = recipe.add("annotation_leader");
+    recipe.param(id, "text", ParamValue::Text(leader.text.to_string()));
+    let points = recipe.coordinate_points(&coordinates);
+    recipe.wire(points, id, 0);
+    if let Some(layer) = layer {
+        recipe.param(
+            id,
+            crate::viewport::layers::LAYER_MEMBERSHIP,
+            ParamValue::Text(layer.to_hex()),
+        );
+    }
+    recipe.layout(doc);
+    doc.apply_ops(recipe.ops)?;
+    Ok(CommandResult {
+        selection: BTreeSet::from([id]),
+        message: "Placed annotation leader.".into(),
+    })
+}
+
+fn execute_annotation_dot(
+    doc: &mut Document,
+    input: &str,
     layer: Option<NodeId>,
 ) -> Result<CommandResult, String> {
     let separator = |ch: char| ch.is_whitespace() || ch == ',';
-    let (_, mut text) = input
-        .trim()
-        .split_once(separator)
-        .ok_or("Enter the annotation text.")?;
-    if command == "SetDotText" {
-        let mut selected = selection.iter().copied();
-        let Some(id) = selected.next().filter(|_| selected.next().is_none()) else {
-            return Err("Select one annotation dot to edit its text.".into());
-        };
-        let Some(node) = doc.graph.nodes.get(&id) else {
-            return Err("Select one annotation dot to edit its text.".into());
-        };
-        let dot = mantis_graph::AnnotationDot::new(mantis_kernel::Vec3::ZERO, text)?;
-        let value = ParamValue::Text(dot.text.to_string());
-        let mut recipe = Recipe::default();
-        let result = if matches!(
-            node.type_name.as_str(),
-            "annotation_dot" | "annotation_dot_text"
-        ) {
-            id
-        } else {
-            let membership = crate::viewport::layers::membership(&doc.graph, node);
-            doc.evaluate();
-            if !doc
-                .last_eval
-                .outputs
-                .get(&id)
-                .is_some_and(|outputs| matches!(outputs.as_slice(), [Value::AnnotationDot(_)]))
-            {
-                return Err("Select one annotation dot to edit its text.".into());
-            }
-            let edited = recipe.add("annotation_dot_text");
-            recipe.wire(id, edited, 0);
-            recipe.param(id, "__preview", ParamValue::Bool(false));
-            if let Some(membership) = membership {
-                recipe.param(
-                    edited,
-                    crate::viewport::layers::LAYER_MEMBERSHIP,
-                    ParamValue::Text(membership.to_hex()),
-                );
-            }
-            edited
-        };
-        recipe.param(result, "text", value);
-        recipe.layout(doc);
-        doc.apply_ops(recipe.ops)?;
-        return Ok(CommandResult {
-            selection: BTreeSet::from([result]),
-            message: "Updated annotation text.".into(),
-        });
-    }
+    let mut text = annotation_arguments(input).ok_or("Enter the annotation text.")?;
     let mut coordinates = [0.0; 3];
     for coordinate in &mut coordinates {
         let (number, rest) = text
@@ -2907,8 +3007,14 @@ fn execute_with_context(
     }
     let selection = &*crate::viewport::object_locks::unlocked_selection(&doc.graph, selection);
     let (spec, mut args) = parse(input)?;
-    if matches!(spec.name, "Dot" | "SetDotText") {
-        return execute_annotation_dot(doc, selection, input, spec.name, layer);
+    if spec.name == "Dot" {
+        return execute_annotation_dot(doc, input, layer);
+    }
+    if spec.name == "Leader" {
+        return execute_leader(doc, input, layer);
+    }
+    if matches!(spec.name, "SetDotText" | "SetLeaderText") {
+        return execute_annotation_text(doc, selection, input, spec.name == "SetLeaderText");
     }
     if matches!(spec.name, "DimRadius" | "DimDiameter") {
         return execute_radial_dimension(doc, selection, &args, spec.name == "DimDiameter", layer);
@@ -4864,6 +4970,47 @@ mod tests {
             first(&mut document, &edited),
             expected(moved_anchor, "Only the copy")
         );
+    }
+
+    #[test]
+    fn leaders_preserve_point_order_and_edit_only_the_selected_copy() {
+        let mut document = doc();
+        let empty = BTreeSet::new();
+        assert!(execute(&mut document, &empty, "Leader 0 0 0 0 0 0 | Invalid").is_err());
+        assert!(document.graph.nodes.is_empty());
+        let original = run(
+            &mut document,
+            &empty,
+            "Leader 0 0 0 1 2 0 3 2 0 | 검토, 필요 | Edge 1",
+        );
+        let Value::LeaderAnnotation(leader) = first(&mut document, &original) else {
+            panic!("expected leader annotation");
+        };
+        assert_eq!(
+            leader.points(),
+            &[
+                Vec3::ZERO,
+                Vec3::new(1.0, 2.0, 0.0),
+                Vec3::new(3.0, 2.0, 0.0)
+            ]
+        );
+        assert_eq!(&*leader.text, "검토, 필요 | Edge 1");
+        let copied = run(&mut document, &original, "Copy 0 0 4");
+        let edited = run(&mut document, &copied, "SetLeaderText Review copy");
+        let Value::LeaderAnnotation(copy) = first(&mut document, &edited) else {
+            panic!("expected copied leader annotation");
+        };
+        assert_eq!(copy.points()[0], Vec3::Z * 4.0);
+        assert_eq!(&*copy.text, "Review copy");
+        assert_eq!(
+            first(&mut document, &original),
+            Value::LeaderAnnotation(leader)
+        );
+        document.undo_pending().unwrap();
+        let Value::LeaderAnnotation(copy) = first(&mut document, &copied) else {
+            panic!("expected undo to restore the copy");
+        };
+        assert_eq!(&*copy.text, "검토, 필요 | Edge 1");
     }
 
     #[test]
@@ -7295,6 +7442,11 @@ mod tests {
                 }
                 "SetPt" | "Align" => run(&mut d, &BTreeSet::new(), "Point 2 3 4"),
                 "SetDotText" => run(&mut d, &BTreeSet::new(), "Dot 0 0 0 Initial note"),
+                "SetLeaderText" => run(
+                    &mut d,
+                    &BTreeSet::new(),
+                    "Leader 0 0 0 2 2 0 | Initial note",
+                ),
                 "CloseCrv" => run(&mut d, &BTreeSet::new(), "Polyline 0 0 0 4 0 0 4 3 0"),
                 "Block" => run(&mut d, &BTreeSet::new(), "Box 1 2 3"),
                 "Insert" | "ExplodeBlock" | "CreateUniqueBlock" => {

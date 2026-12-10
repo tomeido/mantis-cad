@@ -435,6 +435,7 @@ pub enum SceneGeom {
     AlignedDimension(mantis_graph::AlignedDimension),
     RadialDimension(mantis_graph::RadialDimension),
     AngularDimension(mantis_graph::AngularDimension),
+    LeaderAnnotation(mantis_graph::LeaderAnnotation),
 }
 
 impl SceneGeom {
@@ -447,6 +448,7 @@ impl SceneGeom {
             Self::AlignedDimension(dimension) => dimension.bounds(),
             Self::RadialDimension(dimension) => dimension.bounds(),
             Self::AngularDimension(dimension) => dimension.bounds(),
+            Self::LeaderAnnotation(leader) => leader.bounds(),
         }
     }
 }
@@ -607,7 +609,8 @@ pub fn pick_scene(
             SceneGeom::AnnotationDot(_)
             | SceneGeom::AlignedDimension(_)
             | SceneGeom::RadialDimension(_)
-            | SceneGeom::AngularDimension(_) => {}
+            | SceneGeom::AngularDimension(_)
+            | SceneGeom::LeaderAnnotation(_) => {}
             SceneGeom::Curve(curve) => {
                 let mut points = viewport_curve_points(curve);
                 if curve.is_closed() {
@@ -827,6 +830,11 @@ fn collect_value(node: NodeId, locked: bool, v: &Value, items: &mut Vec<SceneIte
             geom: SceneGeom::AngularDimension(*dimension),
             locked,
         }),
+        Value::LeaderAnnotation(leader) => items.push(SceneItem {
+            node,
+            geom: SceneGeom::LeaderAnnotation(leader.clone()),
+            locked,
+        }),
         Value::List(l) if depth < 8 => {
             for e in l {
                 collect_value(node, locked, e, items, depth + 1);
@@ -854,6 +862,7 @@ pub fn scene_byte_size(items: &[SceneItem]) -> usize {
             SceneGeom::AlignedDimension(_) => 72,
             SceneGeom::RadialDimension(_) => 73,
             SceneGeom::AngularDimension(_) => 96,
+            SceneGeom::LeaderAnnotation(leader) => 24 * leader.points().len() + leader.text.len(),
         })
         .sum()
 }
@@ -1093,6 +1102,7 @@ fn build_batches(
             SceneGeom::AngularDimension(dimension) => {
                 stats.bbox = stats.bbox.union(dimension.bounds())
             }
+            SceneGeom::LeaderAnnotation(leader) => stats.bbox = stats.bbox.union(leader.bounds()),
         }
     }
 
@@ -1863,6 +1873,9 @@ impl ViewportPanel {
                 SceneGeom::AnnotationDot(dot) => !dot.anchor.is_finite(),
                 SceneGeom::RadialDimension(dimension) => !dimension.is_valid(),
                 SceneGeom::AngularDimension(dimension) => !dimension.arc().has_valid_structure(),
+                SceneGeom::LeaderAnnotation(leader) => {
+                    leader.points().iter().any(|point| !point.is_finite())
+                }
                 SceneGeom::AlignedDimension(dimension) => !dimension.is_valid(),
                 SceneGeom::Curve(curve) => !curve.has_valid_structure(),
                 SceneGeom::Mesh(mesh) => mantis_kernel::solid::check_mesh_topology(mesh, 1e-7)
@@ -2763,6 +2776,16 @@ impl ViewportPanel {
         };
         self.drawing.prepare_angular_dimension(source);
         Ok(message.into())
+    }
+
+    pub(crate) fn start_leader(&mut self, editable: bool, text: &str) -> Result<String, String> {
+        if !editable {
+            return Err("History is read-only; return to the latest block first.".into());
+        }
+        let text = mantis_graph::LeaderAnnotation::validate_text(text)?;
+        self.cancel_drawing();
+        self.drawing.prepare_leader(text);
+        Ok("Pick the leader arrow point.".into())
     }
 
     pub fn cancel_drawing(&mut self) {

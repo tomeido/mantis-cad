@@ -200,6 +200,11 @@ pub enum GeometryDetails {
         angle_degrees: Option<f64>,
         bounds: Option<Bounds3>,
     },
+    LeaderAnnotation {
+        points: usize,
+        text: String,
+        bounds: Option<Bounds3>,
+    },
     Curve {
         curve_type: String,
         closed: bool,
@@ -224,6 +229,7 @@ impl GeometryDetails {
             GeometryDetails::AlignedDimension { .. } => "aligned_dimension",
             GeometryDetails::RadialDimension { .. } => "radial_dimension",
             GeometryDetails::AngularDimension { .. } => "angular_dimension",
+            GeometryDetails::LeaderAnnotation { .. } => "leader_annotation",
             GeometryDetails::Curve { .. } => "curve",
             GeometryDetails::Mesh { .. } => "mesh",
         }
@@ -240,6 +246,7 @@ impl GeometryDetails {
             | GeometryDetails::AlignedDimension { bounds, .. }
             | GeometryDetails::RadialDimension { bounds, .. }
             | GeometryDetails::AngularDimension { bounds, .. }
+            | GeometryDetails::LeaderAnnotation { bounds, .. }
             | GeometryDetails::Mesh { bounds, .. } => *bounds,
         }
     }
@@ -257,6 +264,7 @@ impl GeometryDetails {
                 angle_degrees,
                 bounds,
             } => angle_degrees.is_some() && bounds.is_some(),
+            GeometryDetails::LeaderAnnotation { bounds, .. } => bounds.is_some(),
             GeometryDetails::Mesh {
                 vertices,
                 surface_area,
@@ -732,6 +740,7 @@ fn component_may_output_geometry(node: &Node, registry: &Registry) -> bool {
                 | ValueKind::AlignedDimension
                 | ValueKind::RadialDimension
                 | ValueKind::AngularDimension
+                | ValueKind::LeaderAnnotation
         )
     })
 }
@@ -831,6 +840,25 @@ fn collect_geometry_value(
                 },
             })
         }
+        Value::LeaderAnnotation(leader) => {
+            let mut hasher = Sha256::new();
+            hasher.update(b"mantis-leader-annotation-v1");
+            hash_len(&mut hasher, leader.points().len());
+            for &point in leader.points() {
+                hash_vec3(&mut hasher, point);
+            }
+            hasher.update(leader.text.as_bytes());
+            Some(GeometryObject {
+                id: id(),
+                node_type: node_type.to_string(),
+                fingerprint: finish_hex(hasher),
+                details: GeometryDetails::LeaderAnnotation {
+                    points: leader.points().len(),
+                    text: leader.text.to_string(),
+                    bounds: Bounds3::from_bbox(leader.bounds()),
+                },
+            })
+        }
         Value::Curve(curve) => {
             let length = finite(curve.length());
             let bounds = Bounds3::from_bbox(curve.bbox());
@@ -916,9 +944,9 @@ fn summarize_geometry(objects: &[GeometryObject]) -> GeometrySummary {
             GeometryDetails::AnnotationDot { .. } | GeometryDetails::AlignedDimension { .. } => {
                 annotation_count += 1
             }
-            GeometryDetails::RadialDimension { .. } | GeometryDetails::AngularDimension { .. } => {
-                annotation_count += 1
-            }
+            GeometryDetails::RadialDimension { .. }
+            | GeometryDetails::AngularDimension { .. }
+            | GeometryDetails::LeaderAnnotation { .. } => annotation_count += 1,
             GeometryDetails::Curve { length, .. } => {
                 curve_count += 1;
                 accumulate_optional(&mut curve_length, *length);

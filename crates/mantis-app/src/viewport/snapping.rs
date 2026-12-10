@@ -237,6 +237,9 @@ fn endpoint_targets(items: &[SceneItem]) -> Vec<SnapTarget> {
                 add(dimension.first);
                 add(dimension.second);
             }
+            SceneGeom::LeaderAnnotation(leader) => {
+                leader.points().iter().copied().for_each(&mut add)
+            }
             SceneGeom::Curve(curve) => visit_endpoints(curve, &mut add),
             SceneGeom::Mesh(_) => {}
         }

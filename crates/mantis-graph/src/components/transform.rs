@@ -45,6 +45,17 @@ fn transform_geo(v: &Value, m: &Mat4, verb: &str) -> Result<Value, String> {
                 m.transform_point(dimension.label()),
             )?))
         }
+        Value::LeaderAnnotation(leader) => {
+            let points = leader
+                .points()
+                .iter()
+                .map(|point| m.transform_point(*point))
+                .collect();
+            Ok(Value::LeaderAnnotation(crate::LeaderAnnotation::new(
+                points,
+                &leader.text,
+            )?))
+        }
         Value::Plane(p) => Ok(Value::Plane(p.transformed(m))),
         Value::Curve(c) => Ok(Value::Curve(Arc::new(c.transformed(m)))),
         Value::Mesh(mesh) => Ok(Value::Mesh(Arc::new(mesh.transformed(m)))),

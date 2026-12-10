@@ -40,6 +40,8 @@ const FROZEN_TYPE_NAMES: &[&str] = &[
     "point_xyz",
     "annotation_dot",
     "annotation_dot_text",
+    "annotation_leader",
+    "annotation_leader_text",
     "aligned_dimension",
     "linear_dimension",
     "radial_dimension",
