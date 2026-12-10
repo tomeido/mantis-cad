@@ -3,6 +3,10 @@
 use crate::{polycurve::PolyCurve, Curve, Plane, Vec3};
 use std::f64::consts::TAU;
 
+#[path = "dxf_export.rs"]
+mod export;
+pub use export::write_ascii;
+
 pub const MAX_DXF_BYTES: usize = 32 * 1024 * 1024;
 const MAX_GROUPS: usize = 1_000_000;
 const MAX_ENTITIES: usize = 10_000;
@@ -200,28 +204,31 @@ impl<'a> Fields<'a> {
         {
             return Ok(Plane::world_xy());
         }
-        let z = Vec3::new(
+        object_plane(Vec3::new(
             self.number(210, Some(0.0))?,
             self.number(220, Some(0.0))?,
             self.number(230, Some(0.0))?,
-        )
-        .normalized();
-        if z == Vec3::ZERO {
-            return Err("Invalid extrusion direction.".into());
-        }
-        // Autodesk's arbitrary axis algorithm defines the local X direction.
-        let reference = if z.x.abs() < 1.0 / 64.0 && z.y.abs() < 1.0 / 64.0 {
-            Vec3::Y
-        } else {
-            Vec3::Z
-        };
-        let x_axis = reference.cross(z).normalized();
-        Ok(Plane {
-            origin: Vec3::ZERO,
-            x_axis,
-            y_axis: z.cross(x_axis),
-        })
+        ))
     }
+}
+
+fn object_plane(normal: Vec3) -> Result<Plane, String> {
+    let z = normal.normalized();
+    if z == Vec3::ZERO || !z.is_finite() {
+        return Err("Invalid extrusion direction.".into());
+    }
+    // Autodesk's arbitrary axis algorithm defines the local X direction.
+    let reference = if z.x.abs() < 1.0 / 64.0 && z.y.abs() < 1.0 / 64.0 {
+        Vec3::Y
+    } else {
+        Vec3::Z
+    };
+    let x_axis = reference.cross(z).normalized();
+    Ok(Plane {
+        origin: Vec3::ZERO,
+        x_axis,
+        y_axis: z.cross(x_axis),
+    })
 }
 
 fn real(code: i16, value: &str) -> Result<f64, String> {
