@@ -506,7 +506,7 @@ const COMMANDS: &[CommandSpec] = &[
         name: "Make2D",
         component: "mesh_make_2d",
         example: "Make2D 10 0 World",
-        help: "Draw selected meshes on world XY. Use View for the active parallel viewport, World or CPlane for a plan view, or FirstAngle or ThirdAngle for a four-view layout. Hidden draws occluded edges; X Y places the drawing.",
+        help: "Draw selected meshes on world XY. Use View for the active viewport, World or CPlane for a plan view, or FirstAngle or ThirdAngle for a four-view layout. Hidden draws occluded edges; X Y places the drawing.",
     },
     CommandSpec {
         name: "Section",
@@ -1594,7 +1594,7 @@ impl CommandPalette {
                         self.second_rail,
                         CommandPlanes {
                             construction: Some(viewport.construction_plane()),
-                            orthographic_view: viewport.camera.orthographic_drawing_plane(),
+                            view: Some(viewport.camera.drawing_view()),
                         },
                         layer,
                     )
@@ -3343,7 +3343,7 @@ fn execute_linear_dimension(
 #[derive(Default)]
 struct CommandPlanes {
     construction: Option<Plane>,
-    orthographic_view: Option<Plane>,
+    view: Option<crate::viewport::DrawingView>,
 }
 
 fn execute_make_2d(
@@ -3353,8 +3353,10 @@ fn execute_make_2d(
     planes: CommandPlanes,
     layer: Option<NodeId>,
 ) -> Result<CommandResult, String> {
+    use crate::viewport::DrawingView;
     use mantis_kernel::solid::DrawingLayout;
     let mut layout = None;
+    let mut perspective = None;
     let (args, plane) = match args.split_last() {
         Some((mode, rest)) if mode.eq_ignore_ascii_case("firstangle") => {
             layout = Some(DrawingLayout::FirstAngle);
@@ -3365,9 +3367,13 @@ fn execute_make_2d(
             (rest, Plane::world_xy())
         }
         Some((view, rest)) if view.eq_ignore_ascii_case("view") => {
-            let plane = planes
-                .orthographic_view
-                .ok_or("Switch to a parallel viewport before using Make2D View.")?;
+            let plane = match planes.view.ok_or("Make2D View needs an active viewport.")? {
+                DrawingView::Parallel(plane) => plane,
+                DrawingView::Perspective(camera) => {
+                    perspective = Some(camera);
+                    camera.frame
+                }
+            };
             (rest, plane)
         }
         _ => {
@@ -3410,6 +3416,8 @@ fn execute_make_2d(
     let source = recipe.merge(&selected);
     let id = recipe.add(if layout.is_some() {
         "mesh_make_2d_layout"
+    } else if perspective.is_some() {
+        "mesh_make_2d_perspective"
     } else {
         "mesh_make_2d"
     });
@@ -3430,6 +3438,10 @@ fn execute_make_2d(
             ],
         );
         recipe.wire(frame, id, 1);
+    }
+    if let Some(camera) = perspective {
+        recipe.number(id, 3, camera.focus, "focus distance");
+        recipe.number(id, 4, camera.near, "near plane");
     }
     if let Some(offset) = offset {
         let port = if layout.is_some() { 1 } else { 2 };
@@ -7050,7 +7062,7 @@ mod tests {
         };
         let planes = CommandPlanes {
             construction: Some(Plane::world_xy()),
-            orthographic_view: camera.orthographic_drawing_plane(),
+            view: Some(camera.drawing_view()),
         };
         let result = execute_with_context(
             &mut d,
@@ -7076,6 +7088,43 @@ mod tests {
         assert_eq!(d.graph, original);
         assert!(execute(&mut d, &source, "Make2D View").is_err());
         assert_eq!(d.graph, original);
+    }
+
+    #[test]
+    fn make_2d_view_retains_the_perspective_eye_in_the_editable_recipe() {
+        use crate::viewport::{Camera, CameraView};
+        let mut d = doc();
+        let source = run(&mut d, &BTreeSet::new(), "Box 2 3 5");
+        let camera = Camera {
+            view: CameraView::Perspective,
+            yaw: 0.0,
+            pitch: 0.0,
+            distance: 10.0,
+            ..Camera::default()
+        };
+        let planes = CommandPlanes {
+            construction: Some(Plane::world_xy()),
+            view: Some(camera.drawing_view()),
+        };
+        let drawing = execute_with_context(
+            &mut d,
+            &source,
+            "Make2D 10 0 View",
+            None,
+            None,
+            planes,
+            None,
+        )
+        .unwrap()
+        .selection;
+        assert_eq!(
+            d.graph.nodes[drawing.first().unwrap()].type_name,
+            "mesh_make_2d_perspective"
+        );
+        let Value::List(lines) = first(&mut d, &drawing) else {
+            panic!("expected perspective curves");
+        };
+        assert!(lines.len() >= 4);
     }
 
     #[test]

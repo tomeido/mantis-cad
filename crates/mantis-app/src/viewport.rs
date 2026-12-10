@@ -280,6 +280,11 @@ pub struct Camera {
     pub pitch: f64,
 }
 
+pub(crate) enum DrawingView {
+    Parallel(Plane),
+    Perspective(mantis_kernel::solid::DrawingPerspective),
+}
+
 impl Default for Camera {
     fn default() -> Self {
         Camera {
@@ -345,12 +350,24 @@ impl Camera {
         self.right().cross(self.forward()).normalized()
     }
 
-    pub(crate) fn orthographic_drawing_plane(&self) -> Option<Plane> {
-        (!self.view.is_perspective()).then(|| Plane {
+    pub(crate) fn drawing_view(&self) -> DrawingView {
+        let basis = Plane {
             origin: Vec3::ZERO,
             x_axis: self.right(),
             y_axis: self.up(),
-        })
+        };
+        if self.view.is_perspective() {
+            DrawingView::Perspective(mantis_kernel::solid::DrawingPerspective {
+                frame: Plane {
+                    origin: self.eye(),
+                    ..basis
+                },
+                focus: self.distance,
+                near: ZNEAR,
+            })
+        } else {
+            DrawingView::Parallel(basis)
+        }
     }
 
     fn half_height(&self) -> f64 {

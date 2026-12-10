@@ -401,6 +401,47 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         Arc::new(FnComponent {
+            type_name: "mesh_make_2d_perspective",
+            label: "Mesh Make2D Perspective",
+            category: "Surface",
+            inputs: || {
+                vec![
+                    PortSpec::list("meshes", ValueKind::Mesh),
+                    plane(),
+                    PortSpec::item_default(
+                        "drawing offset",
+                        ValueKind::Vector,
+                        Value::Vector(Vec3::ZERO),
+                    ),
+                    PortSpec::item_default(
+                        "focus distance",
+                        ValueKind::Number,
+                        Value::Number(10.0),
+                    ),
+                    PortSpec::item_default("near plane", ValueKind::Number, Value::Number(0.05)),
+                    tolerance(),
+                ]
+            },
+            outputs: curve_output,
+            eval: |inputs, params| {
+                let meshes = drawing_meshes(inputs)?;
+                let camera = solid::DrawingPerspective {
+                    frame: util::plane(inputs, 1, "eye frame")?,
+                    focus: util::finite(inputs, 3, "focus distance")?,
+                    near: util::finite(inputs, 4, "near plane")?,
+                };
+                let offset = util::vector(inputs, 2, "drawing offset")?;
+                let tolerance = util::finite(inputs, 5, "tolerance")?;
+                let hidden = params
+                    .get("hidden")
+                    .and_then(ParamValue::as_bool)
+                    .unwrap_or_default();
+                Ok(curves(solid::mesh_make_2d_perspective(
+                    &meshes, camera, offset, hidden, tolerance,
+                )?))
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "mesh_make_2d_layout",
             label: "Mesh Make2D Layout",
             category: "Surface",
