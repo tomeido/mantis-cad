@@ -499,25 +499,36 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
                     PortSpec::item_default("angle", ValueKind::Number, Value::Number(120.0)),
                     PortSpec::item_default("flip", ValueKind::Bool, Value::Bool(false)),
                     world_xy_default(),
+                    PortSpec::item_default("chord_length", ValueKind::Number, Value::Number(0.0)),
                 ]
             },
             outputs: || vec![PortSpec::item("cloud", ValueKind::Curve)],
             eval: |inputs, _| {
                 let source = util::curve(inputs, 0, "curve")?;
-                let count = util::finite(inputs, 1, "divisions")?;
-                if count.fract() != 0.0
-                    || !(2.0..=ops::MAX_REVISION_CLOUD_SEGMENTS as f64).contains(&count)
-                {
-                    return Err(format!(
-                        "RevCloud needs a whole number of divisions from 2 to {}.",
-                        ops::MAX_REVISION_CLOUD_SEGMENTS
-                    ));
-                }
                 let angle = util::finite(inputs, 2, "angle")?;
                 let flipped = util::boolean(inputs, 3, "flip")?;
                 let reference = util::plane(inputs, 4, "plane")?;
-                let cloud =
-                    ops::revision_cloud(&source, count as usize, angle, flipped, reference)?;
+                let chord_length = util::finite(inputs, 5, "chord_length")?;
+                let cloud = if chord_length == 0.0 {
+                    let count = util::finite(inputs, 1, "divisions")?;
+                    if count.fract() != 0.0
+                        || !(2.0..=ops::MAX_REVISION_CLOUD_SEGMENTS as f64).contains(&count)
+                    {
+                        return Err(format!(
+                            "RevCloud needs a whole number of divisions from 2 to {}.",
+                            ops::MAX_REVISION_CLOUD_SEGMENTS
+                        ));
+                    }
+                    ops::revision_cloud(&source, count as usize, angle, flipped, reference)?
+                } else {
+                    ops::revision_cloud_by_chord_length(
+                        &source,
+                        chord_length,
+                        angle,
+                        flipped,
+                        reference,
+                    )?
+                };
                 Ok(vec![Value::Curve(Arc::new(cloud))])
             },
         }),
