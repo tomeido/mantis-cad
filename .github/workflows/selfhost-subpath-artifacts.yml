@@ -16,8 +16,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - version: 255
-            revision: dc67fc8719afdb855677a3330965094c08f60f8f
+          - version: 256
+            revision: da852e6a340ef482d593ecd71c60b85f6b268cf7
     env:
       EXPECTED_REVISION: ${{ matrix.revision }}
       EXPECTED_VERSION: 0.2.${{ matrix.version }}
