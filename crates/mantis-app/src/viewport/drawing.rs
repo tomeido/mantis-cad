@@ -80,6 +80,7 @@ pub(super) enum Tool {
     InterpCrv,
     AlignedDimension,
     LinearDimension,
+    RotatedDimension,
     LinearDimensionChain,
     LinearDimensionBaseline,
     OrdinateDimension,
@@ -144,6 +145,10 @@ pub enum Draw {
     LinearDimension {
         points: [Vec3; 3],
         axis: DimensionAxis,
+    },
+    RotatedDimension {
+        points: [Vec3; 3],
+        degrees: f64,
     },
     LinearDimensionSeries {
         points: Vec<Vec3>,
@@ -280,6 +285,13 @@ impl Draw {
             }
             Self::LinearDimension { points, axis } => {
                 let mut command = format!("Dim {}", axis.name());
+                for Vec3 { x, y, z } in points {
+                    let _ = write!(command, " {x} {y} {z}");
+                }
+                command
+            }
+            Self::RotatedDimension { points, degrees } => {
+                let mut command = format!("DimRotated {degrees}");
                 for Vec3 { x, y, z } in points {
                     let _ = write!(command, " {x} {y} {z}");
                 }
@@ -448,6 +460,7 @@ pub(super) struct Drawing {
     coordinate_axes: CoordinateAxes,
     curve_reference: Option<CurveDimensionReference>,
     dimension_axis: Option<DimensionAxis>,
+    dimension_rotation: Option<f64>,
     angle_source: Option<AngleSource>,
     leader_text: Option<Arc<str>>,
     planar_text: Option<(f64, Arc<str>, TextOutput)>,
@@ -539,6 +552,11 @@ impl Drawing {
         self.dimension_axis = axis;
     }
 
+    pub(super) fn prepare_rotated_dimension(&mut self, degrees: Option<f64>) {
+        self.tool = Tool::RotatedDimension;
+        self.dimension_rotation = degrees;
+    }
+
     pub(super) fn prepare_radial_dimension(
         &mut self,
         source: NodeId,
@@ -568,6 +586,7 @@ impl Drawing {
                     self.tool,
                     Tool::AlignedDimension
                         | Tool::LinearDimension
+                        | Tool::RotatedDimension
                         | Tool::LinearDimensionChain
                         | Tool::LinearDimensionBaseline
                         | Tool::OrdinateDimension
@@ -593,6 +612,7 @@ impl Drawing {
             Tool::InterpCrv => "InterpCrv",
             Tool::AlignedDimension => "DimAligned",
             Tool::LinearDimension => "Dim",
+            Tool::RotatedDimension => "DimRotated",
             Tool::LinearDimensionChain => "Dim Continue",
             Tool::LinearDimensionBaseline => "Dim Baseline",
             Tool::OrdinateDimension => "DimOrdinate",
@@ -629,6 +649,7 @@ impl Drawing {
                 ui.selectable_value(&mut self.tool, Tool::InterpCrv, "InterpCrv");
                 ui.add_enabled_ui(editable, |ui| {
                     ui.selectable_value(&mut self.tool, Tool::LinearDimension, "Dim");
+                    ui.selectable_value(&mut self.tool, Tool::RotatedDimension, "DimRotated");
                     ui.selectable_value(&mut self.tool, Tool::LinearDimensionChain, "Dim Continue");
                     ui.selectable_value(
                         &mut self.tool,
@@ -655,6 +676,7 @@ impl Drawing {
             self.transform_sources.clear();
             self.curve_reference = None;
             self.dimension_axis = None;
+            self.dimension_rotation = None;
             self.angle_source = None;
             self.leader_text = None;
             self.planar_text = None;
@@ -849,9 +871,16 @@ impl Drawing {
             (Tool::Line, false) => "Click the line end · Esc cancel",
             (Tool::OrdinateDimension, true) => "Click the measured point · Esc cancel",
             (Tool::OrdinateDimension, false) => "Click the label position · Esc cancel",
+            (Tool::RotatedDimension, true) if self.dimension_rotation.is_none() => {
+                "Click the dimension direction start · Esc cancel"
+            }
+            (Tool::RotatedDimension, false) if self.dimension_rotation.is_none() => {
+                "Click the dimension direction end · Esc cancel"
+            }
             (
                 Tool::AlignedDimension
                 | Tool::LinearDimension
+                | Tool::RotatedDimension
                 | Tool::LinearDimensionChain
                 | Tool::LinearDimensionBaseline,
                 true,
@@ -859,6 +888,7 @@ impl Drawing {
             (
                 Tool::AlignedDimension
                 | Tool::LinearDimension
+                | Tool::RotatedDimension
                 | Tool::LinearDimensionChain
                 | Tool::LinearDimensionBaseline,
                 false,
@@ -871,6 +901,7 @@ impl Drawing {
             (
                 Tool::AlignedDimension
                 | Tool::LinearDimension
+                | Tool::RotatedDimension
                 | Tool::LinearDimensionChain
                 | Tool::LinearDimensionBaseline,
                 false,
@@ -933,6 +964,7 @@ impl Drawing {
         self.transform_sources.clear();
         self.curve_reference = None;
         self.dimension_axis = None;
+        self.dimension_rotation = None;
         self.angle_source = None;
         self.leader_text = None;
         self.planar_text = None;
@@ -1048,6 +1080,20 @@ impl Drawing {
                 coordinates: plane_coordinates(point, plane),
                 copy: self.transform_copy,
             },
+            (Tool::RotatedDimension, _) if self.dimension_rotation.is_none() => {
+                if let Some(start) = first {
+                    let direction = point - start;
+                    let (x, y) = (direction.dot(plane.x_axis), direction.dot(plane.y_axis));
+                    if x.hypot(y) <= 1e-9 {
+                        return Err("Pick two distinct points along the construction plane.");
+                    }
+                    self.dimension_rotation = Some(y.atan2(x).to_degrees().rem_euclid(360.0));
+                    self.points.clear();
+                } else {
+                    self.points.push(point);
+                }
+                return Ok(None);
+            }
             (_, None) => {
                 self.points.push(point);
                 return Ok(None);
@@ -1083,6 +1129,7 @@ impl Drawing {
             (
                 Tool::AlignedDimension
                 | Tool::LinearDimension
+                | Tool::RotatedDimension
                 | Tool::LinearDimensionChain
                 | Tool::LinearDimensionBaseline,
                 Some(start),
@@ -1096,6 +1143,12 @@ impl Drawing {
                 };
                 if self.tool == Tool::AlignedDimension {
                     Draw::AlignedDimension(AlignedDimension::new(start, end, point)?)
+                } else if let Some(degrees) = self.dimension_rotation {
+                    rotated_dimension(start, end, point, *plane, degrees)?;
+                    Draw::RotatedDimension {
+                        points: [start, end, point],
+                        degrees,
+                    }
                 } else {
                     let axis = self.linear_axis(start, end, point, *plane);
                     AlignedDimension::in_plane(start, end, point, *plane, axis)?;
@@ -1480,6 +1533,7 @@ impl Drawing {
         if let (
             Tool::AlignedDimension
             | Tool::LinearDimension
+            | Tool::RotatedDimension
             | Tool::LinearDimensionChain
             | Tool::LinearDimensionBaseline,
             [start, end],
@@ -1487,6 +1541,8 @@ impl Drawing {
         {
             let dimension = if self.tool == Tool::AlignedDimension {
                 AlignedDimension::new(*start, *end, point)
+            } else if let Some(degrees) = self.dimension_rotation {
+                rotated_dimension(*start, *end, point, *plane, degrees)
             } else {
                 let axis = self.linear_axis(*start, *end, point, *plane);
                 AlignedDimension::in_plane(*start, *end, point, *plane, axis)
@@ -1532,6 +1588,7 @@ impl Drawing {
             (
                 Tool::AlignedDimension
                 | Tool::LinearDimension
+                | Tool::RotatedDimension
                 | Tool::LinearDimensionChain
                 | Tool::LinearDimensionBaseline,
                 Some(start),
@@ -1691,6 +1748,17 @@ fn rectangle(start: Vec3, opposite: Vec3, plane: &Plane) -> Option<[Vec3; 4]> {
     ])
 }
 
+fn rotated_dimension(
+    start: Vec3,
+    end: Vec3,
+    placement: Vec3,
+    plane: Plane,
+    degrees: f64,
+) -> Result<AlignedDimension, &'static str> {
+    let rotated = plane.rotated_about(plane.origin, plane.normal(), degrees.to_radians());
+    AlignedDimension::in_plane(start, end, placement, rotated, DimensionAxis::Horizontal)
+}
+
 fn circle_radius(center: Vec3, point: Vec3, normal: Vec3) -> f64 {
     planar_offset(center, point, normal).length()
 }
@@ -1729,6 +1797,30 @@ mod tests {
         let mut settings = DrawingSettings::default();
         settings.snap_modes.set(mode, true);
         settings
+    }
+
+    #[test]
+    fn viewport_rotated_dimension_picks_its_direction_before_the_measured_points() {
+        let plane = Plane::world_xy();
+        let mut drawing = Drawing::default();
+        drawing.prepare_rotated_dimension(None);
+        assert_eq!(drawing.place(Vec3::ZERO, &plane).unwrap(), None);
+        assert!(drawing.place(Vec3::Z, &plane).is_err());
+        assert_eq!(drawing.place(Vec3::Y, &plane).unwrap(), None);
+        let measured_end = Vec3::new(4.0, 5.0, 0.0);
+        assert_eq!(drawing.place(Vec3::ZERO, &plane).unwrap(), None);
+        assert_eq!(drawing.place(measured_end, &plane).unwrap(), None);
+        let line_point = Vec3::new(-2.0, 3.0, 0.0);
+        let dimension = drawing.place(line_point, &plane).unwrap().unwrap();
+        assert_eq!(
+            dimension,
+            Draw::RotatedDimension {
+                points: [Vec3::ZERO, measured_end, line_point],
+                degrees: 90.0,
+            }
+        );
+        assert_eq!(dimension.command(), "DimRotated 90 0 0 0 4 5 0 -2 3 0");
+        assert_eq!(drawing.tool, Tool::Select);
     }
 
     #[test]

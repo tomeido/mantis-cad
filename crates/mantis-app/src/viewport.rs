@@ -2815,6 +2815,24 @@ impl ViewportPanel {
         Ok("Pick the first point to dimension.".into())
     }
 
+    pub(crate) fn start_rotated_dimension(
+        &mut self,
+        editable: bool,
+        degrees: Option<f64>,
+    ) -> Result<String, String> {
+        if !editable {
+            return Err("History is read-only; return to the latest block first.".into());
+        }
+        self.cancel_drawing();
+        self.drawing.prepare_rotated_dimension(degrees);
+        let prompt = if degrees.is_some() {
+            "Pick the first point to dimension."
+        } else {
+            "Pick two points for the dimension direction."
+        };
+        Ok(prompt.into())
+    }
+
     pub(crate) fn start_radial_dimension(
         &mut self,
         source: NodeId,
