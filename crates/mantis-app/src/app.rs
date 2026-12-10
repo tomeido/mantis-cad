@@ -1,7 +1,7 @@
 //! Top-level application: workspaces, explicit sync, UI and persistence.
 
 use crate::chain_panel;
-use crate::commands::{CommandPalette, StlEncoding};
+use crate::commands::{CommandPalette, MeshImportFormat, StlEncoding};
 use crate::design_panel::DesignPanel;
 use crate::key_backup;
 use crate::node_editor::NodeEditor;
@@ -1342,10 +1342,13 @@ impl MantisApp {
                         if let Err(error) = self.workspace_files.open(ctx, LocalFileKind::Workspace) { errors.push(error); }
                         ui.close_menu();
                     }
-                    if ui.add_enabled(self.doc.editable(), egui::Button::new("Import STL mesh…")).clicked() {
-                        let kind = LocalFileKind::Stl { workspace_id: self.catalog.active_id.clone() };
-                        if let Err(error) = self.workspace_files.open(ctx, kind) { errors.push(error); }
-                        ui.close_menu();
+                    for format in [MeshImportFormat::Stl, MeshImportFormat::Obj] {
+                        let button = egui::Button::new(format!("Import {} mesh…", format.label()));
+                        if ui.add_enabled(self.doc.editable(), button).clicked() {
+                            let kind = LocalFileKind::Mesh { format, workspace_id: self.catalog.active_id.clone() };
+                            if let Err(error) = self.workspace_files.open(ctx, kind) { errors.push(error); }
+                            ui.close_menu();
+                        }
                     }
                     if ui.button("Save .mantis as…    Ctrl/Cmd+S").clicked() {
                         self.save_workspace_file(errors);
@@ -1911,11 +1914,15 @@ impl MantisApp {
     fn import_local_file(&mut self, file: LocalFile) -> Result<(), String> {
         match file.kind {
             LocalFileKind::Workspace => self.import_workspace_file(&file.bytes),
-            LocalFileKind::Stl { workspace_id } => {
+            LocalFileKind::Mesh {
+                format,
+                workspace_id,
+            } => {
                 if self.catalog.active_id != workspace_id {
-                    return Err("The workspace changed. Open the STL file again in its destination workspace.".into());
+                    return Err("The workspace changed. Open the mesh file again in its destination workspace.".into());
                 }
-                let result = crate::commands::import_stl(&mut self.doc, &file.name, &file.bytes)?;
+                let result =
+                    crate::commands::import_mesh(&mut self.doc, format, &file.name, &file.bytes)?;
                 self.editor.selection = result.selection;
                 self.editor.focus_selection(&self.doc);
                 self.toast(result.message, false);
@@ -1938,14 +1945,18 @@ impl MantisApp {
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or(file.name);
             let lower = name.to_ascii_lowercase();
-            let kind = if lower.ends_with(".stl") {
-                LocalFileKind::Stl {
-                    workspace_id: self.catalog.active_id.clone(),
-                }
-            } else if lower.ends_with(".mantis") || lower.ends_with(".json") {
+            let kind = if lower.ends_with(".mantis") || lower.ends_with(".json") {
                 LocalFileKind::Workspace
             } else {
-                continue;
+                let format = match lower.rsplit_once('.').map(|(_, extension)| extension) {
+                    Some("stl") => MeshImportFormat::Stl,
+                    Some("obj") => MeshImportFormat::Obj,
+                    _ => continue,
+                };
+                LocalFileKind::Mesh {
+                    format,
+                    workspace_id: self.catalog.active_id.clone(),
+                }
             };
             let result = if let Some(bytes) = file.bytes {
                 Ok(LocalFile { kind, name, bytes })
