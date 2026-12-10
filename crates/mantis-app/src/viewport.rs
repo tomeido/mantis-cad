@@ -1849,12 +1849,7 @@ impl ViewportPanel {
                 SceneGeom::Point(point) => !point.is_finite(),
                 SceneGeom::AnnotationDot(dot) => !dot.anchor.is_finite(),
                 SceneGeom::RadialDimension(dimension) => !dimension.is_valid(),
-                SceneGeom::AlignedDimension(dimension) => mantis_graph::AlignedDimension::new(
-                    dimension.start,
-                    dimension.end,
-                    dimension.placement,
-                )
-                .is_err(),
+                SceneGeom::AlignedDimension(dimension) => !dimension.is_valid(),
                 SceneGeom::Curve(curve) => !curve.has_valid_structure(),
                 SceneGeom::Mesh(mesh) => mantis_kernel::solid::check_mesh_topology(mesh, 1e-7)
                     .map_err(|error| format!("SelBadObjects: {error}"))?
@@ -2711,6 +2706,19 @@ impl ViewportPanel {
         }
         self.cancel_drawing();
         self.drawing.tool = Tool::AlignedDimension;
+        Ok("Pick the first point to dimension.".into())
+    }
+
+    pub(crate) fn start_linear_dimension(
+        &mut self,
+        editable: bool,
+        axis: Option<mantis_graph::DimensionAxis>,
+    ) -> Result<String, String> {
+        if !editable {
+            return Err("History is read-only; return to the latest block first.".into());
+        }
+        self.cancel_drawing();
+        self.drawing.prepare_linear_dimension(axis);
         Ok("Pick the first point to dimension.".into())
     }
 

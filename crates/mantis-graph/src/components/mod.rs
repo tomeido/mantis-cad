@@ -172,6 +172,12 @@ impl Component for FnComponent {
                 Some(ParamValue::Bool(false)),
                 "Measure the diameter instead of the radius",
             )],
+            "linear_dimension" => vec![ParamSpec::new(
+                "vertical",
+                ParamKind::Bool,
+                Some(ParamValue::Bool(false)),
+                "Measure on the construction plane Y axis",
+            )],
             "imported_geometry" => vec![
                 ParamSpec::new(
                     "data",

@@ -188,6 +188,8 @@ pub enum GeometryDetails {
     AlignedDimension {
         length: Option<f64>,
         bounds: Option<Bounds3>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        axis: Option<String>,
     },
     RadialDimension {
         length: Option<f64>,
@@ -214,6 +216,7 @@ impl GeometryDetails {
         match self {
             GeometryDetails::Point { .. } => "point",
             GeometryDetails::AnnotationDot { .. } => "annotation_dot",
+            GeometryDetails::AlignedDimension { axis: Some(_), .. } => "linear_dimension",
             GeometryDetails::AlignedDimension { .. } => "aligned_dimension",
             GeometryDetails::RadialDimension { .. } => "radial_dimension",
             GeometryDetails::Curve { .. } => "curve",
@@ -240,7 +243,7 @@ impl GeometryDetails {
             GeometryDetails::Point { position }
             | GeometryDetails::AnnotationDot { position, .. } => position.is_some(),
             GeometryDetails::Curve { length, bounds, .. }
-            | GeometryDetails::AlignedDimension { length, bounds }
+            | GeometryDetails::AlignedDimension { length, bounds, .. }
             | GeometryDetails::RadialDimension { length, bounds, .. } => {
                 length.is_some() && bounds.is_some()
             }
@@ -765,6 +768,9 @@ fn collect_geometry_value(
         Value::AlignedDimension(dimension) => {
             let mut hasher = Sha256::new();
             hasher.update(b"mantis-aligned-dimension-v1");
+            if let Some(axis) = dimension.axis() {
+                hasher.update(axis.name());
+            }
             let [first, second] = dimension.extension_ends();
             for point in [dimension.start, dimension.end, first, second] {
                 hash_vec3(&mut hasher, point);
@@ -776,6 +782,7 @@ fn collect_geometry_value(
                 details: GeometryDetails::AlignedDimension {
                     length: finite(dimension.length()),
                     bounds: Bounds3::from_bbox(dimension.bounds()),
+                    axis: dimension.axis().map(|axis| axis.name().to_owned()),
                 },
             })
         }

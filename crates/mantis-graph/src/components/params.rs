@@ -154,6 +154,42 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         Arc::new(FnComponent {
+            type_name: "linear_dimension",
+            label: "Linear Dimension",
+            category: "Params",
+            inputs: || {
+                vec![
+                    PortSpec::item("start", ValueKind::Vector),
+                    PortSpec::item("end", ValueKind::Vector),
+                    PortSpec::item("placement", ValueKind::Vector),
+                    PortSpec::item_default(
+                        "plane",
+                        ValueKind::Plane,
+                        Value::Plane(mantis_kernel::Plane::world_xy()),
+                    ),
+                ]
+            },
+            outputs: || vec![PortSpec::item("dimension", ValueKind::AlignedDimension)],
+            eval: |inputs, params| {
+                let start = util::vector(inputs, 0, "start")?;
+                let end = util::vector(inputs, 1, "end")?;
+                let placement = util::vector(inputs, 2, "placement")?;
+                let plane = util::plane(inputs, 3, "plane")?;
+                let axis = if params
+                    .get("vertical")
+                    .and_then(ParamValue::as_bool)
+                    .unwrap_or(false)
+                {
+                    crate::DimensionAxis::Vertical
+                } else {
+                    crate::DimensionAxis::Horizontal
+                };
+                Ok(vec![Value::AlignedDimension(
+                    crate::AlignedDimension::in_plane(start, end, placement, plane, axis)?,
+                )])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "radial_dimension",
             label: "Radial Dimension",
             category: "Params",

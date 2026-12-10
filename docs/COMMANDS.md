@@ -25,6 +25,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 점 | `Point 1 2 3` | XYZ 좌표 |
 | 주석 점 | `Dot 1 2 3 이 모서리 확인` | 모델의 XYZ 위치에 화면을 향하는 고정 크기 라벨 배치 |
 | 정렬 치수 | `DimAligned 0 0 0 3 4 0 0 4 0` | 두 점 사이의 3D 거리와 치수선 위치 지정 |
+| 수평·수직 치수 | `Dim Horizontal 0 0 0 3 4 0 0 6 0` | 현재 CPlane의 X축 또는 Y축 방향 거리 측정 |
 | 반지름·지름 치수 | `DimRadius 5 3 0`, `DimDiameter 5 3 0` | 선택한 원 또는 원호와 라벨 위치 지정 |
 | 선 | `Line 0 0 0 10 0 0` | 시작점과 끝점 |
 | 폴리라인 | `Polyline 0 0 0 10 0 0 10 10 0` | 2~100개의 XYZ 점, 열린 곡선 |
@@ -213,6 +214,11 @@ XZ, YZ, XY에 해당하는 평면을 사용합니다.
 클릭합니다. 좌표 9개를 명령창에 입력해도 됩니다. 치수는 두 점 사이의 실제 3D 거리를
 모델 단위로 표시하며, 치수를 축척하면 표시된 거리가 다시 계산됩니다.
 [Rhino 정렬 치수 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/dimension_commands.htm#DimAligned)
+
+`Dim`은 두 점을 현재 CPlane에 투영하고 X축의 수평 거리 또는 Y축의 수직 거리를
+표시합니다. `Horizontal` 또는 `Vertical`로 방향을 고정할 수 있습니다. 명령 이름만
+입력하면 두 점을 찍은 뒤 세 번째 점의 위치에 따라 방향을 선택합니다.
+[Rhino 수평·수직 치수 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/dimension_commands.htm#Dim)
 
 `DimRadius`와 `DimDiameter`는 선택한 원 또는 원호의 평면에 치수를 배치합니다.
 라벨 좌표를 입력하거나, 명령 이름만 입력한 뒤 뷰포트에서 라벨 위치를 클릭합니다.
