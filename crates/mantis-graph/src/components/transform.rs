@@ -99,6 +99,32 @@ fn geo_out() -> Vec<PortSpec> {
     vec![PortSpec::item("geometry", ValueKind::Any)]
 }
 
+fn twist_inputs(kind: ValueKind, name: &'static str) -> Vec<PortSpec> {
+    vec![
+        PortSpec::item(name, kind),
+        PortSpec::item("axis start", ValueKind::Vector),
+        PortSpec::item("axis end", ValueKind::Vector),
+        PortSpec::item("angle", ValueKind::Number),
+    ]
+}
+
+fn evaluate_twist(inputs: &[Value]) -> Result<Vec<Value>, String> {
+    let geometry = util::any(inputs, 0, "geometry")?;
+    let start = util::vector(inputs, 1, "axis start")?;
+    let end = util::vector(inputs, 2, "axis end")?;
+    let angle = util::finite(inputs, 3, "angle")?;
+    let output = match geometry {
+        Value::Curve(curve) => Value::Curve(Arc::new(mantis_kernel::twist::twist_curve(
+            curve, start, end, angle,
+        )?)),
+        Value::Mesh(mesh) => Value::Mesh(Arc::new(mantis_kernel::twist::twist_mesh(
+            mesh, start, end, angle,
+        )?)),
+        _ => return Err("Twist needs a curve or mesh.".into()),
+    };
+    Ok(vec![output])
+}
+
 fn plane_in() -> PortSpec {
     PortSpec::item_default("plane", ValueKind::Plane, Value::Plane(Plane::world_xy()))
 }
@@ -307,23 +333,17 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             type_name: "twist_mesh",
             label: "Twist Mesh",
             category: "Transform",
-            inputs: || {
-                vec![
-                    PortSpec::item("mesh", ValueKind::Mesh),
-                    PortSpec::item("axis start", ValueKind::Vector),
-                    PortSpec::item("axis end", ValueKind::Vector),
-                    PortSpec::item("angle", ValueKind::Number),
-                ]
-            },
+            inputs: || twist_inputs(ValueKind::Mesh, "mesh"),
             outputs: || vec![PortSpec::item("mesh", ValueKind::Mesh)],
-            eval: |inputs, _| {
-                let mesh = util::mesh(inputs, 0, "mesh")?;
-                let start = util::vector(inputs, 1, "axis start")?;
-                let end = util::vector(inputs, 2, "axis end")?;
-                let angle = util::finite(inputs, 3, "angle")?;
-                let result = mantis_kernel::twist::twist_mesh(&mesh, start, end, angle)?;
-                Ok(vec![Value::Mesh(Arc::new(result))])
-            },
+            eval: |inputs, _| evaluate_twist(inputs),
+        }),
+        Arc::new(FnComponent {
+            type_name: "twist_geometry",
+            label: "Twist",
+            category: "Transform",
+            inputs: || twist_inputs(ValueKind::Any, "geometry"),
+            outputs: geo_out,
+            eval: |inputs, _| evaluate_twist(inputs),
         }),
         Arc::new(FnComponent {
             type_name: "scale",

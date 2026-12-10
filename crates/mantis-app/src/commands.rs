@@ -619,9 +619,9 @@ const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "Twist",
-        component: "twist_mesh",
+        component: "twist_geometry",
         example: "Twist 0 0 0 0 0 10 90",
-        help: "Twist selected meshes around two XYZ axis points. Enter the angle in degrees and add Copy to retain the originals.",
+        help: "Twist selected curves or meshes around two XYZ axis points. Enter the angle in degrees and add Copy to retain the originals.",
     },
     CommandSpec {
         name: "Scale",
