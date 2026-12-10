@@ -16,14 +16,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - version: 249
-            revision: 0d84f37e4ee05a864b16dc3d8bc9ca4bd9b51138
-          - version: 250
-            revision: 7610b69a6d9bc1a6231664fff37251e29760dfb4
-          - version: 251
-            revision: 89a614ffd632f359a4741825d78ab6fc52e54ecc
-          - version: 252
-            revision: ab28b256752609d32e5b5991cae75c1ca486a141
+          - version: 253
+            revision: f1ed999f65a9eaa24d380b2770d5bc909e74c620
+          - version: 254
+            revision: 238cc8e892f50c917f3a4d00803c3895cd780e45
     env:
       EXPECTED_REVISION: ${{ matrix.revision }}
       EXPECTED_VERSION: 0.2.${{ matrix.version }}
