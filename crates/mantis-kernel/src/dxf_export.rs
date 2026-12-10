@@ -14,14 +14,92 @@ use std::fmt::{Display, Write as _};
 
 /// A planar mesh with a closed perimeter can be represented as a solid hatch.
 pub fn can_export_solid_hatch(mesh: &Mesh) -> bool {
+    solid_hatch_regions(mesh).is_ok()
+}
+
+struct SolidHatchRegion {
+    normal: Vec3,
+    elevation: f64,
+    outer: usize,
+    rings: Vec<Vec<[f64; 2]>>,
+}
+
+fn solid_hatch_regions(mesh: &Mesh) -> Result<Vec<SolidHatchRegion>, String> {
     if mesh.indices.is_empty() || !ops::points_are_planar(&mesh.positions) {
-        return false;
+        return Err("DXF solid hatch export needs a planar mesh.".into());
     }
-    let area = mesh.area();
-    area.is_finite()
-        && area > 0.0
-        && solid::check_mesh_topology(mesh, 1e-7)
-            .is_ok_and(|topology| topology.boundary_edges > 0 && !topology.has_integrity_issues())
+    let topology = solid::check_mesh_topology(mesh, 1e-7)?;
+    if topology.boundary_edges == 0 || topology.has_integrity_issues() {
+        return Err("DXF solid hatch export needs valid faces with a closed perimeter.".into());
+    }
+    let parts = solid::split_disjoint_mesh(mesh, 1e-7)?;
+    if parts.is_empty() || parts.len() > MAX_ENTITIES {
+        return Err("DXF solid hatch has an unsupported number of filled regions.".into());
+    }
+    parts.iter().map(solid_hatch_region).collect()
+}
+
+fn solid_hatch_region(part: &Mesh) -> Result<SolidHatchRegion, String> {
+    let boundaries = solid::mesh_border(part, 1e-7)?;
+    let filled_area: f64 = ops::planar_hatch_solid(&boundaries, 3)?
+        .iter()
+        .map(Mesh::area)
+        .sum();
+    let mesh_area = part.area();
+    if !mesh_area.is_finite() || (filled_area - mesh_area).abs() > filled_area * 1e-8 {
+        return Err("DXF hatch boundaries do not enclose the mesh's planar faces.".into());
+    }
+    let areas = boundaries
+        .iter()
+        .map(|curve| curve.area_properties().map(|(area, _)| area))
+        .collect::<Result<Vec<_>, _>>()?;
+    let outer = areas
+        .iter()
+        .enumerate()
+        .max_by(|(_, a), (_, b)| a.total_cmp(b))
+        .map(|(index, _)| index)
+        .ok_or("DXF solid hatch needs a closed boundary.")?;
+    let triangle = part
+        .indices
+        .first()
+        .ok_or("DXF hatch has no planar faces.")?;
+    let [a, b, c] = triangle.map(|id| part.positions[id as usize]);
+    let plane = object_plane((b - a).cross(c - a))?;
+    let normal = plane.normal();
+    let elevation = a.dot(normal);
+    let rings = boundaries
+        .into_iter()
+        .map(|boundary| {
+            let Curve::Polyline {
+                points,
+                closed: true,
+            } = boundary
+            else {
+                return Err("DXF hatch export needs closed polygon boundaries.".into());
+            };
+            points
+                .into_iter()
+                .map(|point| {
+                    let x = point.dot(plane.x_axis);
+                    let y = point.dot(plane.y_axis);
+                    if x.abs() <= 1e12 && y.abs() <= 1e12 {
+                        Ok([x, y])
+                    } else {
+                        Err("DXF hatch boundary exceeds the supported coordinate range.".into())
+                    }
+                })
+                .collect::<Result<Vec<[f64; 2]>, String>>()
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if elevation.abs() > 1e12 {
+        return Err("DXF hatch elevation exceeds the supported coordinate range.".into());
+    }
+    Ok(SolidHatchRegion {
+        normal,
+        elevation,
+        outer,
+        rings,
+    })
 }
 
 /// Write model-space drawing geometry and annotations in millimeters.
@@ -211,64 +289,20 @@ impl Writer {
     }
 
     fn solid_hatch(&mut self, layer: &str, mesh: &Mesh) -> Result<(), String> {
-        if !ops::points_are_planar(&mesh.positions) {
-            return Err("DXF solid hatch export needs a planar mesh.".into());
-        }
-        for part in solid::split_disjoint_mesh(mesh, 1e-7)? {
-            let boundaries = solid::mesh_border(&part, 1e-7)?;
-            let mut areas = Vec::with_capacity(boundaries.len());
-            for curve in &boundaries {
-                areas.push(curve.area_properties()?.0);
-            }
-            let outer = areas
-                .iter()
-                .enumerate()
-                .max_by(|(_, a), (_, b)| a.total_cmp(b))
-                .map(|(index, _)| index)
-                .ok_or("DXF solid hatch needs a closed boundary.")?;
-            let filled_area: f64 = ops::planar_hatch_solid(&boundaries, 3)?
-                .iter()
-                .map(Mesh::area)
-                .sum();
-            if (filled_area - part.area()).abs() > filled_area * 1e-8 {
-                return Err("DXF hatch boundaries do not enclose the mesh's planar faces.".into());
-            }
-
-            let triangle = part
-                .indices
-                .first()
-                .ok_or("DXF hatch has no planar faces.")?;
-            let [a, b, c] = triangle.map(|id| part.positions[id as usize]);
-            let plane = object_plane((b - a).cross(c - a))?;
-            let normal = plane.normal();
+        for region in solid_hatch_regions(mesh)? {
             self.entity("HATCH", layer, "AcDbHatch");
-            self.point(10, Vec3::new(0.0, 0.0, a.dot(normal)))?;
-            self.point(210, normal)?;
+            self.point(10, Vec3::new(0.0, 0.0, region.elevation))?;
+            self.point(210, region.normal)?;
             self.group(2, "SOLID");
             self.group(70, 1);
             self.group(71, 0);
-            self.group(91, boundaries.len());
-
-            for (index, boundary) in boundaries.iter().enumerate() {
-                let Curve::Polyline {
-                    points,
-                    closed: true,
-                } = boundary
-                else {
-                    return Err("DXF hatch export needs closed polygon boundaries.".into());
-                };
-                self.group(92, if index == outer { 3 } else { 2 });
+            self.group(91, region.rings.len());
+            for (index, ring) in region.rings.iter().enumerate() {
+                self.group(92, if index == region.outer { 3 } else { 2 });
                 self.group(72, 0);
                 self.group(73, 1);
-                self.group(93, points.len());
-                for &point in points {
-                    let x = point.dot(plane.x_axis);
-                    let y = point.dot(plane.y_axis);
-                    if !(x.abs() <= 1e12 && y.abs() <= 1e12) {
-                        return Err(
-                            "DXF hatch boundary exceeds the supported coordinate range.".into()
-                        );
-                    }
+                self.group(93, ring.len());
+                for [x, y] in ring {
                     self.group(10, x);
                     self.group(20, y);
                 }
@@ -606,6 +640,42 @@ mod tests {
         assert!(!can_export_solid_hatch(&Mesh::box_mesh(
             &plane, 2.0, 3.0, 4.0
         )));
+    }
+
+    #[test]
+    fn dxf_export_rejects_fills_with_too_many_boundary_loops_during_selection() {
+        let columns = 65_u32;
+        let rows = 3_u32;
+        let vertex = |x, y| y * (columns + 1) + x;
+        let mut mesh = Mesh::new();
+        for y in 0..=rows {
+            for x in 0..=columns {
+                mesh.positions
+                    .push(Vec3::new(f64::from(x), f64::from(y), 0.0));
+            }
+        }
+        for y in 0..rows {
+            for x in 0..columns {
+                if y == 1 && x % 2 == 1 {
+                    continue;
+                }
+                let [a, b, c, d] = [
+                    vertex(x, y),
+                    vertex(x + 1, y),
+                    vertex(x + 1, y + 1),
+                    vertex(x, y + 1),
+                ];
+                mesh.indices.extend([[a, b, c], [a, c, d]]);
+            }
+        }
+        mesh.recompute_normals();
+        assert!(!solid::check_mesh_topology(&mesh, 1e-7)
+            .unwrap()
+            .has_integrity_issues());
+        assert!(!can_export_solid_hatch(&mesh));
+        assert!(
+            matches!(solid_hatch_regions(&mesh), Err(error) if error.contains("1 to 32 boundaries"))
+        );
     }
 
     #[test]
