@@ -50,6 +50,7 @@ const FROZEN_TYPE_NAMES: &[&str] = &[
     "angular_dimension",
     "angular_dimension_arc",
     "angular_dimension_lines",
+    "ordinate_dimension",
     "pi_const",
     "imported_geometry",
     "constant_list",
