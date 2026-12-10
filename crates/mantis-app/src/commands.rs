@@ -1962,6 +1962,9 @@ pub fn visible_dxf(
                 points: leader.points().to_vec(),
                 text: leader.text.to_string(),
             }),
+            SceneGeom::Mesh(mesh) if dxf::can_export_solid_hatch(&mesh) => {
+                DxfGeometry::SolidHatch(vec![(*mesh).clone()])
+            }
             SceneGeom::Mesh(_) | SceneGeom::AnnotationDot(_) => {
                 omitted += 1;
                 continue;
@@ -1977,7 +1980,7 @@ pub fn visible_dxf(
     }
     if entities.is_empty() {
         return Err(
-            "DXF export needs a visible point, curve, or supported drawing annotation.".into(),
+            "DXF export needs a visible point, curve, planar fill, or supported drawing annotation.".into(),
         );
     }
     Ok((dxf::write_ascii(&entities)?, omitted))
@@ -8142,6 +8145,37 @@ BLOCK_RECORD
         assert!(document.graph.nodes.contains_key(edited.first().unwrap()));
         document.undo_pending().unwrap();
         assert_eq!(first(&mut document, &original), Value::PlanarText(text));
+    }
+
+    #[test]
+    fn dxf_export_includes_planar_hatches_without_editing_the_model() {
+        let mut document = doc();
+        let empty = BTreeSet::new();
+        let outer = run(&mut document, &empty, "Rectangle 10 8");
+        let inner = run(&mut document, &empty, "Rectangle 4 4");
+        let inner = run(&mut document, &inner, "Move 3 2 0");
+        let boundaries = outer.union(&inner).copied().collect();
+        run(&mut document, &boundaries, "Hatch Solid");
+        let before = document.graph.clone();
+        let visibility = crate::viewport::ObjectVisibility::default();
+        let (dxf, omitted) = visible_dxf(&mut document, &visibility).unwrap();
+        assert_eq!(omitted, 0);
+        assert_eq!(document.graph, before);
+        let drawing = mantis_kernel::dxf::read_ascii(dxf.as_bytes()).unwrap();
+        let fills: Vec<_> = drawing
+            .entities
+            .iter()
+            .filter_map(|entity| {
+                if let mantis_kernel::dxf::DxfGeometry::SolidHatch(fills) = &entity.geometry {
+                    Some(fills)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(fills.len(), 1);
+        assert_eq!(fills[0].len(), 1);
+        assert!((fills[0][0].area() - 64.0).abs() < 1e-9);
     }
 
     #[test]
