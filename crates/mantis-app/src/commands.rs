@@ -720,6 +720,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Detach selected CageEdit results from their cage while keeping their current shape and their downstream connections.",
     },
     CommandSpec {
+        name: "Cage",
+        component: "cage_control",
+        example: "Cage 0 0 0 2 2 2",
+        help: "Create an independent eight-point cage from two opposite XYZ corners or the bounds of selected geometry.",
+    },
+    CommandSpec {
         name: "CageEdit",
         component: "cage_edit_geometry",
         example: "CageEdit 8 0 0 1",
@@ -924,7 +930,7 @@ const VIEW_COMMANDS: &[CommandSpec] = &[
         name: "CagePointsOn",
         component: "",
         example: "CagePointsOn",
-        help: "Show the eight controls of one selected CageEdit result. Drag a corner in the current view to update linked objects.",
+        help: "Show the eight controls of one selected cage or CageEdit result. Drag a corner in the current view to update linked objects.",
     },
     CommandSpec {
         name: "PointsOff",
@@ -1995,6 +2001,9 @@ pub fn visible_dxf(
     let mut layer_styles = BTreeMap::new();
     let mut omitted = 0;
     for item in crate::viewport::collect_scene(graph, &doc.last_eval, visibility) {
+        if graph.nodes[&item.node].type_name == "cage_control" {
+            continue;
+        }
         let geometry = match item.geom {
             SceneGeom::Curve(curve) => DxfGeometry::Curve((*curve).clone()),
             SceneGeom::Point(point) => DxfGeometry::Point(point),
@@ -2479,9 +2488,10 @@ fn select_cage_links(
     if !options.is_empty() {
         return Err(format!("{command} takes no arguments."));
     }
-    let edges = graph.edges.iter().filter(|edge| {
-        (3..=10).contains(&edge.to.1) && graph.nodes.get(&edge.to.0).is_some_and(is_cage_result)
-    });
+    let edges = graph
+        .edges
+        .iter()
+        .filter(|edge| cage_corner_input(graph, edge.to));
     let cages: BTreeSet<_> = edges
         .clone()
         .filter(|edge| {
@@ -2498,7 +2508,10 @@ fn select_cage_links(
         controls
     } else {
         edges
-            .filter(|edge| controls.contains(&edge.from.0))
+            .filter(|edge| {
+                controls.contains(&edge.from.0)
+                    && graph.nodes.get(&edge.to.0).is_some_and(is_cage_result)
+            })
             .map(|edge| edge.to.0)
             .collect()
     };
@@ -2653,6 +2666,33 @@ impl Recipe {
             self.number(point, port as u16, value, label);
         }
         point
+    }
+    fn cage_controls(
+        &mut self,
+        bounds: mantis_kernel::BBox,
+        offset: Option<(usize, mantis_kernel::Vec3)>,
+    ) -> Vec<(NodeId, u16)> {
+        let mut corners = mantis_kernel::cage::cage_corners(bounds);
+        if let Some((index, offset)) = offset {
+            corners[index] = corners[index] + offset;
+        }
+        let minimum = self.vector_node(
+            &[bounds.min.x, bounds.min.y, bounds.min.z],
+            "cage rest minimum",
+        );
+        let maximum = self.vector_node(
+            &[bounds.max.x, bounds.max.y, bounds.max.z],
+            "cage rest maximum",
+        );
+        let handles = corners
+            .into_iter()
+            .enumerate()
+            .map(|(index, point)| self.cage_corner(index, [point.x, point.y, point.z]));
+        [minimum, maximum]
+            .into_iter()
+            .chain(handles)
+            .map(|id| (id, 0))
+            .collect()
     }
     fn frame(&mut self, plane: Plane, labels: [&str; 3]) -> NodeId {
         let frame = self.add("plane_axes");
@@ -4709,15 +4749,33 @@ fn is_cage_result(node: &mantis_graph::Node) -> bool {
     )
 }
 
+fn cage_input_offset(node: &mantis_graph::Node) -> Option<u16> {
+    if is_cage_result(node) {
+        Some(1)
+    } else if node.type_name == "cage_control" {
+        Some(0)
+    } else {
+        None
+    }
+}
+
+fn cage_corner_input(graph: &mantis_graph::Graph, (id, port): (NodeId, u16)) -> bool {
+    graph
+        .nodes
+        .get(&id)
+        .and_then(cage_input_offset)
+        .is_some_and(|offset| (offset + 2..=offset + 9).contains(&port))
+}
+
 pub(crate) fn cage_corner_sources(
     graph: &mantis_graph::Graph,
     cage: NodeId,
 ) -> Option<Vec<(NodeId, u16)>> {
-    graph.nodes.get(&cage).filter(|node| is_cage_result(node))?;
+    let offset = graph.nodes.get(&cage).and_then(cage_input_offset)? + 2;
     let mut corners = [None; 8];
     for edge in &graph.edges {
-        if edge.to.0 == cage && (3..=10).contains(&edge.to.1) {
-            corners[usize::from(edge.to.1 - 3)] = Some(edge.from);
+        if edge.to.0 == cage && (offset..offset + 8).contains(&edge.to.1) {
+            corners[usize::from(edge.to.1 - offset)] = Some(edge.from);
         }
     }
     corners.into_iter().collect()
@@ -4730,11 +4788,12 @@ fn move_cage_point(
 ) -> Result<CommandResult, String> {
     let [_, corner, x, y, z] = args else {
         return Err(
-            "Select a CageEdit result and use CageEdit Point <corner 1 to 8> <x> <y> <z>.".into(),
+            "Select a cage or CageEdit result and use CageEdit Point <corner 1 to 8> <x> <y> <z>."
+                .into(),
         );
     };
     if selection.len() != 1 {
-        return Err("Select one CageEdit result to move a cage point.".into());
+        return Err("Select one cage or CageEdit result to move a cage point.".into());
     }
     let cage = *selection.first().unwrap();
     let index = corner
@@ -4749,17 +4808,13 @@ fn move_cage_point(
     };
     let coordinates = [x, y, z];
     let corners = cage_corner_sources(&doc.graph, cage)
-        .ok_or("Select one result with an active eight-point cage.")?;
+        .ok_or("Select one active eight-point cage or CageEdit result.")?;
     let source = corners[index];
     let links = doc
         .graph
         .edges
         .iter()
-        .filter(|edge| {
-            edge.from == source
-                && (3..=10).contains(&edge.to.1)
-                && doc.graph.nodes.get(&edge.to.0).is_some_and(is_cage_result)
-        })
+        .filter(|edge| edge.from == source && cage_corner_input(&doc.graph, edge.to))
         .map(|edge| edge.to)
         .collect::<Vec<_>>();
     let mut recipe = Recipe::default();
@@ -4826,6 +4881,62 @@ fn move_cage_point(
     Ok(CommandResult {
         message: format!("Moved cage corner {}.", index + 1),
         selection: selection.clone(),
+    })
+}
+
+fn create_cage(
+    doc: &mut Document,
+    selection: &BTreeSet<NodeId>,
+    args: &[&str],
+) -> Result<CommandResult, String> {
+    use mantis_kernel::{cage::cage_bounds, BBox, Vec3};
+
+    let bounds = if args.is_empty() && !selection.is_empty() {
+        doc.evaluate();
+        selection.iter().try_fold(BBox::EMPTY, |bounds, id| {
+            let value = doc
+                .last_eval
+                .outputs
+                .get(id)
+                .and_then(|values| values.first())
+                .ok_or("The selected cage boundary geometry must evaluate first.")?;
+            value
+                .geometry_bounds(None)
+                .map(|object| bounds.union(object))
+        })?
+    } else {
+        let coordinates = args
+            .iter()
+            .map(|value| value.parse::<f64>().ok().filter(|v| v.is_finite()))
+            .collect::<Option<Vec<_>>>();
+        let Some([x1, y1, z1, x2, y2, z2]) = coordinates.as_deref() else {
+            return Err(
+                "Select geometry and use Cage, or enter Cage followed by two opposite XYZ corners."
+                    .into(),
+            );
+        };
+        let points = [Vec3::new(*x1, *y1, *z1), Vec3::new(*x2, *y2, *z2)];
+        BBox::from_points(&points)
+    };
+    let mut recipe = Recipe::default();
+    let controls = recipe.cage_controls(cage_bounds(bounds)?, None);
+    let cage = recipe.add("cage_control");
+    recipe.ops.extend(
+        controls
+            .into_iter()
+            .enumerate()
+            .map(|(port, from)| GraphOp::Connect {
+                from,
+                to: (cage, port as u16),
+            }),
+    );
+    recipe.layout(doc);
+    recipe.evaluate(doc, "Cage")?;
+    doc.end_gesture();
+    doc.apply_ops(recipe.ops)?;
+    Ok(CommandResult {
+        selection: BTreeSet::from([cage]),
+        message: "Created an eight-point box cage.".into(),
     })
 }
 
@@ -5075,6 +5186,9 @@ fn execute_with_context(
     }
     if spec.name == "ExtractOriginalCaptives" {
         return extract_original_captives(doc, selection, &args);
+    }
+    if spec.name == "Cage" {
+        return create_cage(doc, selection, &args);
     }
     if spec.name == "CageEdit"
         && args
@@ -5887,24 +6001,23 @@ fn execute_with_context(
             return Err("Select at most 256 nodes for one command.".into());
         }
     }
-    let cage_reference =
-        if reuse_cage {
-            let (references, captives): (Vec<_>, Vec<_>) = selected
-                .into_iter()
-                .partition(|id| is_cage_result(&doc.graph.nodes[id]));
-            match references.as_slice() {
+    let cage_reference = if reuse_cage {
+        let (references, captives): (Vec<_>, Vec<_>) = selected
+            .into_iter()
+            .partition(|id| cage_input_offset(&doc.graph.nodes[id]).is_some());
+        match references.as_slice() {
                 [reference] if !captives.is_empty() => {
                     selected = captives;
                     Some(*reference)
                 }
                 _ => return Err(
-                    "Select one active cage result and at least one new object for CageEdit Reuse."
+                    "Select one cage or CageEdit result and at least one new object for CageEdit Reuse."
                         .into(),
                 ),
             }
-        } else {
-            None
-        };
+    } else {
+        None
+    };
     if spec.name == "CloseCrv" {
         doc.evaluate();
         selected.retain(|id| {
@@ -6102,9 +6215,10 @@ fn execute_with_context(
     };
     let cage_inputs = if let Some(reference) = cage_reference {
         let mut inputs = [None; 10];
+        let offset = cage_input_offset(&doc.graph.nodes[&reference]).unwrap();
         for edge in &doc.graph.edges {
-            if edge.to.0 == reference && (1..=10).contains(&edge.to.1) {
-                inputs[usize::from(edge.to.1 - 1)] = Some(edge.from);
+            if edge.to.0 == reference && (offset..offset + 10).contains(&edge.to.1) {
+                inputs[usize::from(edge.to.1 - offset)] = Some(edge.from);
             }
         }
         inputs
@@ -6112,10 +6226,7 @@ fn execute_with_context(
             .collect::<Option<Vec<_>>>()
             .ok_or("CageEdit Reuse needs a linked rest box and all eight cage control points.")?
     } else if cage_edit {
-        use mantis_kernel::{
-            cage::{cage_bounds, cage_corners},
-            BBox, Vec3,
-        };
+        use mantis_kernel::{cage::cage_bounds, BBox, Vec3};
         let bounds = selected.iter().try_fold(BBox::EMPTY, |bounds, &node| {
             let geometry = first_output(node).ok_or("Select curves or meshes for CageEdit.")?;
             geometry
@@ -6123,24 +6234,11 @@ fn execute_with_context(
                 .map(|object| bounds.union(object))
         })?;
         let bounds = cage_bounds(bounds)?;
-        let mut points = cage_corners(bounds);
-        if let [corner, x, y, z] = nums.as_slice() {
-            let index = *corner as usize - 1;
-            points[index] = points[index] + Vec3::new(*x, *y, *z);
-        }
-        let min = [bounds.min.x, bounds.min.y, bounds.min.z];
-        let max = [bounds.max.x, bounds.max.y, bounds.max.z];
-        let minimum = recipe.vector_node(&min, "cage rest minimum");
-        let maximum = recipe.vector_node(&max, "cage rest maximum");
-        let handles: [NodeId; 8] = std::array::from_fn(|index| {
-            let Vec3 { x, y, z } = points[index];
-            recipe.cage_corner(index, [x, y, z])
-        });
-        [minimum, maximum]
-            .into_iter()
-            .chain(handles)
-            .map(|id| (id, 0))
-            .collect()
+        let offset = match nums.as_slice() {
+            [corner, x, y, z] => Some((*corner as usize - 1, Vec3::new(*x, *y, *z))),
+            _ => None,
+        };
+        recipe.cage_controls(bounds, offset)
     } else {
         Vec::new()
     };
@@ -11337,6 +11435,55 @@ BLOCK_RECORD
 
         run(&mut d, &caged, "CageEdit Point 8 1 2 3.5");
         assert_eq!(cage_corner_sources(&d.graph, cage).unwrap()[7], replaced);
+    }
+
+    #[test]
+    fn standalone_cage_attaches_new_geometry_and_keeps_its_guides_out_of_dxf() {
+        use crate::viewport::{ObjectVisibility, ViewportPanel};
+        use mantis_kernel::dxf::{self, DxfGeometry};
+
+        let mut d = doc();
+        let cage = run(&mut d, &BTreeSet::new(), "Cage 0 0 0 2 2 2");
+        let cage_id = *cage.first().unwrap();
+        d.evaluate();
+        assert!(
+            matches!(&d.last_eval.outputs[&cage_id][0], Value::List(edges) if edges.len() == 12)
+        );
+        let mut viewport = ViewportPanel::new();
+        viewport.rebuild_scene(&d, &cage);
+        assert_eq!(
+            viewport
+                .control_points_command(&d, "CagePointsOn", &[], &cage)
+                .unwrap(),
+            "Showing 8 cage control points."
+        );
+        let visibility = ObjectVisibility::default();
+        assert!(visible_dxf(&mut d, &visibility).is_err());
+        run(&mut d, &cage, "CageEdit Point 8 2 2 3");
+
+        let line = run(&mut d, &BTreeSet::new(), "Line 0 0 0 2 2 2");
+        let selected = cage.union(&line).copied().collect();
+        let result = run(&mut d, &selected, "CageEdit Reuse");
+        let result_id = *result.first().unwrap();
+        assert_eq!(
+            cage_corner_sources(&d.graph, cage_id),
+            cage_corner_sources(&d.graph, result_id)
+        );
+        assert_eq!(
+            select_cage_links(&d.graph, &cage, false, &[])
+                .unwrap()
+                .selection,
+            result
+        );
+        let (drawing, _) = visible_dxf(&mut d, &visibility).unwrap();
+        let drawing = dxf::read_ascii(drawing.as_bytes()).unwrap();
+        let [entity] = drawing.entities.as_slice() else {
+            panic!("Only the captive curve should be exported");
+        };
+        let DxfGeometry::Curve(mantis_kernel::Curve::Nurbs(curve)) = &entity.geometry else {
+            panic!("Expected the exact deformed spline");
+        };
+        assert!((curve.point_at(1.0).z - 3.0).abs() < 1e-9);
     }
 
     #[test]

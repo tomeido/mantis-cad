@@ -79,7 +79,7 @@ impl ControlGrips {
     pub fn hint(&self, editable: bool) -> &'static str {
         match (&self.controls, self.mode, editable) {
             (None, Some(ControlMode::Cage), _) => {
-                "Select one unlocked cage result · Esc hides control points"
+                "Select one unlocked cage · Esc hides control points"
             }
             (None, _, _) => "Select one unlocked curve · Esc hides control points",
             (Some(_), _, true) => {
@@ -101,7 +101,7 @@ impl ControlGrips {
     ) -> Result<(), String> {
         let message = match mode {
             ControlMode::Curve => "Select one visible, unlocked curve.",
-            ControlMode::Cage => "Select one visible, unlocked CageEdit result.",
+            ControlMode::Cage => "Select one visible, unlocked cage or CageEdit result.",
         };
         let mut items = scene.iter().filter(|item| selection.contains(&item.node));
         let Some(item) = items.next().filter(|item| !item.locked) else {
@@ -265,12 +265,9 @@ impl ControlGrips {
                     .for_each(draw_edge);
             }
             ControlTarget::Cage => {
-                for axis in [1, 2, 4] {
-                    (0..8)
-                        .filter(|index| index & axis == 0)
-                        .map(|index| (index, index | axis))
-                        .for_each(&draw_edge);
-                }
+                mantis_kernel::cage::CAGE_EDGES
+                    .into_iter()
+                    .for_each(draw_edge);
             }
         }
         for (position, color) in pixels {

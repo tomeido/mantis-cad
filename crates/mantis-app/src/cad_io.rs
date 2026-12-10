@@ -1747,6 +1747,7 @@ fn collect_geometry_records(
     let mut nodes: Vec<_> = graph
         .nodes
         .values()
+        .filter(|node| node.type_name != "cage_control")
         .filter(|n| {
             selected
                 .map(|s| s.contains(&n.id))
