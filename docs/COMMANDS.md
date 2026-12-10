@@ -759,13 +759,17 @@ Loft의 단면 순서는 노드 위치의 위→아래, 같은 높이에서는 �
 패턴 `HATCH`는 연속선, 파선, 점을 경계와 구멍에 맞춰 자른 묶음으로 가져옵니다.
 각 선 패턴의 배치, 각도, 간격과 파선의 시작 위치를 유지합니다. 파일 단위는 밀리미터로 변환하며,
 지원 범위 밖의 개체 수는 가져오기 결과에 표시합니다.
+새로 추가되는 레이어에는 DXF의 트루 컬러 또는 색상 인덱스를 적용합니다. 꺼져 있거나
+동결된 레이어는 숨긴 상태로 가져옵니다. 같은 이름이 있으면 현재 도면의 레이어를 사용합니다.
 [Autodesk HATCH 공식 도움말](https://help.autodesk.com/cloudhelp/2024/ENU/AutoCAD-DXF/files/GUID-C6C71CED-CE0F-4184-82A5-07AD6241F15B.htm)
 [Autodesk DXF 패턴 데이터 공식 도움말](https://help.autodesk.com/cloudhelp/2016/ENU/AutoCAD-DXF/files/GUID-7C05C0EC-B0FB-4A86-A164-B9E5C6C03990.htm)
 [Autodesk 파선 해치 패턴 공식 도움말](https://help.autodesk.com/cloudhelp/2022/ENU/AutoCAD-Customization/files/GUID-B67FADB9-0F10-4536-ABC4-BB7D8BDDF5B1.htm)
+[Autodesk DXF 레이어 테이블 공식 도움말](https://help.autodesk.com/cloudhelp/2021/ENU/AutoCAD-DXF/files/GUID-D94802B0-8BE8-4AC9-8054-17197688AFDB.htm)
 **File → Export DXF drawing…**은 표시되는 점·곡선·평면 채우기·평면 텍스트·지원되는
 치수를 밀리미터 단위 ASCII DXF에 저장합니다. DXF가 지원하는 종횡비의 완전한 타원은
 편집 가능한 `ELLIPSE`로 기록하고, 잘린 타원 호는 유리 `SPLINE`으로 보존합니다. 경계가 닫힌 평면 메시를 솔리드
-`HATCH`로 기록하며, 내부 구멍과 레이어를 보존합니다. 가져온 패턴 해치의 선과 점은 각각
+`HATCH`로 기록하며, 내부 구멍과 레이어를 보존합니다. 레이어 색은 DXF 트루 컬러로 기록합니다.
+가져온 패턴 해치의 선과 점은 각각
 `LINE`과 `POINT`로 저장합니다. 지시선은 글자가 연결된
 `LEADER`로 기록합니다. 정렬·회전·반지름·지름·좌표·각도 치수는 측정값을 편집할 수 있는
 `DIMENSION` 개체로 기록되며 치수선과 라벨은 대응 블록에 저장합니다. 평면 텍스트는 위치·방향·높이·한글·줄바꿈을 보존하며,
