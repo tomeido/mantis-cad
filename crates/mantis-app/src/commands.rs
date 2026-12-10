@@ -1745,7 +1745,7 @@ pub fn visible_dxf(
     visibility: &crate::viewport::ObjectVisibility,
 ) -> Result<(String, usize), String> {
     use crate::viewport::{layers, SceneGeom};
-    use mantis_kernel::dxf::{self, DxfEntity, DxfGeometry};
+    use mantis_kernel::dxf::{self, DxfEntity, DxfGeometry, DxfText};
 
     doc.evaluate();
     let graph = doc.display_graph();
@@ -1755,13 +1755,25 @@ pub fn visible_dxf(
         let geometry = match item.geom {
             SceneGeom::Curve(curve) => DxfGeometry::Curve((*curve).clone()),
             SceneGeom::Point(point) => DxfGeometry::Point(point),
+            SceneGeom::PlanarText(text) => {
+                let annotation = DxfText {
+                    origin: text.origin,
+                    right: text.right,
+                    up: text.up,
+                    text: text.text.to_string(),
+                };
+                if !annotation.can_export() {
+                    omitted += 1;
+                    continue;
+                }
+                DxfGeometry::MultilineText(annotation)
+            }
             SceneGeom::Mesh(_)
             | SceneGeom::AnnotationDot(_)
             | SceneGeom::AlignedDimension(_)
             | SceneGeom::RadialDimension(_)
             | SceneGeom::AngularDimension(_)
-            | SceneGeom::LeaderAnnotation(_)
-            | SceneGeom::PlanarText(_) => {
+            | SceneGeom::LeaderAnnotation(_) => {
                 omitted += 1;
                 continue;
             }
@@ -1775,7 +1787,9 @@ pub fn visible_dxf(
         entities.push(DxfEntity { layer, geometry });
     }
     if entities.is_empty() {
-        return Err("DXF export needs a visible point or curve.".into());
+        return Err(
+            "DXF export needs a visible point, curve, or supported planar text annotation.".into(),
+        );
     }
     Ok((dxf::write_ascii(&entities)?, omitted))
 }
@@ -1893,6 +1907,12 @@ pub fn import_geometry_file(
                 let geometry = match entity.geometry {
                     DxfGeometry::Point(point) => GeometryData::Point { point },
                     DxfGeometry::Curve(curve) => GeometryData::Curve { curve },
+                    DxfGeometry::MultilineText(text) => GeometryData::PlanarText {
+                        origin: text.origin,
+                        right: text.right,
+                        up: text.up,
+                        text: text.text,
+                    },
                 };
                 GeometryRecord {
                     name: format!("{name} {}", index + 1),
@@ -5967,6 +5987,46 @@ mod tests {
         }
         d.undo_pending().unwrap();
         assert!(d.graph.nodes.is_empty());
+    }
+
+    #[test]
+    fn dxf_multiline_text_is_editable_and_preserves_orientation_and_layer() {
+        let mut document = doc();
+        let input = "0\nSECTION\n2\nENTITIES\n0\nMTEXT\n8\nReview\n10\n1\n20\n2\n30\n3\n40\n2\n11\n0\n21\n1\n31\n0\n210\n1\n220\n0\n230\n0\n1\n한글\\PAgain\n0\nENDSEC\n0\nEOF\n";
+        let original = import_geometry_file(
+            &mut document,
+            GeometryImportFormat::Dxf,
+            "Notes.dxf",
+            input.as_bytes(),
+        )
+        .unwrap()
+        .selection;
+        let Value::PlanarText(text) = first(&mut document, &original) else {
+            panic!("expected imported planar text");
+        };
+        assert_eq!(&*text.text, "한글\nAgain");
+        assert_eq!(text.origin, Vec3::new(1.0, 2.0, 3.0));
+        assert_eq!((text.right, text.up), (Vec3::Y * 2.0, Vec3::Z * 2.0));
+        let edited = run(&mut document, &original, "SetText 검토 완료");
+        let before_export = document.graph.clone();
+        let viewport = crate::viewport::ViewportPanel::new();
+        let (output, omitted) = visible_dxf(&mut document, &viewport.object_visibility).unwrap();
+        assert_eq!(omitted, 0);
+        let read = mantis_kernel::dxf::read_ascii(output.as_bytes()).unwrap();
+        assert_eq!(read.entities[0].layer, "Review");
+        let mantis_kernel::dxf::DxfGeometry::MultilineText(saved) = &read.entities[0].geometry
+        else {
+            panic!("expected exported planar text");
+        };
+        assert_eq!(saved.text, "검토 완료");
+        assert_eq!(
+            (saved.origin, saved.right, saved.up),
+            (text.origin, text.right, text.up)
+        );
+        assert_eq!(document.graph, before_export);
+        assert!(document.graph.nodes.contains_key(edited.first().unwrap()));
+        document.undo_pending().unwrap();
+        assert_eq!(first(&mut document, &original), Value::PlanarText(text));
     }
 
     #[test]

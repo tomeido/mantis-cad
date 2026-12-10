@@ -1,12 +1,12 @@
 //! ASCII DXF export for model-space points and curves.
 
-use super::{object_plane, DxfEntity, DxfGeometry, MAX_DXF_BYTES, MAX_ENTITIES};
+use super::{object_plane, DxfEntity, DxfGeometry, DxfText, MAX_DXF_BYTES, MAX_ENTITIES};
 use crate::{Curve, Vec3};
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
 use std::fmt::{Display, Write as _};
 
-/// Write points and curves in millimeters with their model layers.
+/// Write points, curves, and plain multiline text in millimeters with their model layers.
 pub fn write_ascii(entities: &[DxfEntity]) -> Result<String, String> {
     if entities.is_empty() || entities.len() > MAX_ENTITIES {
         return Err("DXF export needs between 1 and 10,000 drawing objects.".into());
@@ -58,6 +58,7 @@ pub fn write_ascii(entities: &[DxfEntity]) -> Result<String, String> {
                 writer.point(10, *point)?;
             }
             DxfGeometry::Curve(curve) => writer.curve(layer, curve)?,
+            DxfGeometry::MultilineText(text) => writer.multiline_text(layer, text)?,
         }
         if writer.text.len() > MAX_DXF_BYTES {
             return Err("DXF file exceeds 32 MiB.".into());
@@ -131,6 +132,47 @@ impl Writer {
         self.group(100, "AcDbEntity");
         self.group(8, layer);
         self.group(100, subclass);
+    }
+
+    fn multiline_text(&mut self, layer: &str, annotation: &DxfText) -> Result<(), String> {
+        if !annotation.can_export() {
+            return Err(
+                "DXF multiline text needs perpendicular axes at the same model scale.".into(),
+            );
+        }
+        self.entity("MTEXT", layer, "AcDbMText");
+        self.point(10, annotation.origin)?;
+        self.group(40, annotation.up.length());
+        self.group(41, 0);
+        self.group(71, 1);
+        self.group(72, 1);
+        let direction = annotation.right.normalized();
+        let normal = direction.cross(annotation.up.normalized());
+        self.point(210, normal)?;
+        self.point(11, direction)?;
+        let mut encoded = String::new();
+        for ch in annotation.text.chars() {
+            match ch {
+                '\n' => encoded.push_str("\\P"),
+                literal @ ('\\' | '{' | '}') => {
+                    encoded.push('\\');
+                    encoded.push(literal);
+                }
+                plain => encoded.push(plain),
+            }
+        }
+        let mut remaining = encoded.as_str();
+        while remaining.len() > 250 {
+            let boundary = (1..=250)
+                .rev()
+                .find(|&offset| remaining.is_char_boundary(offset))
+                .expect("a UTF-8 character needs at most four bytes");
+            let (chunk, rest) = remaining.split_at(boundary);
+            self.group(3, chunk);
+            remaining = rest;
+        }
+        self.group(1, remaining);
+        Ok(())
     }
 
     fn curve(&mut self, layer: &str, curve: &Curve) -> Result<(), String> {

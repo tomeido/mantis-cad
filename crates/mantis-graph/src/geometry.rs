@@ -41,6 +41,12 @@ pub enum GeometryData {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         style: Option<AnnotationDotStyle>,
     },
+    PlanarText {
+        origin: Vec3,
+        right: Vec3,
+        up: Vec3,
+        text: String,
+    },
     Plane {
         plane: Plane,
     },
@@ -132,6 +138,18 @@ impl GeometryData {
                 }
                 Ok(())
             }
+            Self::PlanarText {
+                origin,
+                right,
+                up,
+                text,
+            } => {
+                valid_point(*origin)?;
+                valid_point(*right)?;
+                valid_point(*up)?;
+                crate::PlanarText::new(*origin, *right, *up, text)?;
+                Ok(())
+            }
             Self::Plane { plane } => valid_plane(plane),
             Self::Curve { curve } => valid_curve(curve),
             Self::Mesh { mesh } => {
@@ -177,6 +195,17 @@ impl GeometryData {
                 anchor,
                 text: text.into(),
                 style: style.map(Arc::new),
+            }),
+            Self::PlanarText {
+                origin,
+                right,
+                up,
+                text,
+            } => Value::PlanarText(crate::PlanarText {
+                origin,
+                right,
+                up,
+                text: text.into(),
             }),
             Self::Plane { plane } => Value::Plane(plane),
             Self::Curve { curve } => Value::Curve(Arc::new(curve)),
