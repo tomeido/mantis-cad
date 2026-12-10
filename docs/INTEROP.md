@@ -43,7 +43,7 @@ Linux CAD 호환팩은 `mantis-cad-VERSION-compat-linux-macos-setup.tar.gz`를 �
    항목 전체를 제거할 수 있습니다. 지원하지 않는 항목은 창의 진단에 표시됩니다.
 3. **Export**에서 새 파일 경로와 확장자를 입력하고 **Export file**을 누릅니다.
    기존 파일을 덮어쓰지 않으므로 저장할 때는 새 이름을 사용하세요.
-4. `.3dm`·STEP은 선택한 형상만 저장하거나, **Selected geometry only**를
+4. `.3dm`·STEP·IGES는 선택한 형상만 저장하거나, **Selected geometry only**를
    해제해 미리보기가 켜진 형상들을 저장합니다. GHX·GH는 그래프를 저장합니다.
 
 프로젝트 자체는 기존 `.mantis` 형식으로 보관할 수 있습니다. 호환팩으로 만든

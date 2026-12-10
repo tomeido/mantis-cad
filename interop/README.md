@@ -26,6 +26,7 @@ sh setup.sh --uninstall    # 설치한 모듈 제거
 
 - `.3dm`: 점, 선, 폴리라인, 유리 NURBS, 원/호, 메시 미리보기. 원본 개체 속성과 문서 테이블을 보존하고 변경 없는 문서는 원본 바이트 그대로 다시 저장합니다. 미리보기를 만들 수 없는 개체도 원본 형상을 보존하며 경고합니다.
 - 실제 OpenCascade B-rep: Box/Sphere/Cylinder, Union/Difference/Intersection, 평면 Trim, 모서리 Fillet, STEP 입출력. Fillet의 빈 edge 목록은 전체 모서리입니다. 치수와 내부 BREP 단위는 mm입니다. 알려진 Rhino 문서 단위는 자동 환산합니다.
+- IGES (`.igs`, `.iges`)는 B-rep 솔리드와 면, 편집 가능한 곡선과 점을 교환합니다. 형상은 mm로 환산됩니다.
 - Rhino의 평면 B-rep, 자연 경계를 가진 NURBS 면, 닫힌 삼각형 메시를 OpenCascade로 변환할 수 있습니다. 임의의 경계로 잘린 곡면을 정확하게 교환하려면 STEP을 사용합니다. 메시 변환은 세모 면을 유지합니다.
 - 구, 전체 원기둥·원뿔·절두원뿔·토러스, 직육면체, 구멍을 포함한 단일 평면, U·V 경계가 직사각형인 비주기 NURBS 단일 면은 편집 가능한 Rhino B-rep으로 저장합니다. 그 밖의 OpenCascade 형상에는 Rhino 메시와 정확한 BREP 원본을 함께 씁니다. Rhino에서 메시가 수정되면 이전 BREP 데이터는 폐기됩니다.
 - CAD 도구의 **Insert Surface Knots**에서 직사각형 U·V 경계를 가진 단일 비주기 NURBS 면의 형상을 유지하면서 제어점 행이나 열을 추가할 수 있습니다.

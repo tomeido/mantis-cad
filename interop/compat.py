@@ -58,13 +58,18 @@ def dispatch(command, request):
             import OCP
             capabilities["ocp"] = OCP.__version__
             capabilities["commands"] += ["brep", "import_step", "export_step"]
+            try:
+                from OCP import IGESControl
+                capabilities["commands"] += ["import_iges", "export_iges"]
+            except ImportError:
+                pass
         except ImportError:
             pass
         return capabilities
     if command in ("import_3dm", "export_3dm"):
         import rhino_bridge
         return getattr(rhino_bridge, command)(request)
-    if command in ("brep", "import_step", "export_step"):
+    if command in ("brep", "import_step", "export_step", "import_iges", "export_iges"):
         import ocp_bridge
         return getattr(ocp_bridge, command)(request)
     raise BridgeError(f"Unknown command: {command}")
@@ -73,7 +78,7 @@ def dispatch(command, request):
 def main():
     try:
         if len(sys.argv) != 2:
-            raise BridgeError("Usage: python compat.py capabilities|import_3dm|export_3dm|brep|import_step|export_step")
+            raise BridgeError("Usage: python compat.py capabilities|import_3dm|export_3dm|brep|import_step|export_step|import_iges|export_iges")
         raw = sys.stdin.buffer.read(MAX_BYTES + 1)
         if len(raw) > MAX_BYTES:
             raise BridgeError("Request exceeds 64 MiB")

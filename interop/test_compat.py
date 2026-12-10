@@ -30,6 +30,59 @@ class CompatibilityTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_iges_roundtrip_preserves_solids_curves_and_points(self):
+        line = {"name": "Guide", "geometry": {"kind": "curve", "curve": {
+            "Line": {"a": p(0, 7, 0), "b": p(3, 7, 4)}}}}
+        point = {"name": "Datum", "geometry": {"kind": "point", "point": p(9, 4, 2)}}
+        controls = [{"geometry": {"kind": "point", "point": p(x, y, z)}}
+                    for y in (10, 12) for x, z in ((0, 0), (2, 1), (4, 0))]
+        grid = ocp.brep({"operation": "surface_control_point_grid", "objects": controls,
+                         "parameters": {"counts": [3, 2], "degrees": [2, 1]}})
+        face, sheet = ocp.standalone_nurbs_face(grid["objects"], [], None, "IGES fixture")
+        sheet.SetPole(2, 1, sheet.Pole(2, 1), .75)
+        surface = ocp.shape_record(ocp.refined_nurbs_face(face, sheet), "Rational sheet")
+        path = self.root / "editable.IGES"
+        request = {"path": str(path), "objects": [self.box(), surface, line, point]}
+        self.assertEqual(ocp.export_iges(request)["written"], 4)
+        saved = path.read_bytes()
+        with self.assertRaisesRegex(common.BridgeError, "already exists"):
+            ocp.export_iges(request)
+        self.assertEqual(path.read_bytes(), saved)
+
+        process = subprocess.run([sys.executable, "-I", str(Path(__file__).with_name("compat.py")), "import_iges"],
+                                 input=json.dumps({"path": str(path)}).encode(), capture_output=True)
+        self.assertEqual(process.returncode, 0, process.stderr)
+        restored = json.loads(process.stdout)
+        self.assertEqual(restored["document"], {"units": 2, "format": "IGES", "coordinate_units": "millimeters"})
+        shapes = [ocp.decode_shape(record["source"]["data"]) for record in restored["objects"]
+                  if record["geometry"]["kind"] == "mesh"]
+        solid, = [shape for shape in shapes if shape.ShapeType() == ocp.TopAbs_SOLID]
+        recovered, = [shape for shape in shapes if shape.ShapeType() != ocp.TopAbs_SOLID]
+        self.assertAlmostEqual(ocp.metrics(solid)["volume"], 24.0)
+        face, = ocp.explore(recovered, ocp.TopAbs_FACE)
+        spline = ocp.BRepAdaptor_Surface(ocp.TopoDS.Face_s(face)).BSpline()
+        self.assertTrue(spline.IsURational() or spline.IsVRational())
+        self.assertLess(spline.Value(.5, .4).Distance(sheet.Value(.5, .4)), 1e-8)
+        curve, = [record["geometry"]["curve"] for record in restored["objects"] if record["geometry"]["kind"] == "curve"]
+        reopened = bridge.curve_to_rhino(curve)
+        self.assertAlmostEqual(reopened.PointAtStart.DistanceTo(reopened.PointAtEnd), 5.0)
+        datum, = [record["geometry"]["point"] for record in restored["objects"] if record["geometry"]["kind"] == "point"]
+        self.assertEqual(datum, point["geometry"]["point"])
+
+    def test_iges_import_converts_an_independent_inch_file_to_millimeters(self):
+        from OCP.IGESControl import IGESControl_Writer
+
+        shape = ocp.decode_shape(self.box()["source"]["data"])
+        writer = IGESControl_Writer("INCH", 1)
+        self.assertTrue(writer.AddShape(shape))
+        writer.ComputeModel()
+        self.assertEqual(writer.Model().GlobalSection().UnitValue(), 25.4)
+        path = self.root / "inch-solid.igs"
+        self.assertTrue(writer.Write(str(path)))
+        restored = ocp.import_iges({"path": str(path)})
+        self.assertAlmostEqual(restored["metrics"]["volume"], 24.0, places=6)
+        self.assertEqual(restored["objects"][0]["source"]["format"], "ocp-brep")
+
     def box(self, origin=None, size=None):
         return ocp.brep({"operation": "box", "parameters": {
             "origin": origin or p(), "size": size or p(2, 3, 4)}})["objects"][0]

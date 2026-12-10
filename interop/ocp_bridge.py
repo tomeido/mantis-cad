@@ -1,10 +1,12 @@
-"""Optional exact OpenCascade B-rep modeling and STEP exchange (without VTK)."""
+"""Optional exact OpenCascade B-rep modeling and STEP/IGES exchange (without VTK)."""
 
 import base64
 from collections import Counter
 import io
 from itertools import combinations, pairwise
 import math
+from pathlib import Path
+import tempfile
 
 from OCP.Approx import Approx_IsoParametric
 from OCP.BRep import BRep_Builder, BRep_Tool
@@ -49,6 +51,7 @@ from OCP.HLRAlgo import HLRAlgo_Projector
 from OCP.HLRBRep import HLRBRep_Algo, HLRBRep_HLRToShape
 from OCP.IFSelect import IFSelect_RetDone
 from OCP.IntCurvesFace import IntCurvesFace_ShapeIntersector
+from OCP.Interface import Interface_Static
 from OCP.Precision import Precision
 from OCP.ShapeAnalysis import ShapeAnalysis_FreeBounds
 from OCP.STEPControl import STEPControl_AsIs, STEPControl_Reader, STEPControl_Writer
@@ -3500,4 +3503,102 @@ def export_step(request):
         if writer.Write(str(target)) != IFSelect_RetDone:
             raise BridgeError("OpenCascade could not write STEP")
     path = atomic_export(request, (".step", ".stp"), write)
+    return {"written": len(objects), "path": path, "warnings": warnings}
+
+
+IGES_EXTENSIONS = (".igs", ".iges")
+
+
+def iges_geometry(part, warnings):
+    kind = part.ShapeType()
+    if kind == TopAbs_VERTEX:
+        yield {"kind": "point", "point": point_data(BRep_Tool.Pnt_s(TopoDS.Vertex_s(part)))}
+    elif kind == TopAbs_EDGE:
+        yield {"kind": "curve", "curve": duplicate_edge_curve(TopoDS.Edge_s(part))}
+    elif kind == TopAbs_WIRE:
+        for curve in border_curve_parts(part, BRep_Tool.IsClosed_s(part), warnings):
+            yield {"kind": "curve", "curve": curve}
+
+
+def import_iges(request):
+    from OCP.IGESControl import IGESControl_Controller, IGESControl_Reader
+
+    path, data = read_file(request.get("path"), IGES_EXTENSIONS)
+    IGESControl_Controller.Init_s()
+    parameter = "xstep.cascade.unit"
+    old_unit = Interface_Static.CVal_s(parameter)
+    Interface_Static.SetCVal_s(parameter, "MM")
+    try:
+        with tempfile.TemporaryDirectory(prefix="mantis-iges-") as directory:
+            snapshot = Path(directory) / "source.igs"
+            snapshot.write_bytes(data)
+            reader = IGESControl_Reader()
+            if reader.ReadFile(str(snapshot)) != IFSelect_RetDone:
+                raise BridgeError("OpenCascade could not read the IGES file")
+            root_count = reader.NbRootsForTransfer()
+            if root_count > MAX_OBJECTS:
+                raise BridgeError("IGES file exceeds the geometry limit")
+            transferred = reader.TransferRoots()
+            if not transferred:
+                raise BridgeError("OpenCascade could not transfer IGES geometry")
+            shape = reader.OneShape()
+    finally:
+        Interface_Static.SetCVal_s(parameter, old_unit)
+    if shape.IsNull():
+        raise BridgeError("The IGES file contains no supported geometry")
+
+    warnings = ["IGES import transfers geometry in millimeters"]
+    if transferred < root_count:
+        warnings.append(f"OpenCascade transferred {transferred} of {root_count} IGES roots")
+    objects = []
+    for index, part in enumerate(shape_parts(shape), 1):
+        name = (f"{path.stem} {index}")[:1024]
+        if next(explore(part, TopAbs_FACE), None) is not None:
+            objects.append(shape_record(part, name))
+        else:
+            try:
+                geometry = list(iges_geometry(part, warnings))
+            except BridgeError as error:
+                warnings.append(f"Skipped IGES object {index}: {error}")
+                continue
+            for item in geometry:
+                objects.append({"name": name, "layer": "MantisCAD IGES", "geometry": item})
+        if len(objects) > MAX_OBJECTS:
+            raise BridgeError("IGES import exceeds the geometry limit")
+    if not objects:
+        raise BridgeError("The IGES file contains no supported geometry")
+    return {"objects": objects, "warnings": warnings, "metrics": metrics(shape),
+            "document": {"units": 2, "format": "IGES", "coordinate_units": "millimeters"}}
+
+
+def export_iges(request):
+    from OCP.IGESControl import IGESControl_Writer
+    from rhino_bridge import unit_scale_to_mm
+
+    warnings, objects = [], records(request)
+    if not objects:
+        raise BridgeError("IGES export needs at least one object")
+    document = request.get("document")
+    scale = unit_scale_to_mm(document, warnings)
+    shapes = []
+    for record in objects:
+        geometry = record["geometry"]
+        if geometry.get("kind") == "point":
+            point = gp_Pnt(*(component * scale for component in xyz(geometry.get("point"))))
+            shapes.append(BRepBuilderAPI_MakeVertex(point).Vertex())
+        elif geometry.get("kind") == "curve":
+            shapes.append(curve_wire(geometry.get("curve"), scale))
+        else:
+            shapes.append(shape_from_record(record, warnings, document))
+
+    def write(target):
+        writer = IGESControl_Writer("MM", 1)
+        for shape in shapes:
+            if not writer.AddShape(shape):
+                raise BridgeError("OpenCascade could not transfer geometry to IGES")
+        writer.ComputeModel()
+        if not writer.Write(str(target)):
+            raise BridgeError("OpenCascade could not write IGES")
+
+    path = atomic_export(request, IGES_EXTENSIONS, write)
     return {"written": len(objects), "path": path, "warnings": warnings}
