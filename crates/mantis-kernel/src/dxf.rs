@@ -27,6 +27,16 @@ pub enum DxfGeometry {
     Curve(Curve),
     MultilineText(DxfText),
     SingleLineText(DxfText),
+    LinearDimension(DxfLinearDimension),
+}
+
+pub struct DxfLinearDimension {
+    pub start: Vec3,
+    pub end: Vec3,
+    pub placement: Vec3,
+    /// The dimension direction for a rotated measurement. Aligned lengths
+    /// follow the measured points in their own plane.
+    pub plane: Option<Plane>,
 }
 
 pub struct DxfText {
@@ -79,7 +89,7 @@ impl Group<'_> {
     }
 }
 
-/// Read editable model-space points, curves, and plain text.
+/// Read editable model-space points, curves, plain text, and linear dimensions.
 /// Drawing units convert to millimeters when the header declares them.
 pub fn read_ascii(bytes: &[u8]) -> Result<DxfDrawing, String> {
     if bytes.len() > MAX_DXF_BYTES {
@@ -468,6 +478,58 @@ fn decode_mtext(encoded: &str) -> Option<String> {
     Some(text)
 }
 
+fn parse_linear_dimension(fields: Fields<'_>, scale: f64) -> Result<Option<DxfGeometry>, String> {
+    let flags = fields.flags(70)?;
+    let kind = flags & 31;
+    if !matches!(kind, 0 | 1) || flags & !63 != 0 {
+        return Ok(None);
+    }
+    // Group 1 can override or suppress the computed measurement. Group 52
+    // can skew extension lines. Preserve the document by skipping them.
+    if fields.get(1).is_some_and(|text| !matches!(text, "" | "<>"))
+        || fields.number(52, Some(0.0))? != 0.0
+    {
+        return Ok(None);
+    }
+    let start = fields.point(13, scale)?;
+    let end = fields.point(14, scale)?;
+    let placement = fields.point(10, scale)?;
+    let span = end - start;
+    let relative = placement - start;
+    let plane = if kind == 0 {
+        let ocs = fields.ocs()?;
+        let radians = fields.number(50, Some(0.0))?.to_radians();
+        let (sin, cos) = radians.sin_cos();
+        let x_axis = ocs.x_axis * cos + ocs.y_axis * sin;
+        let y_axis = ocs.y_axis * cos - ocs.x_axis * sin;
+        let height = relative
+            .dot(y_axis)
+            .abs()
+            .max((placement - end).dot(y_axis).abs());
+        if span.dot(x_axis).abs() <= 1e-9 || height <= 1e-9 {
+            return Ok(None);
+        }
+        Some(Plane {
+            origin: placement,
+            x_axis,
+            y_axis,
+        })
+    } else {
+        let direction = span.normalized();
+        let height = (relative - direction * relative.dot(direction)).length();
+        if span.length() <= 1e-9 || height <= 1e-9 {
+            return Ok(None);
+        }
+        None
+    };
+    Ok(Some(DxfGeometry::LinearDimension(DxfLinearDimension {
+        start,
+        end,
+        placement,
+        plane,
+    })))
+}
+
 fn parse_entity(name: &str, fields: Fields<'_>, scale: f64) -> Result<Option<DxfGeometry>, String> {
     if fields.flags(67)? != 0 {
         return Ok(None);
@@ -476,6 +538,7 @@ fn parse_entity(name: &str, fields: Fields<'_>, scale: f64) -> Result<Option<Dxf
         "POINT" => return Ok(Some(DxfGeometry::Point(fields.point(10, scale)?))),
         "MTEXT" => return parse_mtext(fields, scale),
         "TEXT" => return parse_single_line_text(fields, scale),
+        "DIMENSION" => return parse_linear_dimension(fields, scale),
         "LINE" => {
             let a = fields.point(10, scale)?;
             let b = fields.point(11, scale)?;
@@ -823,6 +886,38 @@ mod tests {
             drawing(4, "0\nLWPOLYLINE\n90\n5\n10\n0\n20\n0\n10\n2\n20\n0\n").as_bytes()
         )
         .is_err());
+    }
+
+    #[test]
+    fn dxf_imports_aligned_and_rotated_dimensions_at_declared_scale() {
+        let entities = concat!(
+            "0\nDIMENSION\n8\nMeasures\n70\n33\n10\n-4\n20\n3\n13\n0\n23\n0\n14\n3\n24\n4\n",
+            "0\nDIMENSION\n8\nMeasures\n70\n32\n10\n2\n20\n-2\n30\n2\n13\n2\n23\n0\n14\n2\n24\n3\n34\n4\n",
+            "210\n1\n220\n0\n230\n0\n50\n90\n1\n<>\n",
+            "0\nDIMENSION\n70\n34\n",
+            "0\nDIMENSION\n70\n32\n1\nCustom label\n",
+            "0\nDIMENSION\n70\n32\n52\n30\n",
+        );
+        let drawing = read_ascii(drawing(1, entities).as_bytes()).unwrap();
+        assert_eq!(drawing.skipped, 3);
+        assert_eq!(drawing.entities.len(), 2);
+        assert!(drawing
+            .entities
+            .iter()
+            .all(|entity| entity.layer == "Measures"));
+        let DxfGeometry::LinearDimension(aligned) = &drawing.entities[0].geometry else {
+            panic!("expected an aligned dimension");
+        };
+        assert!(aligned.plane.is_none());
+        assert!((aligned.start.distance(aligned.end) - 127.0).abs() < 1e-9);
+        let DxfGeometry::LinearDimension(rotated) = &drawing.entities[1].geometry else {
+            panic!("expected a rotated dimension");
+        };
+        let plane = rotated.plane.unwrap();
+        assert!(plane.origin.distance(Vec3::new(50.8, -50.8, 50.8)) < 1e-9);
+        assert!(plane.x_axis.distance(Vec3::Z) < 1e-9);
+        assert!(plane.normal().distance(Vec3::X) < 1e-9);
+        assert!(((rotated.end - rotated.start).dot(plane.x_axis) - 101.6).abs() < 1e-9);
     }
 
     #[test]

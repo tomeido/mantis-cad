@@ -1,7 +1,7 @@
 //! Baked interchange geometry. Only validated, self-contained data enters
 //! evaluation; importing and CAD engine execution happen outside the graph.
 
-use crate::{AnnotationDot, AnnotationDotStyle, Value};
+use crate::{AlignedDimension, AnnotationDot, AnnotationDotStyle, DimensionAxis, Value};
 use mantis_kernel::{Curve, Mesh, Plane, Vec3};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -48,6 +48,13 @@ pub enum GeometryData {
         text: String,
         #[serde(default, skip_serializing_if = "is_false")]
         baseline: bool,
+    },
+    LinearDimension {
+        start: Vec3,
+        end: Vec3,
+        placement: Vec3,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plane: Option<Plane>,
     },
     Plane {
         plane: Plane,
@@ -153,6 +160,21 @@ impl GeometryData {
                 crate::PlanarText::new(*origin, *right, *up, text)?.with_baseline(*baseline)?;
                 Ok(())
             }
+            Self::LinearDimension {
+                start,
+                end,
+                placement,
+                plane,
+            } => {
+                valid_point(*start)?;
+                valid_point(*end)?;
+                valid_point(*placement)?;
+                if let Some(frame) = plane {
+                    valid_plane(frame)?;
+                }
+                linear_dimension(*start, *end, *placement, *plane).map_err(str::to_string)?;
+                Ok(())
+            }
             Self::Plane { plane } => valid_plane(plane),
             Self::Curve { curve } => valid_curve(curve),
             Self::Mesh { mesh } => {
@@ -212,6 +234,14 @@ impl GeometryData {
                 text: text.into(),
                 baseline,
             }),
+            Self::LinearDimension {
+                start,
+                end,
+                placement,
+                plane,
+            } => linear_dimension(start, end, placement, plane)
+                .map(Value::AlignedDimension)
+                .unwrap_or(Value::Null),
             Self::Plane { plane } => Value::Plane(plane),
             Self::Curve { curve } => Value::Curve(Arc::new(curve)),
             Self::Mesh { mut mesh } => {
@@ -227,6 +257,20 @@ impl GeometryData {
                     .collect(),
             ),
         }
+    }
+}
+
+fn linear_dimension(
+    start: Vec3,
+    end: Vec3,
+    placement: Vec3,
+    plane: Option<Plane>,
+) -> Result<AlignedDimension, &'static str> {
+    match plane {
+        Some(plane) => {
+            AlignedDimension::in_plane(start, end, placement, plane, DimensionAxis::Horizontal)
+        }
+        None => AlignedDimension::new(start, end, placement),
     }
 }
 
