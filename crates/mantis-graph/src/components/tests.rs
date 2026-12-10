@@ -235,6 +235,7 @@ const FROZEN_TYPE_NAMES: &[&str] = &[
     // Analysis
     "extract_points",
     "bbox",
+    "bounding_box_geometry",
     "area",
     "area_centroid",
     "volume",

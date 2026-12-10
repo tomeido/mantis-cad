@@ -6,6 +6,77 @@ use crate::value::{Value, ValueKind};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+fn bounding_geometry(geometry: &[Value], plane: mantis_kernel::Plane) -> Result<Value, String> {
+    use mantis_kernel::{BBox, Curve, Mat4, Mesh, Plane, Vec3};
+
+    let x = plane.x_axis.normalized();
+    let normal = x.cross(plane.y_axis).normalized();
+    if !plane.origin.is_finite() || !normal.is_finite() || normal == Vec3::ZERO {
+        return Err("BoundingBox needs a finite coordinate plane.".into());
+    }
+    let y = normal.cross(x);
+    let to_local = Mat4([
+        [x.x, y.x, normal.x, 0.0],
+        [x.y, y.y, normal.y, 0.0],
+        [x.z, y.z, normal.z, 0.0],
+        [
+            -plane.origin.dot(x),
+            -plane.origin.dot(y),
+            -plane.origin.dot(normal),
+            1.0,
+        ],
+    ]);
+    let coordinates = (plane != Plane::world_xy()).then_some(&to_local);
+    let bounds = geometry.iter().try_fold(BBox::EMPTY, |bounds, value| {
+        value
+            .geometry_bounds(coordinates)
+            .map(|object| bounds.union(object))
+    })?;
+    let extent = bounds.max - bounds.min;
+    if bounds.is_empty() || !extent.length().is_finite() {
+        return Err("BoundingBox needs geometry with finite bounds.".into());
+    }
+    let origin = plane.origin + x * bounds.min.x + y * bounds.min.y + normal * bounds.min.z;
+    let scale = [
+        bounds.min.x,
+        bounds.min.y,
+        bounds.min.z,
+        bounds.max.x,
+        bounds.max.y,
+        bounds.max.z,
+    ]
+    .into_iter()
+    .map(f64::abs)
+    .fold(1.0, f64::max);
+    let epsilon = 64.0 * f64::EPSILON * scale;
+    let edges = [(x, extent.x), (y, extent.y), (normal, extent.z)]
+        .into_iter()
+        .filter(|&(_, length)| length > epsilon)
+        .map(|(axis, length)| axis * length)
+        .collect::<Vec<_>>();
+    match edges.as_slice() {
+        [] => Ok(Value::Vector(origin)),
+        [edge] => Ok(Value::Curve(Arc::new(Curve::Line {
+            a: origin,
+            b: origin + *edge,
+        }))),
+        [a, b] => Ok(Value::Curve(Arc::new(Curve::Polyline {
+            points: vec![origin, origin + *a, origin + *a + *b, origin + *b],
+            closed: true,
+        }))),
+        _ => Ok(Value::Mesh(Arc::new(Mesh::box_mesh(
+            &Plane {
+                origin,
+                x_axis: x,
+                y_axis: y,
+            },
+            extent.x,
+            extent.y,
+            extent.z,
+        )))),
+    }
+}
+
 /// Approximate serialized byte size of a value (see `data_size`).
 pub(super) fn approx_size(v: &Value) -> usize {
     match v {
@@ -87,6 +158,27 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
                     return Err("bbox: geometry has no extent".into());
                 }
                 Ok(vec![Value::Vector(b.min), Value::Vector(b.max)])
+            },
+        }),
+        Arc::new(FnComponent {
+            type_name: "bounding_box_geometry",
+            label: "Bounding Box Geometry",
+            category: "Analysis",
+            inputs: || {
+                vec![
+                    PortSpec::list("geometry", ValueKind::Any),
+                    PortSpec::item_default(
+                        "plane",
+                        ValueKind::Plane,
+                        Value::Plane(mantis_kernel::Plane::world_xy()),
+                    ),
+                ]
+            },
+            outputs: || vec![PortSpec::item("bounds geometry", ValueKind::Any)],
+            eval: |inputs, _| {
+                let geometry = util::list(inputs, 0, "geometry")?;
+                let plane = util::plane(inputs, 1, "plane")?;
+                Ok(vec![bounding_geometry(geometry, plane)?])
             },
         }),
         Arc::new(FnComponent {
