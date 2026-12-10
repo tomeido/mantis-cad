@@ -165,6 +165,7 @@ const FROZEN_TYPE_NAMES: &[&str] = &[
     "planar_srf",
     "planar_srf_regions",
     "planar_hatch_lines",
+    "planar_hatch_solid",
     "box_mesh",
     "sphere",
     "cylinder",

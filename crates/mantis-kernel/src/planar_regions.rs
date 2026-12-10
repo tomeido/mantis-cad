@@ -143,7 +143,7 @@ fn contact(a: &Ring, b: &Ring) -> bool {
     })
 }
 
-fn mesh_region(outer: &Ring, holes: &[&Ring]) -> Result<Mesh, String> {
+fn mesh_region(outer: &Ring, holes: &[&Ring], command: &str) -> Result<Mesh, String> {
     let mut mesh = Mesh::new();
     let mut vertices = Vec::new();
     let mut hole_indices = Vec::new();
@@ -163,10 +163,12 @@ fn mesh_region(outer: &Ring, holes: &[&Ring]) -> Result<Mesh, String> {
         );
     }
     let triangles = earcutr::earcut(&vertices, &hole_indices, 2)
-        .map_err(|_| "PlanarSrf could not triangulate the region.")?;
+        .map_err(|_| format!("{command} could not triangulate the region."))?;
     let deviation = earcutr::deviation(&vertices, &hole_indices, 2, &triangles);
     if triangles.is_empty() || !deviation.is_finite() || deviation > 1e-8 {
-        return Err("PlanarSrf triangulation did not cover the expected area.".into());
+        return Err(format!(
+            "{command} triangulation did not cover the expected area."
+        ));
     }
     let point = |i: usize| [vertices[2 * i], vertices[2 * i + 1]];
     for triangle in triangles.chunks_exact(3) {
@@ -183,7 +185,7 @@ fn mesh_region(outer: &Ring, holes: &[&Ring]) -> Result<Mesh, String> {
     Ok(mesh)
 }
 
-fn group_regions(rings: &[Ring]) -> Result<Vec<Mesh>, String> {
+fn boundary_contacts(rings: &[Ring]) -> Vec<Vec<bool>> {
     let count = rings.len();
     let mut contacts = vec![vec![false; count]; count];
     for i in 0..count {
@@ -193,6 +195,15 @@ fn group_regions(rings: &[Ring]) -> Result<Vec<Mesh>, String> {
             contacts[j][i] = crosses;
         }
     }
+    contacts
+}
+
+fn group_regions(
+    rings: &[Ring],
+    contacts: &[Vec<bool>],
+    command: &str,
+) -> Result<Vec<Mesh>, String> {
+    let count = rings.len();
     let parents: Vec<_> = rings
         .iter()
         .enumerate()
@@ -220,11 +231,13 @@ fn group_regions(rings: &[Ring]) -> Result<Vec<Mesh>, String> {
         let holes: Vec<_> = (0..count).filter(|&j| parents[j] == Some(i)).collect();
         for (index, &a) in holes.iter().enumerate() {
             if holes[..index].iter().any(|&b| contacts[a][b]) {
-                return Err("PlanarSrf found intersecting holes inside one region.".into());
+                return Err(format!(
+                    "{command} found intersecting holes inside one region."
+                ));
             }
         }
         let holes: Vec<_> = holes.iter().map(|&j| &rings[j]).collect();
-        output.push(mesh_region(outer, &holes)?);
+        output.push(mesh_region(outer, &holes, command)?);
     }
     Ok(output)
 }
@@ -273,7 +286,24 @@ fn boundary_groups(
 pub fn planar_regions(boundaries: &[Curve], segments: usize) -> Result<Vec<Mesh>, String> {
     let mut output = Vec::new();
     for (_, rings) in boundary_groups(boundaries, segments, "PlanarSrf")? {
-        output.extend(group_regions(&rings)?);
+        output.extend(group_regions(
+            &rings,
+            &boundary_contacts(&rings),
+            "PlanarSrf",
+        )?);
+    }
+    Ok(output)
+}
+
+/// Fill closed planar hatch regions, preserving holes and nested islands.
+pub fn planar_hatch_solid(boundaries: &[Curve], segments: usize) -> Result<Vec<Mesh>, String> {
+    let mut output = Vec::new();
+    for (_, rings) in boundary_groups(boundaries, segments, "Hatch")? {
+        let contacts = boundary_contacts(&rings);
+        if contacts.iter().flatten().any(|contact| *contact) {
+            return Err("Hatch boundaries on one plane cannot cross or touch.".into());
+        }
+        output.extend(group_regions(&rings, &contacts, "Hatch")?);
     }
     Ok(output)
 }
@@ -428,6 +458,20 @@ mod tests {
             .to_vec(),
             closed: true,
         }
+    }
+
+    #[test]
+    fn solid_hatch_fills_planar_regions_around_holes_and_islands() {
+        let plane = Plane::from_normal(Vec3::new(40.0, 20.0, 8.0), Vec3::new(1.0, -2.0, 3.0));
+        let outer = rectangle(&plane, 0.0, 0.0, 10.0, 8.0);
+        let hole = rectangle(&plane, 3.0, 2.0, 4.0, 4.0);
+        let island = rectangle(&plane, 4.0, 3.0, 2.0, 2.0);
+        let fills = planar_hatch_solid(&[outer.clone(), hole, island], 32).unwrap();
+        assert_eq!(fills.len(), 2);
+        assert!((fills[0].area() - 64.0).abs() < 1e-9);
+        assert!((fills[1].area() - 4.0).abs() < 1e-9);
+        let touching = rectangle(&plane, 10.0, 0.0, 3.0, 3.0);
+        assert!(planar_hatch_solid(&[outer, touching], 32).is_err());
     }
 
     #[test]

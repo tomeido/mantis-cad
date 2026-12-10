@@ -579,7 +579,7 @@ const COMMANDS: &[CommandSpec] = &[
         name: "Hatch",
         component: "planar_hatch_lines",
         example: "Hatch Lines 1 45",
-        help: "Fill selected closed planar boundaries with linked hatch lines. Set spacing and angle in degrees relative to the construction plane.",
+        help: "Fill selected closed planar boundaries. Use Solid for a filled region or Lines with spacing and angle relative to the construction plane.",
     },
     CommandSpec {
         name: "PlanarSrf",
@@ -4021,18 +4021,12 @@ struct CommandPlanes {
     view: Option<crate::viewport::DrawingView>,
 }
 
-fn execute_hatch(
-    doc: &mut Document,
-    selection: &BTreeSet<NodeId>,
-    args: &[&str],
-    construction_plane: Option<Plane>,
-    layer: Option<NodeId>,
-) -> Result<CommandResult, String> {
+fn parse_line_hatch(args: &[&str]) -> Result<(f64, f64), String> {
     let args = match args {
         [mode, values @ ..] if mode.eq_ignore_ascii_case("lines") => values,
         _ => args,
     };
-    let usage = "Use Hatch [Lines] [spacing [angle in degrees]].";
+    let usage = "Use Hatch Lines [spacing [angle in degrees]] or Hatch Solid.";
     let values = args
         .iter()
         .map(|value| value.parse::<f64>().map_err(|_| usage))
@@ -4046,22 +4040,43 @@ fn execute_hatch(
     if !spacing.is_finite() || spacing <= 0.0 || spacing > 1e9 || !angle.is_finite() {
         return Err("Hatch spacing must be greater than zero and at most 1,000,000,000. Use a finite angle.".into());
     }
+    Ok((spacing, angle))
+}
+
+fn execute_hatch(
+    doc: &mut Document,
+    selection: &BTreeSet<NodeId>,
+    args: &[&str],
+    construction_plane: Option<Plane>,
+    layer: Option<NodeId>,
+) -> Result<CommandResult, String> {
+    let (component, line_pattern) = match args {
+        [mode, values @ ..] if mode.eq_ignore_ascii_case("solid") => {
+            if !values.is_empty() {
+                return Err("Use Hatch Solid without spacing or angle.".into());
+            }
+            ("planar_hatch_solid", None)
+        }
+        _ => ("planar_hatch_lines", Some(parse_line_hatch(args)?)),
+    };
     let sources = ordered_selection(doc, selection);
     if !(1..=32).contains(&sources.len()) {
         return Err("Select 1 to 32 closed planar boundaries for Hatch.".into());
     }
     let mut recipe = Recipe::default();
-    let hatch = recipe.add("planar_hatch_lines");
+    let hatch = recipe.add(component);
     let boundaries = recipe.merge(&sources);
     recipe.wire(boundaries, hatch, 0);
-    recipe.number(hatch, 1, spacing, "Hatch spacing");
-    recipe.number(hatch, 2, angle.rem_euclid(360.0), "Hatch angle");
-    if let Some(plane) = construction_plane.filter(|plane| *plane != Plane::world_xy()) {
-        let frame = recipe.frame(
-            plane,
-            ["Hatch pattern origin", "Hatch X axis", "Hatch Y axis"],
-        );
-        recipe.wire(frame, hatch, 3);
+    if let Some((spacing, angle)) = line_pattern {
+        recipe.number(hatch, 1, spacing, "Hatch spacing");
+        recipe.number(hatch, 2, angle.rem_euclid(360.0), "Hatch angle");
+        if let Some(plane) = construction_plane.filter(|plane| *plane != Plane::world_xy()) {
+            let frame = recipe.frame(
+                plane,
+                ["Hatch pattern origin", "Hatch X axis", "Hatch Y axis"],
+            );
+            recipe.wire(frame, hatch, 3);
+        }
     }
     if let Some(layer) = layer {
         recipe.param(
@@ -4071,10 +4086,14 @@ fn execute_hatch(
         );
     }
     let (_, evaluated) = recipe.evaluate(doc, "Hatch")?;
-    let Some([Value::List(lines)]) = evaluated.outputs.get(&hatch).map(Vec::as_slice) else {
-        return Err("Hatch did not return drawing lines.".into());
+    let Some([Value::List(items)]) = evaluated.outputs.get(&hatch).map(Vec::as_slice) else {
+        return Err("Hatch did not return drawing geometry.".into());
     };
-    let message = format!("Drew {} hatch lines.", lines.len());
+    let message = if line_pattern.is_some() {
+        format!("Drew {} hatch lines.", items.len())
+    } else {
+        format!("Filled {} hatch regions.", items.len())
+    };
     recipe.layout(doc);
     doc.apply_ops(recipe.ops)?;
     Ok(CommandResult {
@@ -7171,6 +7190,52 @@ mod tests {
         let original = d.graph.clone();
         assert!(execute(&mut d, &BTreeSet::new(), "InterpCrv 1 1 1 1 1 1").is_err());
         assert_eq!(d.graph, original);
+    }
+
+    #[test]
+    fn solid_hatch_keeps_its_hole_and_follows_edited_boundaries() {
+        let mut document = doc();
+        let empty = BTreeSet::new();
+        let outer = run(&mut document, &empty, "Rectangle 10 8");
+        let inner = run(&mut document, &empty, "Rectangle 4 4");
+        let inner = run(&mut document, &inner, "Move 3 2 0");
+        let boundaries = outer.union(&inner).copied().collect();
+        let original = document.graph.clone();
+        assert!(execute(&mut document, &boundaries, "Hatch Solid 1").is_err());
+        assert_eq!(document.graph, original);
+        let hatch = run(&mut document, &boundaries, "Hatch Solid");
+        assert!(boundaries
+            .iter()
+            .all(|node| document.graph.nodes[node].preview()));
+        let area = |doc: &mut Document| {
+            let Value::List(fills) = first(doc, &hatch) else {
+                panic!("expected solid fill");
+            };
+            let [Value::Mesh(fill)] = fills.as_slice() else {
+                panic!("expected one region with a hole");
+            };
+            fill.area()
+        };
+        assert!((area(&mut document) - 64.0).abs() < 1e-9);
+        let outer_node = *outer.first().unwrap();
+        let width = document
+            .graph
+            .edges
+            .iter()
+            .find(|edge| edge.to == (outer_node, 1))
+            .unwrap()
+            .from
+            .0;
+        document
+            .apply_ops(vec![GraphOp::SetParam {
+                id: width,
+                key: "value".into(),
+                value: ParamValue::Number(12.0),
+            }])
+            .unwrap();
+        assert!((area(&mut document) - 80.0).abs() < 1e-9);
+        document.undo_pending().unwrap();
+        assert!((area(&mut document) - 64.0).abs() < 1e-9);
     }
 
     #[test]
