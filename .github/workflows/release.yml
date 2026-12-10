@@ -14,7 +14,6 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  TRUNK_VERSION: 0.21.14
 
 jobs:
   verify:
@@ -239,32 +238,19 @@ jobs:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Activate pinned Rust toolchain
-        run: rustup show active-toolchain
-
-      - name: Cache Cargo and Trunk
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Download verified web bundle
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            ~/.cargo/bin/trunk
-            target
-          key: release-web-${{ env.TRUNK_VERSION }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          name: ci-web-bundle
+          path: ${{ runner.temp }}/mantis-ci-web
 
-      - name: Install Trunk
+      - name: Package verified web application
         run: |
-          if ! command -v trunk >/dev/null || [ "$(trunk --version | awk '{print $2}')" != "$TRUNK_VERSION" ]; then
-            cargo install --locked --version "$TRUNK_VERSION" trunk
-          fi
-
-      - name: Build and package web application
-        working-directory: crates/mantis-app
-        run: |
-          workspace_version="$(python3 -c 'import tomllib; print(tomllib.load(open("../../Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+          workspace_version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
           package="mantis-cad-v${workspace_version}-web"
           output="${GITHUB_WORKSPACE}/package/${package}"
-          trunk build index.html --release --locked --dist "${output}" --public-url /
+          mkdir -p "${output}"
+          cp -R "${RUNNER_TEMP}/mantis-ci-web/." "${output}/"
           cp "${GITHUB_WORKSPACE}/LICENSE" "${output}/"
           cp "${GITHUB_WORKSPACE}/crates/mantis-kernel/THIRD_PARTY_LICENSES.md" "${output}/"
           tar -C "${GITHUB_WORKSPACE}/package" -czf "${GITHUB_WORKSPACE}/${package}.tar.gz" "${package}"
