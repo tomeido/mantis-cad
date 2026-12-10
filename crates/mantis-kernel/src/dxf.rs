@@ -5,6 +5,8 @@ use std::f64::consts::TAU;
 
 #[path = "dxf_export.rs"]
 mod export;
+#[path = "dxf_leader.rs"]
+mod leader;
 pub use export::write_ascii;
 
 pub const MAX_DXF_BYTES: usize = 32 * 1024 * 1024;
@@ -163,7 +165,7 @@ impl Group<'_> {
     }
 }
 
-/// Read editable model-space points, curves, plain text, and dimensions.
+/// Read editable model-space points, curves, and supported annotations.
 /// Drawing units convert to millimeters when the header declares them.
 pub fn read_ascii(bytes: &[u8]) -> Result<DxfDrawing, String> {
     if bytes.len() > MAX_DXF_BYTES {
@@ -251,16 +253,30 @@ fn read_entities<'a>(mut groups: &'a [Group<'a>], scale: f64) -> Result<DxfDrawi
         entities: Vec::new(),
         skipped: 0,
     };
+    let total_groups = groups.len();
+    let mut leaders = leader::LeaderReferences::collect(groups, scale)?;
+    let mut entity_count = 0;
     while let Some(EntityRecord {
         entity,
         fields,
         rest,
     }) = take_entity(groups)?
     {
-        if drawing.skipped + drawing.entities.len() == MAX_ENTITIES {
+        if entity_count == MAX_ENTITIES {
             return Err("DXF exceeds 10,000 drawing entities.".into());
         }
-        let (geometry, remaining) = if entity.is(0, "POLYLINE") {
+        entity_count += 1;
+        let offset = total_groups - groups.len();
+        if leaders.claimed_text.contains(&offset) {
+            groups = rest;
+            continue;
+        }
+        let (geometry, remaining) = if entity.is(0, "LEADER") {
+            Ok((
+                leaders.leaders.remove(&offset).map(DxfGeometry::Leader),
+                rest,
+            ))
+        } else if entity.is(0, "POLYLINE") {
             read_legacy_polyline(fields, rest, scale)
         } else {
             parse_entity(&entity.value.to_ascii_uppercase(), fields, scale)
@@ -484,19 +500,9 @@ fn parse_mtext(fields: Fields<'_>, scale: f64) -> Result<Option<DxfGeometry>, St
     if fields.get(1).is_none() {
         return Err("Missing the multiline text content.".into());
     }
-    let mut encoded = String::new();
-    for group in fields.0.iter().filter(|group| matches!(group.code, 1 | 3)) {
-        if encoded.len().saturating_add(group.value.len()) > 1280 {
-            return Ok(None);
-        }
-        encoded.push_str(group.value);
-    }
-    let Some(text) = decode_mtext(&encoded) else {
+    let Some(text) = plain_mtext(fields) else {
         return Ok(None);
     };
-    if !valid_plain_text(&text) {
-        return Ok(None);
-    }
     let height = fields.scaled(40, None, scale)?;
     if height <= 1e-9 {
         return Err("Multiline text height must be positive.".into());
@@ -531,6 +537,19 @@ fn parse_mtext(fields: Fields<'_>, scale: f64) -> Result<Option<DxfGeometry>, St
         up: normal.cross(right) * height,
         text,
     })))
+}
+
+fn plain_mtext(fields: Fields<'_>) -> Option<String> {
+    fields.get(1)?;
+    let mut encoded = String::new();
+    for group in fields.0.iter().filter(|group| matches!(group.code, 1 | 3)) {
+        if encoded.len().saturating_add(group.value.len()) > 1280 {
+            return None;
+        }
+        encoded.push_str(group.value);
+    }
+    let text = decode_mtext(&encoded)?;
+    valid_plain_text(&text).then_some(text)
 }
 
 fn decode_mtext(encoded: &str) -> Option<String> {
@@ -1124,6 +1143,41 @@ mod tests {
         assert!(plane.x_axis.distance(Vec3::Z) < 1e-9);
         assert!(plane.normal().distance(Vec3::X) < 1e-9);
         assert!(((rotated.end - rotated.start).dot(plane.x_axis) - 101.6).abs() < 1e-9);
+    }
+
+    #[test]
+    fn dxf_imports_attached_leaders_in_either_record_order() {
+        let file = "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n1\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n\
+            0\nMTEXT\n5\nAB\n8\nInternal label\n71\n4\n1\n검토\n\
+            0\nLEADER\n8\nReview\n73\n0\n340\nab\n10\n1\n20\n2\n30\n3\n10\n4\n20\n6\n30\n7\n10\n5\n20\n6\n30\n7\n\
+            0\nLEADER\n8\nReview\n73\n0\n340\nC2\n10\n0\n20\n0\n10\n0\n20\n2\n\
+            0\nMTEXT\n5\nC2\n71\n6\n1\n좌측\n\
+            0\nMTEXT\n5\nCD\n8\nIndependent\n10\n0\n20\n0\n40\n1\n1\nStandalone label\n\
+            0\nLEADER\n340\nD0\n10\n0\n20\n0\n10\n2\n20\n2\n\
+            0\nMTEXT\n5\nD0\n67\n1\n71\n4\n1\nPaper-space label\n\
+            0\nLEADER\n72\n1\n340\nCD\n10\n0\n20\n0\n10\n1\n20\n1\n\
+            0\nENDSEC\n0\nEOF\n";
+        let drawing = read_ascii(file.as_bytes()).unwrap();
+        assert_eq!(drawing.skipped, 3);
+        assert_eq!(drawing.entities.len(), 3);
+        let DxfGeometry::Leader(first) = &drawing.entities[0].geometry else {
+            panic!("expected first editable leader");
+        };
+        assert_eq!(drawing.entities[0].layer, "Review");
+        assert_eq!(first.text, "검토");
+        assert_eq!(first.points.len(), 3);
+        assert!(first.points[0].distance(Vec3::new(25.4, 50.8, 76.2)) < 1e-9);
+        assert!(first.points[2].distance(Vec3::new(127.0, 152.4, 177.8)) < 1e-9);
+        let DxfGeometry::Leader(second) = &drawing.entities[1].geometry else {
+            panic!("expected second editable leader");
+        };
+        assert_eq!(second.text, "좌측");
+        assert_eq!(second.points, [Vec3::ZERO, Vec3::new(0.0, 50.8, 0.0)]);
+        let DxfGeometry::MultilineText(standalone) = &drawing.entities[2].geometry else {
+            panic!("expected independent text");
+        };
+        assert_eq!(drawing.entities[2].layer, "Independent");
+        assert_eq!(standalone.text, "Standalone label");
     }
 
     #[test]

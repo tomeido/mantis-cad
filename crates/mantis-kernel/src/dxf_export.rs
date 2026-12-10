@@ -630,6 +630,15 @@ DIMENSION
         assert!(text.contains("8\nReview\n100\nAcDbMText\n"));
         assert!(text.contains("71\n6\n"));
         assert!(text.contains("1\n검토\n"));
+        let drawing = crate::dxf::read_ascii(output.as_bytes()).unwrap();
+        assert_eq!(drawing.skipped, 0);
+        assert_eq!(drawing.entities.len(), 1);
+        let DxfGeometry::Leader(leader) = &drawing.entities[0].geometry else {
+            panic!("expected the linked annotation to return as one leader");
+        };
+        assert_eq!(drawing.entities[0].layer, "Review");
+        assert_eq!(leader.points, points);
+        assert_eq!(leader.text, "검토");
     }
 
     #[test]
