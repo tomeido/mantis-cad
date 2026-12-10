@@ -258,7 +258,12 @@ impl Draw {
                 height,
                 text,
                 output,
-            } => format!("{} {height} {x} {y} {z} | {text}", output.command()),
+            } => match output {
+                TextOutput::Solid(thickness) => {
+                    format!("TextObject Solid {height} {thickness} {x} {y} {z} | {text}")
+                }
+                _ => format!("{} {height} {x} {y} {z} | {text}", output.command()),
+            },
             Self::Leader { points, text } => {
                 let mut command = String::from("Leader");
                 for Vec3 { x, y, z } in points {

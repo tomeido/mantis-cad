@@ -145,6 +145,7 @@ const FROZEN_TYPE_NAMES: &[&str] = &[
     "blend_curve",
     // Surface
     "extrude",
+    "extrude_planar_mesh",
     "revolve",
     "loft",
     "edge_surface",
