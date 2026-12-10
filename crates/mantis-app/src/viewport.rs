@@ -2796,11 +2796,11 @@ impl ViewportPanel {
         &mut self,
         height: f64,
         text: &str,
-        outline: bool,
+        output: crate::text_outline::TextOutput,
     ) -> Result<String, String> {
         let text = mantis_graph::PlanarText::validate_text(text)?;
         self.cancel_drawing();
-        self.drawing.prepare_planar_text(height, text, outline);
+        self.drawing.prepare_planar_text(height, text, output);
         Ok("Pick the text origin.".into())
     }
 

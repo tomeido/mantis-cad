@@ -5,12 +5,29 @@ use ttf_parser::{Face, OutlineBuilder};
 pub(crate) const OUTLINE_FONT: &[u8] = include_bytes!("../assets/NanumGothic-Regular.ttf");
 const MAX_CONTOURS: usize = 1024;
 
-pub(crate) fn text_curves(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TextOutput {
+    Annotation,
+    Curves,
+    Surface,
+}
+
+impl TextOutput {
+    pub(crate) fn command(self) -> &'static str {
+        match self {
+            Self::Annotation => "Text",
+            Self::Curves => "TextObject",
+            Self::Surface => "TextObject Surface",
+        }
+    }
+}
+
+pub(crate) fn glyph_curves(
     text: &str,
     origin: Vec3,
     height: f64,
     mut plane: Plane,
-) -> Result<Vec<Curve>, String> {
+) -> Result<Vec<Vec<Curve>>, String> {
     let text = mantis_graph::PlanarText::validate_text(text)?;
     let font = Face::parse(OUTLINE_FONT, 0).map_err(|error| error.to_string())?;
     let font_height = font
@@ -31,6 +48,8 @@ pub(crate) fn text_curves(
         error: None,
     };
     let mut previous = None;
+    let mut glyphs = Vec::new();
+    let mut contour_count = 0;
     for character in text.chars() {
         if character == '\n' {
             builder.position[0] = 0.0;
@@ -62,11 +81,18 @@ pub(crate) fn text_curves(
             .ok_or_else(|| format!("The outline font has no advance for '{character}'."))?;
         builder.position[0] += f64::from(advance);
         previous = Some(glyph);
+        if !builder.curves.is_empty() {
+            contour_count += builder.curves.len();
+            if contour_count > MAX_CONTOURS {
+                return Err(format!("Text outline exceeds {MAX_CONTOURS} contours."));
+            }
+            glyphs.push(std::mem::take(&mut builder.curves));
+        }
     }
-    if builder.curves.is_empty() {
+    if glyphs.is_empty() {
         return Err("Enter text with at least one visible glyph.".into());
     }
-    Ok(builder.curves)
+    Ok(glyphs)
 }
 
 struct GlyphOutlines {
@@ -140,10 +166,6 @@ impl OutlineBuilder for GlyphOutlines {
         if segments.is_empty() || self.error.is_some() {
             return;
         }
-        if self.curves.len() == MAX_CONTOURS {
-            self.error = Some(format!("Text outline exceeds {MAX_CONTOURS} contours."));
-            return;
-        }
         if segments.len() == 1 && segments[0].is_closed() {
             self.curves.push(segments.remove(0));
         } else {
@@ -160,6 +182,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn planar_glyph_regions_preserve_a_ring_hole_and_fill_hangul_separately() {
+        let plane = Plane::world_xy();
+        let glyphs = glyph_curves("O 한글", Vec3::ZERO, 2.0, plane).unwrap();
+        let regions: Vec<_> = glyphs
+            .iter()
+            .map(|glyph| mantis_kernel::ops::planar_regions(glyph, 64).unwrap())
+            .collect();
+        assert_eq!(regions.len(), 3);
+        assert_eq!(regions[0].len(), 1);
+        let outer_area = glyphs[0]
+            .iter()
+            .map(|contour| {
+                mantis_kernel::ops::planar_surface(contour, 64)
+                    .unwrap()
+                    .area()
+            })
+            .fold(0.0_f64, f64::max);
+        let ring_area = regions[0][0].area();
+        assert!(ring_area > 0.0 && ring_area < outer_area * 0.9);
+        for glyph in regions {
+            assert!(!glyph.is_empty());
+            assert!(glyph.iter().all(|mesh| mesh.area() > 0.0));
+        }
+    }
+
+    #[test]
     fn text_outlines_keep_closed_holes_and_exact_curve_segments_on_the_chosen_plane() {
         let plane = Plane {
             origin: Vec3::ZERO,
@@ -167,10 +215,13 @@ mod tests {
             y_axis: Vec3::Z,
         };
         let origin = Vec3::new(5.0, 2.0, 3.0);
-        let ring = text_curves("O", origin, 2.0, plane).unwrap();
-        assert_eq!(ring.len(), 2);
-        let outline = text_curves("O 한글", origin, 2.0, plane).unwrap();
-        assert!(outline.len() > ring.len());
+        let ring = glyph_curves("O", origin, 2.0, plane).unwrap();
+        assert_eq!(ring.len(), 1);
+        assert_eq!(ring[0].len(), 2);
+        let glyphs = glyph_curves("O 한글", origin, 2.0, plane).unwrap();
+        assert_eq!(glyphs.len(), 3);
+        let outline: Vec<_> = glyphs.into_iter().flatten().collect();
+        assert!(outline.len() > ring[0].len());
         assert!(outline.iter().all(|curve| curve.is_closed()
             && curve.bbox().min.x == 5.0
             && curve.bbox().max.x == 5.0));
@@ -178,6 +229,6 @@ mod tests {
             matches!(curve, Curve::PolyCurve(outline)
                 if outline.segments().iter().any(|segment| matches!(segment, Curve::Nurbs(_))))
         }));
-        assert!(text_curves("🛰", origin, 2.0, plane).is_err());
+        assert!(glyph_curves("🛰", origin, 2.0, plane).is_err());
     }
 }

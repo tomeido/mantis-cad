@@ -1,6 +1,7 @@
 use super::intersection_snaps::IntersectionSnaps;
 use super::snapping::{self, Snap, SnapTarget, SNAP_DISTANCE};
 use super::{annotation, selection_bounds, DrawingSettings, SceneItem, ViewportProjection};
+use crate::text_outline::TextOutput;
 use mantis_graph::{
     AlignedDimension, AngularDimension, DimensionAxis, NodeId, RadialDimension, MAX_LEADER_POINTS,
 };
@@ -136,7 +137,7 @@ pub enum Draw {
         origin: Vec3,
         height: f64,
         text: Arc<str>,
-        outline: bool,
+        output: TextOutput,
     },
     CurveAngle {
         sources: BTreeSet<NodeId>,
@@ -256,11 +257,8 @@ impl Draw {
                 origin: Vec3 { x, y, z },
                 height,
                 text,
-                outline,
-            } => {
-                let command = if outline { "TextObject" } else { "Text" };
-                format!("{command} {height} {x} {y} {z} | {text}")
-            }
+                output,
+            } => format!("{} {height} {x} {y} {z} | {text}", output.command()),
             Self::Leader { points, text } => {
                 let mut command = String::from("Leader");
                 for Vec3 { x, y, z } in points {
@@ -397,7 +395,7 @@ pub(super) struct Drawing {
     dimension_axis: Option<DimensionAxis>,
     angle_source: Option<AngleSource>,
     leader_text: Option<Arc<str>>,
-    planar_text: Option<(f64, Arc<str>)>,
+    planar_text: Option<(f64, Arc<str>, TextOutput)>,
 }
 
 struct CurveDimensionReference {
@@ -449,13 +447,13 @@ pub(super) enum SnapPreview {
 }
 
 impl Drawing {
-    pub(super) fn prepare_planar_text(&mut self, height: f64, text: Arc<str>, outline: bool) {
-        self.tool = if outline {
-            Tool::TextObject
-        } else {
+    pub(super) fn prepare_planar_text(&mut self, height: f64, text: Arc<str>, output: TextOutput) {
+        self.tool = if output == TextOutput::Annotation {
             Tool::PlanarText
+        } else {
+            Tool::TextObject
         };
-        self.planar_text = Some((height, text));
+        self.planar_text = Some((height, text, output));
     }
 
     pub(super) fn prepare_leader(&mut self, text: Arc<str>) {
@@ -920,7 +918,7 @@ impl Drawing {
             }
             (Tool::Point, _) => Draw::Point(point),
             (Tool::PlanarText | Tool::TextObject, _) => {
-                let (height, text) = self
+                let (height, text, output) = self
                     .planar_text
                     .as_ref()
                     .ok_or("Enter the annotation text.")?;
@@ -928,7 +926,7 @@ impl Drawing {
                     origin: point,
                     height: *height,
                     text: Arc::clone(text),
-                    outline: self.tool == Tool::TextObject,
+                    output: *output,
                 }
             }
             (Tool::SetPoint, _) => Draw::SetCoordinates {
@@ -1331,13 +1329,15 @@ impl Drawing {
                 annotation::paint_dimension(dimension, project, painter, color);
             }
         }
-        if let Some((height, text)) = self.planar_text.as_ref() {
+        if let Some((height, text, output)) = self.planar_text.as_ref() {
             if let Ok(annotation) = mantis_graph::PlanarText::new(
                 point,
                 plane.x_axis * *height,
                 plane.y_axis * *height,
                 text,
-            ) {
+            )
+            .and_then(|annotation| annotation.with_baseline(*output != TextOutput::Annotation))
+            {
                 annotation::paint_planar_text(&annotation, project, painter, color);
             }
         }
