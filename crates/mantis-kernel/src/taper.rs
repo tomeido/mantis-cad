@@ -131,7 +131,7 @@ pub fn taper_curve(
         "Taper",
         step,
         |point| taper.scale_at(point),
-        |point, scale| taper.point(point, scale),
+        |point, scale| Ok(taper.point(point, scale)),
     )
 }
 

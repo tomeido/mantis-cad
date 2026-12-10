@@ -200,7 +200,7 @@ pub fn bend_curve(
         "Bend",
         MAX_BEND_STEP,
         |point| spine.phase(point),
-        |point, phase| spine.point(point, phase),
+        |point, phase| Ok(spine.point(point, phase)),
     )?;
     let first = curve.point_at(0.0);
     let relative = first - start;
