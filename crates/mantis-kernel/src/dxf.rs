@@ -879,12 +879,20 @@ fn parse_entity(name: &str, fields: Fields<'_>, scale: f64) -> Result<Option<Dxf
     Ok(Some(DxfGeometry::Curve(curve)))
 }
 
+const HATCH_LOOP_EXTERNAL: u32 = 1;
+const HATCH_LOOP_POLYLINE: u32 = 2;
+const HATCH_LOOP_OUTERMOST: u32 = 16;
+
 fn parse_solid_hatch(fields: Fields<'_>, scale: f64) -> Result<Option<DxfGeometry>, String> {
-    // Preserve normal island behavior. Other fill styles need different
-    // boundary semantics and cannot be represented by the same mesh.
-    if fields.flags(70)? != 1 || fields.flags(450)? != 0 || fields.flags(75)? != 0 {
+    if fields.flags(70)? != 1 || fields.flags(450)? != 0 {
         return Ok(None);
     }
+    let included_flags = match fields.flags(75)? {
+        0 => None,
+        1 => Some(HATCH_LOOP_EXTERNAL | HATCH_LOOP_OUTERMOST),
+        2 => Some(HATCH_LOOP_EXTERNAL),
+        _ => return Ok(None),
+    };
     let loops = fields.flags(91)? as usize;
     if !(1..=32).contains(&loops) {
         return Err("Solid hatch needs 1 to 32 boundary loops.".into());
@@ -911,13 +919,17 @@ fn parse_solid_hatch(fields: Fields<'_>, scale: f64) -> Result<Option<DxfGeometr
             .split_first()
             .filter(|(flag, _)| flag.code == 92)
             .ok_or("Solid hatch is missing a boundary path.")?;
-        let polyline = Fields(std::slice::from_ref(flags)).flags(92)? & 2 != 0;
+        let flags = Fields(std::slice::from_ref(flags)).flags(92)?;
         let end = following
             .iter()
             .position(|group| group.code == 92)
             .unwrap_or(following.len());
         let (path, rest) = following.split_at(end);
         remaining = rest;
+        if included_flags.is_some_and(|included| flags & included == 0) {
+            continue;
+        }
+        let polyline = flags & HATCH_LOOP_POLYLINE != 0;
         let path = Fields(path);
         let count = path.flags(93)? as usize;
         let budget = 8192 - vertices;
@@ -941,6 +953,9 @@ fn parse_solid_hatch(fields: Fields<'_>, scale: f64) -> Result<Option<DxfGeometr
     }
     if !remaining.is_empty() {
         return Err("Solid hatch has more boundary paths than declared.".into());
+    }
+    if boundaries.is_empty() {
+        return Ok(None);
     }
     let fills = crate::ops::planar_hatch_solid(&boundaries, 64)?;
     Ok(Some(DxfGeometry::SolidHatch(fills)))
@@ -1359,6 +1374,45 @@ mod tests {
         assert!(matches!(
             drawing.entities[0].geometry,
             DxfGeometry::Point(_)
+        ));
+    }
+
+    #[test]
+    fn solid_hatch_imports_normal_outer_and_ignore_island_styles() {
+        let rectangle = |flags, lo, hi| {
+            format!("92\n{flags}\n72\n0\n73\n1\n93\n4\n10\n{lo}\n20\n{lo}\n10\n{hi}\n20\n{lo}\n10\n{hi}\n20\n{hi}\n10\n{lo}\n20\n{hi}\n97\n0\n")
+        };
+        let exterior = rectangle(3, 0, 10);
+        let hole = rectangle(18, 2, 8);
+        let island = rectangle(2, 4, 6);
+        for (style, area, regions) in [(0, 68.0, 2), (1, 64.0, 1), (2, 100.0, 1)] {
+            let input = drawing(4, &format!(
+                "0\nHATCH\n8\nFloors\n10\n0\n20\n0\n30\n3\n2\nSOLID\n70\n1\n91\n3\n{island}{exterior}{hole}75\n{style}\n76\n1\n98\n0\n"
+            ));
+            let drawing = read_ascii(input.as_bytes()).unwrap();
+            assert_eq!(drawing.skipped, 0);
+            let DxfGeometry::SolidHatch(fills) = &drawing.entities[0].geometry else {
+                panic!("expected a solid hatch");
+            };
+            assert_eq!(fills.len(), regions);
+            assert!((fills.iter().map(Mesh::area).sum::<f64>() - area).abs() < 1e-9);
+            assert!(fills
+                .iter()
+                .flat_map(|mesh| &mesh.positions)
+                .all(|point| point.z == 3.0));
+        }
+
+        let no_relevant_paths = drawing(4, &format!(
+            "0\nHATCH\n8\nFloors\n10\n0\n20\n0\n30\n3\n2\nSOLID\n70\n1\n91\n1\n{island}75\n2\n76\n1\n98\n0\n0\nPOINT\n10\n0\n20\n0\n"
+        ));
+        let drawing = read_ascii(no_relevant_paths.as_bytes()).unwrap();
+        assert_eq!(drawing.skipped, 1);
+        assert!(matches!(
+            drawing.entities.as_slice(),
+            [DxfEntity {
+                geometry: DxfGeometry::Point(_),
+                ..
+            }]
         ));
     }
 

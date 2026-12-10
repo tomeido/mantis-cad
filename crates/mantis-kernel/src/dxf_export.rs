@@ -5,7 +5,8 @@ mod dimension;
 use dimension::{BlockRecord, DimensionPicture};
 
 use super::{
-    object_plane, DxfEntity, DxfGeometry, DxfLeader, DxfText, MAX_DXF_BYTES, MAX_ENTITIES,
+    object_plane, DxfEntity, DxfGeometry, DxfLeader, DxfText, HATCH_LOOP_EXTERNAL,
+    HATCH_LOOP_OUTERMOST, HATCH_LOOP_POLYLINE, MAX_DXF_BYTES, MAX_ENTITIES,
 };
 use crate::{ops, solid, Curve, Mesh, Vec3};
 use std::collections::{BTreeMap, BTreeSet};
@@ -298,7 +299,12 @@ impl Writer {
             self.group(71, 0);
             self.group(91, region.rings.len());
             for (index, ring) in region.rings.iter().enumerate() {
-                self.group(92, if index == region.outer { 3 } else { 2 });
+                let flags = if index == region.outer {
+                    HATCH_LOOP_EXTERNAL
+                } else {
+                    HATCH_LOOP_OUTERMOST
+                };
+                self.group(92, flags | HATCH_LOOP_POLYLINE);
                 self.group(72, 0);
                 self.group(73, 1);
                 self.group(93, ring.len());
@@ -621,6 +627,7 @@ mod tests {
         }])
         .unwrap();
         assert!(dxf.contains("0\nHATCH\n") && dxf.contains("91\n2\n"));
+        assert!(dxf.contains("92\n3\n") && dxf.contains("92\n18\n"));
         let drawing = super::super::read_ascii(dxf.as_bytes()).unwrap();
         let [entity] = drawing.entities.as_slice() else {
             panic!("expected one HATCH");
