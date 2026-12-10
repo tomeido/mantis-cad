@@ -362,6 +362,29 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         Arc::new(FnComponent {
+            type_name: "planar_hatch_solid",
+            label: "Solid Planar Hatch",
+            category: "Surface",
+            inputs: || {
+                vec![
+                    PortSpec::list("boundaries", ValueKind::Curve),
+                    segments_default(64.0),
+                ]
+            },
+            outputs: || vec![PortSpec::list("fills", ValueKind::Mesh)],
+            eval: |inputs, _| {
+                let boundaries = util::curves(inputs, 0, "boundaries")?;
+                let segments = util::segments(inputs, 1, "segments", 3)?;
+                let fills = ops::planar_hatch_solid(&boundaries, segments)?;
+                Ok(vec![Value::List(
+                    fills
+                        .into_iter()
+                        .map(|mesh| Value::Mesh(Arc::new(mesh)))
+                        .collect(),
+                )])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "box_mesh",
             label: "Box",
             category: "Surface",
