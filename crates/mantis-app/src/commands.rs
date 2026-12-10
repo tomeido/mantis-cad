@@ -1539,12 +1539,12 @@ fn check_mesh_selection(
     ))
 }
 
-/// Export the same preview-enabled meshes shown by the viewport. Appending
-/// meshes rebases triangle indices, so multiple objects remain valid OBJ.
-pub fn visible_mesh_obj(
+/// Collect the same preview-enabled meshes shown by the viewport, rebasing
+/// triangle indices when multiple objects are appended.
+fn visible_mesh(
     doc: &mut Document,
     visibility: &crate::viewport::ObjectVisibility,
-) -> Result<String, String> {
+) -> Result<mantis_kernel::Mesh, String> {
     doc.evaluate();
     let mut merged = mantis_kernel::Mesh::new();
     for item in crate::viewport::collect_scene(doc.display_graph(), &doc.last_eval, visibility) {
@@ -1558,7 +1558,22 @@ pub fn visible_mesh_obj(
                 .into(),
         );
     }
-    Ok(format!("# MantisCAD visible meshes\n{}", merged.to_obj()))
+    Ok(merged)
+}
+
+pub fn visible_mesh_obj(
+    doc: &mut Document,
+    visibility: &crate::viewport::ObjectVisibility,
+) -> Result<String, String> {
+    let mesh = visible_mesh(doc, visibility)?;
+    Ok(format!("# MantisCAD visible meshes\n{}", mesh.to_obj()))
+}
+
+pub fn visible_mesh_stl(
+    doc: &mut Document,
+    visibility: &crate::viewport::ObjectVisibility,
+) -> Result<Vec<u8>, String> {
+    visible_mesh(doc, visibility)?.to_binary_stl()
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -1568,6 +1583,24 @@ pub fn download_obj(payload: &str) -> Result<(), String> {
 
 #[cfg(target_arch = "wasm32")]
 pub fn download_text(payload: &str, filename: &str) -> Result<(), String> {
+    let parts = js_sys::Array::new();
+    parts.push(&wasm_bindgen::JsValue::from_str(payload));
+    let blob =
+        web_sys::Blob::new_with_str_sequence(&parts).map_err(|_| "Cannot create download")?;
+    download_blob(&blob, filename)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn download_bytes(payload: &[u8], filename: &str) -> Result<(), String> {
+    let parts = js_sys::Array::new();
+    parts.push(&js_sys::Uint8Array::from(payload));
+    let blob =
+        web_sys::Blob::new_with_u8_array_sequence(&parts).map_err(|_| "Cannot create download")?;
+    download_blob(&blob, filename)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn download_blob(blob: &web_sys::Blob, filename: &str) -> Result<(), String> {
     use wasm_bindgen::{closure::Closure, JsCast as _, JsValue};
     let window = web_sys::window().ok_or("Browser window unavailable")?;
     let document = window.document().ok_or("Browser document unavailable")?;
@@ -1578,11 +1611,7 @@ pub fn download_text(payload: &str, filename: &str) -> Result<(), String> {
         .dyn_into::<web_sys::HtmlAnchorElement>()
         .map_err(|_| "Download unavailable")?;
     anchor.set_download(filename);
-    let parts = js_sys::Array::new();
-    parts.push(&JsValue::from_str(payload));
-    let blob =
-        web_sys::Blob::new_with_str_sequence(&parts).map_err(|_| "Cannot create OBJ download")?;
-    let url = web_sys::Url::create_object_url_with_blob(&blob)
+    let url = web_sys::Url::create_object_url_with_blob(blob)
         .map_err(|_| "Cannot create download URL")?;
     anchor.set_href(&url);
     if body.append_child(&anchor).is_err() {
@@ -4521,7 +4550,7 @@ mod tests {
     }
 
     #[test]
-    fn viewport_visibility_preserves_graph_preview_and_filters_obj_export() {
+    fn viewport_visibility_preserves_graph_preview_and_filters_mesh_exports() {
         let mut d = doc();
         let box_node = run(&mut d, &BTreeSet::new(), "Box 1 1 1");
         let sphere = run(&mut d, &BTreeSet::new(), "Sphere 2");
@@ -4553,6 +4582,10 @@ mod tests {
             obj.lines().filter(|line| line.starts_with("f ")).count(),
             12
         );
+        let stl = visible_mesh_stl(&mut d, &viewport.object_visibility).unwrap();
+        assert_eq!(u32::from_le_bytes(stl[80..84].try_into().unwrap()), 12);
+        assert_eq!(stl.len(), 84 + 12 * 50);
+        assert_eq!(d.graph, before);
         let serialized = serde_json::to_string(&viewport.object_visibility).unwrap();
         viewport.object_visibility = serde_json::from_str(&serialized).unwrap();
         let new = run(&mut d, &BTreeSet::new(), "Point 8 0 0");

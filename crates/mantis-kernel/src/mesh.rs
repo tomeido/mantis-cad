@@ -171,6 +171,63 @@ impl Mesh {
         s
     }
 
+    /// Binary STL stores only oriented triangles in single-precision coordinates.
+    pub fn to_binary_stl(&self) -> Result<Vec<u8>, String> {
+        let count = self.indices.len();
+        if count == 0 {
+            return Err("STL export needs at least one triangle.".into());
+        }
+        let facet_count = u32::try_from(count).map_err(|_| "Too many triangles for STL.")?;
+        let size = count
+            .checked_mul(50)
+            .and_then(|bytes| bytes.checked_add(84))
+            .ok_or("STL file is too large.")?;
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(size)
+            .map_err(|_| "Insufficient memory to export STL.")?;
+        let header = b"MantisCAD binary STL";
+        bytes.extend_from_slice(header);
+        bytes.resize(80, 0);
+        bytes.extend_from_slice(&facet_count.to_le_bytes());
+
+        for (i, triangle) in self.indices.iter().enumerate() {
+            let mut vertices = [[0.0_f32; 3]; 3];
+            for (&index, vertex) in triangle.iter().zip(&mut vertices) {
+                let point = self
+                    .positions
+                    .get(index as usize)
+                    .ok_or_else(|| format!("Triangle {} references a missing vertex.", i + 1))?;
+                *vertex = [point.x as f32, point.y as f32, point.z as f32];
+                if !vertex.iter().all(|coordinate| coordinate.is_finite()) {
+                    return Err(format!(
+                        "Triangle {} has coordinates outside STL range.",
+                        i + 1
+                    ));
+                }
+            }
+            // Compute the normal from the coordinates readers will actually see.
+            let [a, b, c] = vertices.map(|[x, y, z]| Vec3::new(x.into(), y.into(), z.into()));
+            let normal = (b - a).cross(c - a);
+            let length = normal.length();
+            if length == 0.0 {
+                return Err(format!(
+                    "Triangle {} has zero area at STL precision.",
+                    i + 1
+                ));
+            }
+            let normal = normal / length;
+            for value in [normal.x as f32, normal.y as f32, normal.z as f32]
+                .into_iter()
+                .chain(vertices.into_iter().flatten())
+            {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+            bytes.extend_from_slice(&0_u16.to_le_bytes());
+        }
+        Ok(bytes)
+    }
+
     /// Approximate serialized size in bytes (for the "op-log vs geometry"
     /// size comparison in the UI): 12 floats-ish per vertex + indices.
     pub fn approx_byte_size(&self) -> usize {
@@ -599,6 +656,56 @@ mod tests {
         assert!(obj.contains("f 1//1 2//2 3//3"));
         // Deterministic: same mesh -> same string.
         assert_eq!(obj, m.to_obj());
+    }
+
+    #[test]
+    fn binary_stl_encodes_facet_normals_and_winding() {
+        let mesh = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X * 2.0, Vec3::Y * 3.0],
+            normals: vec![-Vec3::Z; 3],
+            indices: vec![[0, 1, 2], [2, 1, 0]],
+        };
+        let stl = mesh.to_binary_stl().unwrap();
+        assert_eq!(stl.len(), 84 + 2 * 50);
+        assert!(stl.starts_with(b"MantisCAD binary STL"));
+        assert_eq!(u32::from_le_bytes(stl[80..84].try_into().unwrap()), 2);
+        let facet = |offset| {
+            assert_eq!(&stl[offset + 48..offset + 50], &[0, 0]);
+            stl[offset..offset + 48]
+                .chunks_exact(4)
+                .map(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(facet(84), [0., 0., 1., 0., 0., 0., 2., 0., 0., 0., 3., 0.]);
+        assert_eq!(
+            facet(134),
+            [0., 0., -1., 0., 3., 0., 2., 0., 0., 0., 0., 0.]
+        );
+    }
+
+    #[test]
+    fn binary_stl_rejects_unrepresentable_facets() {
+        assert!(Mesh::new().to_binary_stl().is_err());
+        let mut mesh = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
+            indices: vec![[0, 1, 3]],
+            ..Default::default()
+        };
+        assert!(mesh.to_binary_stl().unwrap_err().contains("missing vertex"));
+
+        mesh.indices[0][2] = 2;
+        for x in [f64::MAX, f64::NAN] {
+            mesh.positions[0].x = x;
+            assert!(mesh.to_binary_stl().unwrap_err().contains("STL range"));
+        }
+
+        mesh.positions = vec![
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(1.0 + 1e-9, 0.0, 0.0),
+            Vec3::Y,
+        ];
+        assert!(mesh.area() > 0.0);
+        assert!(mesh.to_binary_stl().unwrap_err().contains("zero area"));
     }
 
     #[test]
