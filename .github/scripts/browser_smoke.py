@@ -291,18 +291,21 @@ def run_command(base_url: str, session_id: str, command: str, timeout: float) ->
     else:
         raise WebDriverError(f"timed out opening command palette for {command}")
 
-    actions = shortcut("a")
-    for character in command:
-        actions.extend([
-            {"type": "keyDown", "value": character},
-            {"type": "keyUp", "value": character},
-        ])
-    actions.extend([
+    send(shortcut("a"))
+    # Bound how many key events a slow browser must process in one request.
+    for start in range(0, len(command), 12):
+        actions = []
+        for character in command[start:start + 12]:
+            actions.extend([
+                {"type": "keyDown", "value": character},
+                {"type": "keyUp", "value": character},
+            ])
+        send(actions)
+    send([
         {"type": "pause", "duration": 150},
         {"type": "keyDown", "value": "\ue007"},  # Enter
         {"type": "keyUp", "value": "\ue007"},
     ])
-    send(actions)
 
     # Successful commands close the palette and eframe focuses the canvas.
     # An invalid command can also blur the text agent for one frame before
