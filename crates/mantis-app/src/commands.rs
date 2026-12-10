@@ -1589,16 +1589,26 @@ pub fn visible_mesh_stl(
 }
 
 #[derive(Clone, Copy)]
-pub enum MeshImportFormat {
+pub enum GeometryImportFormat {
     Stl,
     Obj,
+    Dxf,
 }
 
-impl MeshImportFormat {
+impl GeometryImportFormat {
+    pub const ALL: [Self; 3] = [Self::Stl, Self::Obj, Self::Dxf];
+
+    pub fn from_extension(extension: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|format| format.extension() == extension)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Stl => "STL",
             Self::Obj => "OBJ",
+            Self::Dxf => "DXF",
         }
     }
 
@@ -1606,6 +1616,7 @@ impl MeshImportFormat {
         match self {
             Self::Stl => "stl",
             Self::Obj => "obj",
+            Self::Dxf => "dxf",
         }
     }
 
@@ -1613,13 +1624,22 @@ impl MeshImportFormat {
         match self {
             Self::Stl => mantis_kernel::MAX_STL_BYTES,
             Self::Obj => mantis_kernel::MAX_OBJ_BYTES,
+            Self::Dxf => mantis_kernel::dxf::MAX_DXF_BYTES,
+        }
+    }
+
+    pub fn file_label(self) -> &'static str {
+        match self {
+            Self::Stl => "STL mesh",
+            Self::Obj => "OBJ mesh",
+            Self::Dxf => "DXF drawing",
         }
     }
 }
 
-pub fn import_mesh(
+pub fn import_geometry_file(
     doc: &mut Document,
-    format: MeshImportFormat,
+    format: GeometryImportFormat,
     filename: &str,
     bytes: &[u8],
 ) -> Result<CommandResult, String> {
@@ -1631,12 +1651,6 @@ pub fn import_mesh(
             format.label()
         ));
     }
-    let mut mesh = match format {
-        MeshImportFormat::Stl => mantis_kernel::Mesh::from_stl(bytes),
-        MeshImportFormat::Obj => mantis_kernel::Mesh::from_obj(bytes),
-    }?;
-    let triangles = mesh.triangle_count();
-    mesh.normals.clear(); // Imported geometry recomputes normals on evaluation.
     let name: String = std::path::Path::new(filename)
         .file_stem()
         .and_then(|stem| stem.to_str())
@@ -1647,45 +1661,138 @@ pub fn import_mesh(
         .take(80)
         .collect();
     let name = if name.is_empty() {
-        format!("{} mesh", format.label())
+        format.file_label().to_string()
     } else {
         name
     };
-    let data = GeometryRecord {
-        name: name.clone(),
-        layer: String::new(),
-        geometry: GeometryData::Mesh { mesh },
-        source: None,
-    }
-    .to_json()?;
+    let mesh = match format {
+        GeometryImportFormat::Stl => Some(mantis_kernel::Mesh::from_stl(bytes)?),
+        GeometryImportFormat::Obj => Some(mantis_kernel::Mesh::from_obj(bytes)?),
+        GeometryImportFormat::Dxf => None,
+    };
+    let (records, message) = if let Some(mut mesh) = mesh {
+        let triangles = mesh.triangle_count();
+        mesh.normals.clear(); // Imported geometry recomputes normals on evaluation.
+        let message = format!("Imported {name} with {triangles} triangles.");
+        (
+            vec![GeometryRecord {
+                name,
+                layer: String::new(),
+                geometry: GeometryData::Mesh { mesh },
+                source: None,
+            }],
+            message,
+        )
+    } else {
+        use mantis_kernel::dxf::{self, DxfGeometry};
+        let drawing = dxf::read_ascii(bytes)?;
+        let mut message = format!("Imported {} objects from {name}.", drawing.entities.len());
+        if drawing.skipped > 0 {
+            message.push_str(&format!(
+                " Skipped {} paper-space or unsupported objects.",
+                drawing.skipped
+            ));
+        }
+        let records = drawing
+            .entities
+            .into_iter()
+            .enumerate()
+            .map(|(index, entity)| {
+                let geometry = match entity.geometry {
+                    DxfGeometry::Point(point) => GeometryData::Point { point },
+                    DxfGeometry::Curve(curve) => GeometryData::Curve { curve },
+                };
+                GeometryRecord {
+                    name: format!("{name} {}", index + 1),
+                    layer: entity.layer,
+                    geometry,
+                    source: None,
+                }
+            })
+            .collect();
+        (records, message)
+    };
+    let selection = append_geometry_records(doc, records)?;
+    Ok(CommandResult { selection, message })
+}
+
+fn append_geometry_records(
+    doc: &mut Document,
+    records: Vec<mantis_graph::geometry::GeometryRecord>,
+) -> Result<BTreeSet<NodeId>, String> {
+    use crate::viewport::layers;
+
     let x = doc
         .graph
         .nodes
         .values()
         .map(|node| node.pos.0 + 260.)
         .fold(0., f32::max);
-    let id = new_node_id();
-    doc.apply_ops(vec![
-        GraphOp::AddNode {
-            id,
-            type_name: "imported_geometry".into(),
-            pos: (x, 0.),
-        },
-        GraphOp::SetParam {
-            id,
-            key: "data".into(),
-            value: ParamValue::Text(data),
-        },
-        GraphOp::SetParam {
-            id,
-            key: "label".into(),
-            value: ParamValue::Text(name.clone()),
-        },
-    ])?;
-    Ok(CommandResult {
-        selection: [id].into_iter().collect(),
-        message: format!("Imported {name} with {triangles} triangles."),
-    })
+    let mut layer_ids: BTreeMap<_, _> = layers::entries(&doc.graph)
+        .into_iter()
+        .map(|(id, name)| (name.to_lowercase(), id))
+        .collect();
+    let mut added_layers = 0;
+    let mut ops = Vec::new();
+    let mut selection = BTreeSet::new();
+    let mut bytes = 0;
+    for (index, record) in records.into_iter().enumerate() {
+        let data = record.to_json()?;
+        bytes += data.len();
+        if bytes > 64 * 1024 * 1024 {
+            return Err("Import exceeds 64 MiB of geometry.".into());
+        }
+        let id = new_node_id();
+        selection.insert(id);
+        ops.extend([
+            GraphOp::AddNode {
+                id,
+                type_name: "imported_geometry".into(),
+                pos: (x + (index / 20) as f32 * 260., (index % 20) as f32 * 130.),
+            },
+            GraphOp::SetParam {
+                id,
+                key: "data".into(),
+                value: ParamValue::Text(data),
+            },
+            GraphOp::SetParam {
+                id,
+                key: "label".into(),
+                value: ParamValue::Text(record.name),
+            },
+        ]);
+        let label: String = record
+            .layer
+            .chars()
+            .map(|ch| {
+                if ch.is_control() || ch == '|' {
+                    '_'
+                } else {
+                    ch
+                }
+            })
+            .collect();
+        let label = label.trim().trim_end_matches(':').trim_end();
+        if !label.is_empty() && label != "0" && !label.eq_ignore_ascii_case(layers::DEFAULT_LAYER) {
+            let layer = layer_ids.entry(label.to_lowercase()).or_insert_with(|| {
+                let layer = new_node_id();
+                ops.extend(layers::definition_ops(
+                    layer,
+                    label.to_string(),
+                    (x + added_layers as f32 * 260., -150.),
+                ));
+                added_layers += 1;
+                layer
+            });
+            ops.push(GraphOp::SetParam {
+                id,
+                key: layers::LAYER_MEMBERSHIP.into(),
+                value: ParamValue::Text(layer.to_hex()),
+            });
+        }
+    }
+    doc.apply_ops(ops)?;
+    Ok(selection)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -4734,16 +4841,17 @@ mod tests {
         let original = d.graph.clone();
         let mesh = mantis_kernel::Mesh::box_mesh(&mantis_kernel::Plane::world_xy(), 2., 3., 4.);
         let bytes = mesh.to_binary_stl().unwrap();
-        assert!(import_mesh(
+        assert!(import_geometry_file(
             &mut d,
-            MeshImportFormat::Stl,
+            GeometryImportFormat::Stl,
             "Box.stl",
             &bytes[..bytes.len() - 1]
         )
         .is_err());
         assert_eq!(d.graph, original);
 
-        let result = import_mesh(&mut d, MeshImportFormat::Stl, "Box.stl", &bytes).unwrap();
+        let result =
+            import_geometry_file(&mut d, GeometryImportFormat::Stl, "Box.stl", &bytes).unwrap();
         let output = first(&mut d, &result.selection);
         let imported = output.as_mesh().unwrap();
         assert_eq!(imported.triangle_count(), 12);
@@ -4760,14 +4868,39 @@ mod tests {
     fn obj_import_uses_the_mesh_record_and_preserves_workspace_on_error() {
         let mut d = doc();
         let bytes = b"v 0 0 0\nv 2 0 0\nv 2 3 0\nv 0 3 0\nf 1 2 3 4\n";
-        let result = import_mesh(&mut d, MeshImportFormat::Obj, "Panel.OBJ", bytes).unwrap();
+        let result =
+            import_geometry_file(&mut d, GeometryImportFormat::Obj, "Panel.OBJ", bytes).unwrap();
         let output = first(&mut d, &result.selection);
         let mesh = output.as_mesh().unwrap();
         assert_eq!(mesh.triangle_count(), 2);
         assert!((mesh.area() - 6.0).abs() < 1e-12);
         let before = d.graph.clone();
-        assert!(import_mesh(&mut d, MeshImportFormat::Obj, "Invalid.obj", b"f 1 2 3").is_err());
+        assert!(
+            import_geometry_file(&mut d, GeometryImportFormat::Obj, "Invalid.obj", b"f 1 2 3")
+                .is_err()
+        );
         assert_eq!(d.graph, before);
+        d.undo_pending().unwrap();
+        assert!(d.graph.nodes.is_empty());
+    }
+
+    #[test]
+    fn dxf_import_adds_geometry_and_its_shared_layer_in_one_edit() {
+        let mut d = doc();
+        let bytes = b"0\nSECTION\n2\nENTITIES\n0\nLINE\n8\nCut\n10\n0\n20\n0\n11\n2\n21\n0\n0\nPOINT\n8\ncut\n10\n1\n20\n1\n0\nENDSEC\n0\nEOF\n";
+        let result =
+            import_geometry_file(&mut d, GeometryImportFormat::Dxf, "Pattern.dxf", bytes).unwrap();
+        assert_eq!(result.selection.len(), 2);
+        let layers = crate::viewport::layers::entries(&d.graph);
+        assert_eq!(layers.len(), 1);
+        assert_eq!(layers[0].1, "Cut");
+        for id in result.selection {
+            let node = &d.graph.nodes[&id];
+            assert_eq!(
+                crate::viewport::layers::membership(&d.graph, node),
+                Some(layers[0].0)
+            );
+        }
         d.undo_pending().unwrap();
         assert!(d.graph.nodes.is_empty());
     }
