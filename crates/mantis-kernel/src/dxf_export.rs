@@ -60,6 +60,9 @@ pub fn write_ascii(entities: &[DxfEntity]) -> Result<String, String> {
             DxfGeometry::Curve(curve) => writer.curve(layer, curve)?,
             DxfGeometry::MultilineText(text) => writer.multiline_text(layer, text)?,
             DxfGeometry::SingleLineText(text) => writer.single_line_text(layer, text)?,
+            DxfGeometry::LinearDimension(_) => {
+                return Err("DXF export does not support dimension entities.".into());
+            }
         }
         if writer.text.len() > MAX_DXF_BYTES {
             return Err("DXF file exceeds 32 MiB.".into());

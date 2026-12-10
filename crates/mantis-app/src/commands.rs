@@ -1930,6 +1930,12 @@ pub fn import_geometry_file(
                 let geometry = match entity.geometry {
                     DxfGeometry::Point(point) => GeometryData::Point { point },
                     DxfGeometry::Curve(curve) => GeometryData::Curve { curve },
+                    DxfGeometry::LinearDimension(dimension) => GeometryData::LinearDimension {
+                        start: dimension.start,
+                        end: dimension.end,
+                        placement: dimension.placement,
+                        plane: dimension.plane,
+                    },
                     DxfGeometry::SingleLineText(text) => GeometryData::PlanarText {
                         origin: text.origin,
                         right: text.right,
@@ -6432,6 +6438,49 @@ mod tests {
                 Some(layers[0].0)
             );
         }
+        d.undo_pending().unwrap();
+        assert!(d.graph.nodes.is_empty());
+    }
+
+    #[test]
+    fn dxf_dimensions_keep_their_measurements_and_layer_when_moved() {
+        let mut d = doc();
+        let input = concat!(
+            "0\nSECTION\n2\nENTITIES\n",
+            "0\nDIMENSION\n8\nMeasures\n70\n33\n10\n-4\n20\n3\n13\n0\n23\n0\n14\n3\n24\n4\n",
+            "0\nDIMENSION\n8\nMeasures\n70\n32\n10\n0\n20\n-2\n13\n0\n23\n0\n14\n3\n24\n4\n",
+            "0\nENDSEC\n0\nEOF\n",
+        );
+        let imported = import_geometry_file(
+            &mut d,
+            GeometryImportFormat::Dxf,
+            "Drawing.dxf",
+            input.as_bytes(),
+        )
+        .unwrap()
+        .selection;
+        let original = d.graph.clone();
+        let moved = run(&mut d, &imported, "Move 10 0 0");
+        d.evaluate();
+        let layers = crate::viewport::layers::entries(&d.graph);
+        assert_eq!(layers.len(), 1);
+        assert_eq!(layers[0].1, "Measures");
+        let mut lengths = Vec::new();
+        for id in moved {
+            let Value::AlignedDimension(dimension) = &d.last_eval.outputs[&id][0] else {
+                panic!("expected an editable dimension");
+            };
+            assert_eq!(dimension.start.x, 10.0);
+            assert_eq!(
+                crate::viewport::layers::membership(&d.graph, &d.graph.nodes[&id]),
+                Some(layers[0].0)
+            );
+            lengths.push(dimension.length());
+        }
+        lengths.sort_unstable_by(f64::total_cmp);
+        assert_eq!(lengths, [3.0, 5.0]);
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, original);
         d.undo_pending().unwrap();
         assert!(d.graph.nodes.is_empty());
     }
