@@ -69,24 +69,63 @@ pub fn revision_cloud(
             "RevCloud needs {minimum} to {MAX_POLYCURVE_SEGMENTS} segments."
         ));
     }
-    if !(90.0..=180.0).contains(&degrees) {
-        return Err("RevCloud angle must be from 90 to 180 degrees.".into());
-    }
     if !curve.has_valid_structure() {
         return Err("RevCloud needs a nondegenerate source curve.".into());
     }
-
     let normal = cloud_normal(curve, reference)?;
-    let normal = if flipped { -normal } else { normal };
-    let mut points = curve.divide(divisions);
-    if curve.is_closed() {
-        points.push(points[0]);
+    cloud_from_points(
+        &curve.divide(divisions),
+        curve.is_closed(),
+        degrees,
+        flipped,
+        normal,
+    )
+}
+
+/// Construct one circular arc per input chord, retaining the clicked vertices.
+pub fn revision_cloud_through_points(
+    points: &[Vec3],
+    closed: bool,
+    degrees: f64,
+    flipped: bool,
+    reference: Plane,
+) -> Result<Curve, String> {
+    let minimum = if closed { 3 } else { 2 };
+    if !(minimum..=MAX_POLYCURVE_SEGMENTS).contains(&points.len()) {
+        return Err(format!(
+            "RevCloud needs {minimum} to {MAX_POLYCURVE_SEGMENTS} points."
+        ));
     }
+    let profile = Curve::Polyline {
+        points: points.to_vec(),
+        closed,
+    };
+    if !profile.has_valid_structure() {
+        return Err("RevCloud needs distinct finite points.".into());
+    }
+    let normal = cloud_normal(&profile, reference)?;
+    cloud_from_points(points, closed, degrees, flipped, normal)
+}
+
+fn cloud_from_points(
+    points: &[Vec3],
+    closed: bool,
+    degrees: f64,
+    flipped: bool,
+    normal: Vec3,
+) -> Result<Curve, String> {
+    if !(90.0..=180.0).contains(&degrees) {
+        return Err("RevCloud angle must be from 90 to 180 degrees.".into());
+    }
+    let normal = if flipped { -normal } else { normal };
     let bulge_per_chord = 0.5 * (degrees.to_radians() * 0.25).tan();
-    let segments = points
-        .windows(2)
-        .map(|endpoints| {
-            let (a, b) = (endpoints[0], endpoints[1]);
+    let chords = points
+        .iter()
+        .copied()
+        .zip(points.iter().copied().cycle().skip(1))
+        .take(points.len() - usize::from(!closed));
+    let mut segments = chords
+        .map(|(a, b)| {
             let chord = b - a;
             let length = chord.length();
             let side = chord.cross(normal).normalized();
@@ -96,10 +135,12 @@ pub fn revision_cloud(
             Curve::arc_through([a, a + chord * 0.5 + side * (length * bulge_per_chord), b])
         })
         .collect::<Result<Vec<_>, String>>()?;
-    Ok(Curve::PolyCurve(PolyCurve::new(
-        segments,
-        curve.is_closed(),
-    )?))
+    if segments.len() == 1 {
+        return segments
+            .pop()
+            .ok_or_else(|| "RevCloud did not create an arc.".into());
+    }
+    Ok(Curve::PolyCurve(PolyCurve::new(segments, closed)?))
 }
 
 /// Redistribute the cloud over the source using a target chord length.
@@ -161,6 +202,29 @@ mod tests {
         let reversed = circle.reversed().unwrap();
         let cloud = revision_cloud(&reversed, 8, 120.0, false, plane).unwrap();
         assert!(cloud.point_at(1.0 / 16.0).length() > 5.0);
+    }
+
+    #[test]
+    fn revision_cloud_points_use_each_literal_chord_and_keep_the_closed_seam() {
+        let plane = Plane::world_xy();
+        let points = [Vec3::ZERO, Vec3::X * 4.0, Vec3::new(4.0, 3.0, 0.0)];
+        let open = revision_cloud_through_points(&points[..2], false, 120.0, false, plane).unwrap();
+        assert!(matches!(open, Curve::Arc { .. }));
+        let Curve::PolyCurve(closed) =
+            revision_cloud_through_points(&points, true, 120.0, false, plane).unwrap()
+        else {
+            panic!("expected a closed revision cloud");
+        };
+        assert!(closed.is_closed());
+        assert_eq!(closed.segments().len(), 3);
+        for (arc, &point) in closed.segments().iter().zip(&points) {
+            assert!(arc.point_at(0.0).distance(point) < 1e-10);
+        }
+        assert!(closed.segments()[2].point_at(1.0).distance(points[0]) < 1e-10);
+        assert!(
+            revision_cloud_through_points(&[points[0], points[0]], false, 120.0, false, plane)
+                .is_err()
+        );
     }
 
     #[test]

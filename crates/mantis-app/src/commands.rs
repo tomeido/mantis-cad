@@ -579,7 +579,7 @@ const COMMANDS: &[CommandSpec] = &[
         name: "RevCloud",
         component: "curve_revision_cloud",
         example: "RevCloud Curve Divide 12 Angle 120",
-        help: "Draw circular revision-cloud arcs along a selected planar curve. Use Divide for a segment count or Length for a target chord, set the arc angle, and use Flip to reverse the bulge.",
+        help: "Pick revision cloud points or use Curve with a selected planar curve. Set the arc angle, use Flip to reverse the bulge, or Close to close a picked cloud.",
     },
     CommandSpec {
         name: "Hatch",
@@ -1278,6 +1278,32 @@ impl CommandPalette {
                             })
                     }
                 }),
+                Ok((spec, options))
+                    if spec.name == "RevCloud"
+                        && (revision_cloud_points_arguments(&options).is_some()
+                            || (options.is_empty() && selection.is_empty())) =>
+                {
+                    let options = revision_cloud_points_arguments(&options).unwrap_or_default();
+                    parse_revision_cloud_points(options).and_then(|(style, points)| {
+                        if points.is_empty() {
+                            viewport
+                                .start_revision_cloud(doc.editable(), style)
+                                .map(|message| CommandResult {
+                                    selection: selection.clone(),
+                                    message,
+                                })
+                        } else {
+                            let layer = viewport.active_layer(&doc.graph);
+                            place_revision_cloud_points(
+                                doc,
+                                &points,
+                                style,
+                                viewport.construction_plane(),
+                                layer,
+                            )
+                        }
+                    })
+                }
                 Ok((spec, _)) if spec.name == "Leader" && !leader_uses_coordinates(&self.input) => {
                     let text = annotation_arguments(&self.input).unwrap_or("Note");
                     let text = text.trim_start().strip_prefix('|').unwrap_or(text);
@@ -4027,6 +4053,112 @@ struct CommandPlanes {
     view: Option<crate::viewport::DrawingView>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RevisionCloudPointOptions {
+    pub angle: f64,
+    pub closed: bool,
+    pub flipped: bool,
+}
+
+impl Default for RevisionCloudPointOptions {
+    fn default() -> Self {
+        Self {
+            angle: 120.0,
+            closed: false,
+            flipped: false,
+        }
+    }
+}
+
+fn revision_cloud_points_arguments<'a>(args: &'a [&'a str]) -> Option<&'a [&'a str]> {
+    let (mode, rest) = args.split_first()?;
+    mode.eq_ignore_ascii_case("points").then_some(rest)
+}
+
+fn parse_revision_cloud_points(
+    mut args: &[&str],
+) -> Result<(RevisionCloudPointOptions, Vec<f64>), String> {
+    let usage = "Use RevCloud Points [Angle degrees] [Flip] [Close] [X Y Z ...].";
+    let mut options = RevisionCloudPointOptions::default();
+    let mut angle_set = false;
+    while let Some((option, rest)) = args.split_first() {
+        if option.eq_ignore_ascii_case("close") && !options.closed {
+            options.closed = true;
+            args = rest;
+        } else if option.eq_ignore_ascii_case("flip") && !options.flipped {
+            options.flipped = true;
+            args = rest;
+        } else if option.eq_ignore_ascii_case("angle") && !angle_set {
+            let (angle, rest) = rest.split_first().ok_or(usage)?;
+            options.angle = angle.parse::<f64>().map_err(|_| usage)?;
+            if !(90.0..=180.0).contains(&options.angle) {
+                return Err("RevCloud angle must be from 90 to 180 degrees.".into());
+            }
+            angle_set = true;
+            args = rest;
+        } else {
+            break;
+        }
+    }
+    let points = args
+        .iter()
+        .map(|value| {
+            value
+                .parse::<f64>()
+                .ok()
+                .filter(|number| number.abs() <= 1e9)
+                .ok_or(usage)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((options, points))
+}
+
+fn place_revision_cloud_points(
+    doc: &mut Document,
+    coordinates: &[f64],
+    options: RevisionCloudPointOptions,
+    plane: Plane,
+    layer: Option<NodeId>,
+) -> Result<CommandResult, String> {
+    if !doc.editable() {
+        return Err("History is read-only; return to the latest block first.".into());
+    }
+    let count = coordinates.len() / 3;
+    let minimum = if options.closed { 3 } else { 2 };
+    if !coordinates.len().is_multiple_of(3) || !(minimum..=100).contains(&count) {
+        return Err(format!("Provide {minimum} to 100 XYZ points for RevCloud."));
+    }
+    let mut recipe = Recipe::default();
+    let cloud = recipe.add("revision_cloud_points");
+    let points = recipe.coordinate_points(coordinates);
+    recipe.wire(points, cloud, 0);
+    recipe.number(cloud, 1, options.angle, "Cloud arc angle");
+    for (port, value) in [(2, options.closed), (3, options.flipped)] {
+        let input = recipe.add("bool_toggle");
+        recipe.param(input, "value", ParamValue::Bool(value));
+        recipe.wire(input, cloud, port);
+    }
+    if plane != Plane::world_xy() {
+        let frame = recipe.frame(plane, ["Cloud origin", "Cloud X axis", "Cloud Y axis"]);
+        recipe.wire(frame, cloud, 4);
+    }
+    if let Some(layer) = layer {
+        recipe.param(
+            cloud,
+            crate::viewport::layers::LAYER_MEMBERSHIP,
+            ParamValue::Text(layer.to_hex()),
+        );
+    }
+    recipe.evaluate(doc, "RevCloud")?;
+    recipe.layout(doc);
+    doc.apply_ops(recipe.ops)?;
+    let arcs = count - usize::from(!options.closed);
+    Ok(CommandResult {
+        selection: BTreeSet::from([cloud]),
+        message: format!("Drew a revision cloud with {arcs} arcs."),
+    })
+}
+
 enum RevisionCloudSpacing {
     Divisions(usize),
     ChordLength(f64),
@@ -4430,6 +4562,16 @@ fn execute_with_context(
         return execute_angular_dimension(doc, selection, &args, layer);
     }
     if spec.name == "RevCloud" {
+        if let Some(args) = revision_cloud_points_arguments(&args) {
+            let (style, points) = parse_revision_cloud_points(args)?;
+            return place_revision_cloud_points(
+                doc,
+                &points,
+                style,
+                construction_plane.unwrap_or_else(Plane::world_xy),
+                layer,
+            );
+        }
         return execute_revision_cloud(doc, selection, &args, construction_plane, layer);
     }
     if spec.name == "Hatch" {
@@ -7313,6 +7455,31 @@ mod tests {
         let original = d.graph.clone();
         assert!(execute(&mut d, &BTreeSet::new(), "InterpCrv 1 1 1 1 1 1").is_err());
         assert_eq!(d.graph, original);
+    }
+
+    #[test]
+    fn typed_revision_cloud_uses_existing_point_and_history_recipes() {
+        let mut document = doc();
+        let empty = BTreeSet::new();
+        let before = document.graph.clone();
+        assert!(execute(&mut document, &empty, "RevCloud Points Close 0 0 0 4 0 0").is_err());
+        assert_eq!(document.graph, before);
+        let cloud = run(
+            &mut document,
+            &empty,
+            "RevCloud Points Close Angle 120 0 0 0 4 0 0 4 3 0",
+        );
+        let Value::Curve(value) = first(&mut document, &cloud) else {
+            panic!("expected a cloud");
+        };
+        let mantis_kernel::Curve::PolyCurve(poly) = value.as_ref() else {
+            panic!("expected a closed cloud with multiple arcs");
+        };
+        assert!(poly.is_closed());
+        assert_eq!(poly.segments().len(), 3);
+        assert!(poly.segments()[1].point_at(0.0).distance(Vec3::X * 4.0) < 1e-10);
+        document.undo_pending().unwrap();
+        assert_eq!(document.graph, before);
     }
 
     #[test]

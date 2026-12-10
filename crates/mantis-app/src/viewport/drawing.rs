@@ -1,7 +1,7 @@
 use super::intersection_snaps::IntersectionSnaps;
 use super::snapping::{self, Snap, SnapTarget, SNAP_DISTANCE};
 use super::{annotation, selection_bounds, DrawingSettings, SceneItem, ViewportProjection};
-use crate::commands::MeasurementDimension;
+use crate::commands::{MeasurementDimension, RevisionCloudPointOptions};
 use crate::dimension_series::DimensionSequence;
 use crate::text_outline::TextOutput;
 use mantis_graph::{
@@ -76,6 +76,7 @@ pub(super) enum Tool {
     Point,
     Line,
     Polyline,
+    RevisionCloud,
     Rectangle,
     Circle,
     InterpCrv,
@@ -102,7 +103,7 @@ impl Tool {
     pub fn draws_segments(self) -> bool {
         matches!(
             self,
-            Self::Line | Self::Polyline | Self::InterpCrv | Self::Leader
+            Self::Line | Self::Polyline | Self::InterpCrv | Self::Leader | Self::RevisionCloud
         ) || self.transforms_objects() && self != Self::SetPoint
     }
 
@@ -129,6 +130,7 @@ impl Tool {
         matches!(
             self,
             Self::Polyline
+                | Self::RevisionCloud
                 | Self::InterpCrv
                 | Self::Leader
                 | Self::LinearDimensionChain
@@ -188,6 +190,10 @@ pub enum Draw {
         placement: Vec3,
     },
     Polyline(Vec<Vec3>, bool),
+    RevisionCloud {
+        points: Vec<Vec3>,
+        options: RevisionCloudPointOptions,
+    },
     InterpolatedCurve(Vec<Vec3>, bool),
     Translation {
         sources: BTreeSet<NodeId>,
@@ -376,6 +382,19 @@ impl Draw {
                 placement: Vec3 { x, y, z },
                 ..
             } => format!("DimAngle {x} {y} {z}"),
+            Self::RevisionCloud { points, options } => {
+                let mut command = format!("RevCloud Points Angle {}", options.angle);
+                if options.closed {
+                    command.push_str(" Close");
+                }
+                if options.flipped {
+                    command.push_str(" Flip");
+                }
+                for point in points {
+                    let _ = write!(command, " {} {} {}", point.x, point.y, point.z);
+                }
+                command
+            }
             Self::Polyline(ref points, closed) | Self::InterpolatedCurve(ref points, closed) => {
                 let mut command = String::from(match self {
                     Self::Polyline(..) => "Polyline",
@@ -504,6 +523,7 @@ pub(super) struct Drawing {
     leader_text: Option<Arc<str>>,
     planar_text: Option<(f64, Arc<str>, TextOutput)>,
     measurement_source: Option<(NodeId, MeasurementDimension)>,
+    revision_cloud: RevisionCloudPointOptions,
 }
 
 struct CurveDimensionReference {
@@ -585,6 +605,11 @@ impl Drawing {
         self.measurement_source = Some((source, measurement));
     }
 
+    pub(super) fn prepare_revision_cloud(&mut self, options: RevisionCloudPointOptions) {
+        self.tool = Tool::RevisionCloud;
+        self.revision_cloud = options;
+    }
+
     pub(super) fn prepare_leader(&mut self, text: Arc<str>) {
         self.tool = Tool::Leader;
         self.leader_text = Some(text);
@@ -660,6 +685,7 @@ impl Drawing {
                         | Tool::AngularDimension
                         | Tool::Leader
                         | Tool::PlanarText
+                        | Tool::RevisionCloud
                         | Tool::TextObject
                 ))
         {
@@ -673,6 +699,7 @@ impl Drawing {
             Tool::Point => "Point",
             Tool::Line => "Line",
             Tool::Polyline => "Polyline",
+            Tool::RevisionCloud => "RevCloud",
             Tool::Rectangle => "Rectangle",
             Tool::Circle => "Circle",
             Tool::InterpCrv => "InterpCrv",
@@ -714,6 +741,7 @@ impl Drawing {
                 ui.selectable_value(&mut self.tool, Tool::Point, "Point");
                 ui.selectable_value(&mut self.tool, Tool::Line, "Line");
                 ui.selectable_value(&mut self.tool, Tool::Polyline, "Polyline");
+                ui.selectable_value(&mut self.tool, Tool::RevisionCloud, "RevCloud");
                 ui.selectable_value(&mut self.tool, Tool::Rectangle, "Rectangle");
                 ui.selectable_value(&mut self.tool, Tool::Circle, "Circle");
                 ui.selectable_value(&mut self.tool, Tool::InterpCrv, "InterpCrv");
@@ -752,6 +780,7 @@ impl Drawing {
             self.leader_text = None;
             self.planar_text = None;
             self.measurement_source = None;
+            self.revision_cloud = RevisionCloudPointOptions::default();
             if self.tool.transforms_objects() {
                 self.transform_sources.extend(
                     items
@@ -993,6 +1022,10 @@ impl Drawing {
             (Tool::Rectangle, false) => "Click the opposite corner · Esc cancel",
             (Tool::Circle, true) => "Click the center · Esc cancel",
             (Tool::Circle, false) => "Click to set the radius · Esc cancel",
+            (Tool::RevisionCloud, true) => "Click the first cloud point · Esc cancel",
+            (Tool::RevisionCloud, false) => {
+                "Click cloud points · Enter finish · click first point to close · Esc cancel"
+            }
             (Tool::Polyline, true) => "Click the first vertex · Esc cancel",
             (Tool::Polyline, false) => {
                 "Click vertices · Enter finish · click first vertex to close · Esc cancel"
@@ -1042,6 +1075,7 @@ impl Drawing {
         self.leader_text = None;
         self.planar_text = None;
         self.measurement_source = None;
+        self.revision_cloud = RevisionCloudPointOptions::default();
     }
 
     pub fn accept_transform(&mut self, scene: &[SceneItem]) -> Result<(), &'static str> {
@@ -1073,10 +1107,12 @@ impl Drawing {
                 sequence,
             });
         }
-        if !self.tool.accepts_point_sequence() || self.points.len() < 2 {
+        let close_cloud = self.tool == Tool::RevisionCloud && self.revision_cloud.closed;
+        let minimum = if close_cloud { 3 } else { 2 };
+        if !self.tool.accepts_point_sequence() || self.points.len() < minimum {
             return None;
         }
-        Some(self.take_sequence(false))
+        Some(self.take_sequence(close_cloud))
     }
 
     fn take_sequence(&mut self, closed: bool) -> Draw {
@@ -1084,6 +1120,7 @@ impl Drawing {
         let tool = self.tool;
         let leader_text = self.leader_text.take();
         let measurement_source = self.measurement_source;
+        let mut cloud_options = self.revision_cloud;
         self.cancel();
         if let Some((source, measurement)) = measurement_source {
             return Draw::MeasurementLeader {
@@ -1094,6 +1131,13 @@ impl Drawing {
         }
         match tool {
             Tool::InterpCrv => Draw::InterpolatedCurve(points, closed),
+            Tool::RevisionCloud => {
+                cloud_options.closed |= closed;
+                Draw::RevisionCloud {
+                    points,
+                    options: cloud_options,
+                }
+            }
             Tool::Leader => Draw::Leader {
                 points,
                 text: leader_text.unwrap_or_else(|| Arc::from("Note")),
@@ -1329,7 +1373,7 @@ impl Drawing {
                     copy: self.transform_copy,
                 }
             }
-            (Tool::Polyline | Tool::InterpCrv, Some(start)) => {
+            (Tool::Polyline | Tool::InterpCrv | Tool::RevisionCloud, Some(start)) => {
                 if self.points.len() >= 3 && point.distance(start) < 1e-9 {
                     return Ok(Some(self.take_sequence(true)));
                 }
@@ -1338,17 +1382,19 @@ impl Drawing {
                     .last()
                     .is_some_and(|last| last.distance(point) < 1e-9)
                 {
-                    return Err(if self.tool == Tool::Polyline {
-                        "Choose a different polyline vertex."
-                    } else {
-                        "Choose a different fit point."
+                    return Err(match self.tool {
+                        Tool::Polyline => "Choose a different polyline vertex.",
+                        Tool::RevisionCloud => "Choose a different revision cloud point.",
+                        _ => "Choose a different fit point.",
                     });
                 }
                 if self.points.len() == MAX_PROFILE_POINTS {
-                    return Err(if self.tool == Tool::Polyline {
-                        "Press Enter to finish this 100-point polyline."
-                    } else {
-                        "Press Enter to finish this 100-point curve."
+                    return Err(match self.tool {
+                        Tool::Polyline => "Press Enter to finish this 100-point polyline.",
+                        Tool::RevisionCloud => {
+                            "Press Enter to finish this 100-point revision cloud."
+                        }
+                        _ => "Press Enter to finish this 100-point curve.",
                     });
                 }
                 self.points.push(point);
@@ -1403,7 +1449,11 @@ impl Drawing {
         ortho: bool,
         settings: DrawingSettings,
     ) -> Option<(Vec3, SnapPreview)> {
-        if matches!(self.tool, Tool::Polyline | Tool::InterpCrv) && self.points.len() >= 3 {
+        if matches!(
+            self.tool,
+            Tool::Polyline | Tool::InterpCrv | Tool::RevisionCloud
+        ) && self.points.len() >= 3
+        {
             let first = self.points[0];
             if project
                 .point(first)
