@@ -176,6 +176,10 @@ pub enum Draw {
         origin: Vec3,
         height: f64,
     },
+    AreaLeader {
+        sources: BTreeSet<NodeId>,
+        points: Vec<Vec3>,
+    },
     CurveAngle {
         sources: BTreeSet<NodeId>,
         placement: Vec3,
@@ -246,6 +250,7 @@ impl Draw {
             | Self::SetCoordinates { sources, .. }
             | Self::RadialDimension { sources, .. }
             | Self::AreaDimension { sources, .. }
+            | Self::AreaLeader { sources, .. }
             | Self::CurveAngle { sources, .. }
             | Self::MoveControlPoint { sources, .. } => Some(sources),
             _ => None,
@@ -343,6 +348,13 @@ impl Draw {
                 ..
             } => {
                 format!("DimArea Text {height} {x} {y} {z}")
+            }
+            Self::AreaLeader { points, .. } => {
+                let mut command = String::from("DimArea Leader");
+                for Vec3 { x, y, z } in points {
+                    let _ = write!(command, " {x} {y} {z}");
+                }
+                command
             }
             Self::Leader { points, text } => {
                 let mut command = String::from("Leader");
@@ -549,6 +561,11 @@ impl Drawing {
         self.area_source = Some(source);
     }
 
+    pub(super) fn prepare_area_leader(&mut self, source: NodeId, text: Arc<str>) {
+        self.prepare_leader(text);
+        self.area_source = Some(source);
+    }
+
     pub(super) fn prepare_leader(&mut self, text: Arc<str>) {
         self.tool = Tool::Leader;
         self.leader_text = Some(text);
@@ -656,6 +673,7 @@ impl Drawing {
             }
             Tool::RadialDimension => "DimRadius",
             Tool::AngularDimension => "DimAngle",
+            Tool::Leader if self.area_source.is_some() => "DimArea Leader",
             Tool::Leader => "Leader",
             Tool::PlanarText if self.area_source.is_some() => "DimArea",
             Tool::PlanarText => "Text",
@@ -1044,7 +1062,14 @@ impl Drawing {
         let points = std::mem::take(&mut self.points);
         let tool = self.tool;
         let leader_text = self.leader_text.take();
+        let area_source = self.area_source;
         self.cancel();
+        if let Some(source) = area_source {
+            return Draw::AreaLeader {
+                sources: BTreeSet::from([source]),
+                points,
+            };
+        }
         match tool {
             Tool::InterpCrv => Draw::InterpolatedCurve(points, closed),
             Tool::Leader => Draw::Leader {

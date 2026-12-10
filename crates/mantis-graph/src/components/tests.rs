@@ -45,6 +45,7 @@ const FROZEN_TYPE_NAMES: &[&str] = &[
     "annotation_planar_text",
     "annotation_planar_text_edit",
     "annotation_area_dimension",
+    "annotation_area_leader",
     "aligned_dimension",
     "linear_dimension",
     "radial_dimension",
