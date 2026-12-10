@@ -872,11 +872,58 @@ fn parse_entity(name: &str, fields: Fields<'_>, scale: f64) -> Result<Option<Dxf
                 }
             }
         }
+        "ELLIPSE" => ellipse(fields, scale)?,
         "LWPOLYLINE" => lightweight_polyline(fields, scale)?,
         "SPLINE" if fields.get(10).is_some() => spline(fields, scale)?,
         _ => return Ok(None),
     };
     Ok(Some(DxfGeometry::Curve(curve)))
+}
+
+fn ellipse(fields: Fields<'_>, scale: f64) -> Result<Curve, String> {
+    let origin = fields.point(10, scale)?;
+    let major = fields.point(11, scale)?;
+    let major_radius = major.length();
+    let ratio = fields.number(40, None)?;
+    let normal = fields.ocs()?.normal();
+    let deviation = major.dot(normal);
+    if major_radius == 0.0
+        || deviation.abs() > 1e-8 * major_radius
+        || !(0.0 < ratio && ratio <= 1.0)
+    {
+        return Err(
+            "ELLIPSE needs a nonzero in-plane major axis and a minor-to-major ratio in (0, 1]."
+                .into(),
+        );
+    }
+    let x_axis = (major - normal * deviation).normalized();
+    if x_axis == Vec3::ZERO {
+        return Err("ELLIPSE major axis is below model precision.".into());
+    }
+    let plane = Plane {
+        origin,
+        x_axis,
+        y_axis: normal.cross(x_axis),
+    };
+    let first = fields.number(41, Some(0.0))?;
+    let last = fields.number(42, Some(TAU))?;
+    let delta = last - first;
+    if delta.abs() <= 1e-12 || delta.abs() > TAU + 1e-9 {
+        return Err("ELLIPSE needs a nonzero span of at most one turn.".into());
+    }
+    let start = first.rem_euclid(TAU);
+    let span = if delta.abs() >= TAU - 1e-9 {
+        TAU
+    } else {
+        delta.rem_euclid(TAU)
+    };
+    Ok(Curve::elliptic_arc(
+        &plane,
+        major_radius,
+        major_radius * ratio,
+        start,
+        start + span,
+    ))
 }
 
 const HATCH_LOOP_EXTERNAL: u32 = 1;
@@ -1324,6 +1371,45 @@ mod tests {
 
     fn drawing(units: u8, entities: &str) -> String {
         format!("0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n{units}\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n{entities}0\nENDSEC\n0\nEOF\n")
+    }
+
+    #[test]
+    fn dxf_imports_exact_tilted_full_and_trimmed_ellipses() {
+        let ellipse = |name, start: f64, end: f64| {
+            format!("0\nELLIPSE\n8\n{name}\n10\n1\n20\n2\n30\n3\n11\n0\n21\n0\n31\n4\n210\n0\n220\n1\n230\n0\n40\n0.5\n41\n{start}\n42\n{end}\n")
+        };
+        let whole = ellipse("Profile", 0.0, TAU);
+        let trimmed = ellipse("Segment", 3.0 * TAU / 4.0, TAU / 4.0);
+        let input = drawing(1, &(whole + &trimmed));
+        let result = read_ascii(input.as_bytes()).unwrap();
+        assert_eq!(result.skipped, 0);
+        let [full, partial] = result.entities.as_slice() else {
+            panic!("expected both ELLIPSE entities");
+        };
+        assert_eq!(full.layer, "Profile");
+        assert_eq!(partial.layer, "Segment");
+        let (DxfGeometry::Curve(full), DxfGeometry::Curve(partial)) =
+            (&full.geometry, &partial.geometry)
+        else {
+            panic!("expected editable curves");
+        };
+        assert!(full.is_closed());
+        assert!(!partial.is_closed());
+        assert!(
+            (full.area_properties().unwrap().0 - std::f64::consts::PI * 101.6 * 50.8).abs() < 1e-8
+        );
+        assert!(partial.point_at(0.0).distance(Vec3::new(-25.4, 50.8, 76.2)) < 1e-9);
+        assert!(partial.point_at(0.5).distance(Vec3::new(25.4, 50.8, 177.8)) < 1e-9);
+        assert!(partial.point_at(1.0).distance(Vec3::new(76.2, 50.8, 76.2)) < 1e-9);
+        let Curve::Nurbs(spline) = partial else {
+            panic!("expected an exact rational conic segment");
+        };
+        assert_eq!(spline.degree, 2);
+        assert!(spline.weights.iter().any(|weight| *weight < 1.0));
+        let invalid_ratio = input.replacen("40\n0.5", "40\n1.2", 1);
+        assert!(
+            matches!(read_ascii(invalid_ratio.as_bytes()), Err(error) if error.contains("minor-to-major ratio"))
+        );
     }
 
     #[test]
