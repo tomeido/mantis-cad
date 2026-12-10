@@ -7,10 +7,12 @@ mod create_unique_block;
 mod explode_block;
 mod replace_block;
 
+use crate::dimension_series::DimensionSequence;
 use crate::state::Document;
 use crate::text_outline::TextOutput;
 use crate::util::new_node_id;
 use mantis_graph::{Evaluator, GraphOp, NodeId, ParamValue, Value};
+use mantis_kernel::{Plane, Vec3};
 use std::collections::{BTreeMap, BTreeSet};
 
 struct CommandSpec {
@@ -94,6 +96,24 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Change the text of the selected annotation leader.",
     },
     CommandSpec {
+        name: "DimArea",
+        component: "annotation_area_dimension",
+        example: "DimArea Text 1 0 0 0",
+        help: "Label the area of a selected mesh or closed planar curve. Use Text for a planar label or Leader for an arrow with multiple vertices.",
+    },
+    CommandSpec {
+        name: "DimCurveLength",
+        component: "annotation_curve_length_dimension",
+        example: "DimCurveLength Text 1 0 0 0",
+        help: "Label the length of a selected curve. Use Text for a planar label or Leader for an arrow with multiple vertices.",
+    },
+    CommandSpec {
+        name: "DimVolume",
+        component: "annotation_volume_dimension",
+        example: "DimVolume Text 1 0 0 0",
+        help: "Label the enclosed volume of a selected closed mesh. Use Text for a planar label or Leader for an arrow with multiple vertices.",
+    },
+    CommandSpec {
         name: "DimAligned",
         component: "aligned_dimension",
         example: "DimAligned 0 0 0 3 4 0 0 4 0",
@@ -103,7 +123,19 @@ const COMMANDS: &[CommandSpec] = &[
         name: "Dim",
         component: "linear_dimension",
         example: "Dim Horizontal 0 0 0 3 4 0 0 6 0",
-        help: "Place a horizontal or vertical CPlane dimension. Pick three points or enter XYZ coordinates.",
+        help: "Place a horizontal or vertical CPlane dimension. Pick three points or enter XYZ coordinates. Continue adds chained dimensions. Baseline measures several points from one datum.",
+    },
+    CommandSpec {
+        name: "DimRotated",
+        component: "linear_dimension",
+        example: "DimRotated 30 0 0 0 4 2 0 -1 5 0",
+        help: "Place a linear dimension at an angle from the CPlane X axis. Enter degrees or pick two points for the direction.",
+    },
+    CommandSpec {
+        name: "DimOrdinate",
+        component: "ordinate_dimension",
+        example: "DimOrdinate X -4 3 0 -3 7 0",
+        help: "Measure an X or Y distance from the CPlane origin. Use Signed to show the coordinate sign. Pick two points or enter XYZ coordinates.",
     },
     CommandSpec {
         name: "DimRadius",
@@ -505,7 +537,7 @@ const COMMANDS: &[CommandSpec] = &[
         name: "Make2D",
         component: "mesh_make_2d",
         example: "Make2D 10 0 World",
-        help: "Draw selected meshes as visible orthographic curves on world XY. Optional drawing offset X Y; choose World or CPlane for the view.",
+        help: "Draw selected meshes on world XY. Use View for the active viewport, World or CPlane for a plan view, or FirstAngle or ThirdAngle for a four-view layout. Hidden draws occluded edges; X Y places the drawing.",
     },
     CommandSpec {
         name: "Section",
@@ -542,6 +574,18 @@ const COMMANDS: &[CommandSpec] = &[
         component: "cap_planar_holes",
         example: "Cap",
         help: "Close simple planar openings in selected meshes. Optionally supply a tolerance.",
+    },
+    CommandSpec {
+        name: "RevCloud",
+        component: "curve_revision_cloud",
+        example: "RevCloud Curve Divide 12 Angle 120",
+        help: "Pick revision cloud points or use Curve with a selected planar curve. Set the arc angle, use Flip to reverse the bulge, or Close to close a picked cloud.",
+    },
+    CommandSpec {
+        name: "Hatch",
+        component: "planar_hatch_lines",
+        example: "Hatch Lines 1 45",
+        help: "Fill selected closed planar boundaries. Use Solid for a fill, Lines for parallel strokes, or Cross for perpendicular strokes. Set line spacing and angle relative to the construction plane.",
     },
     CommandSpec {
         name: "PlanarSrf",
@@ -1234,6 +1278,32 @@ impl CommandPalette {
                             })
                     }
                 }),
+                Ok((spec, options))
+                    if spec.name == "RevCloud"
+                        && (revision_cloud_points_arguments(&options).is_some()
+                            || (options.is_empty() && selection.is_empty())) =>
+                {
+                    let options = revision_cloud_points_arguments(&options).unwrap_or_default();
+                    parse_revision_cloud_points(options).and_then(|(style, points)| {
+                        if points.is_empty() {
+                            viewport
+                                .start_revision_cloud(doc.editable(), style)
+                                .map(|message| CommandResult {
+                                    selection: selection.clone(),
+                                    message,
+                                })
+                        } else {
+                            let layer = viewport.active_layer(&doc.graph);
+                            place_revision_cloud_points(
+                                doc,
+                                &points,
+                                style,
+                                viewport.construction_plane(),
+                                layer,
+                            )
+                        }
+                    })
+                }
                 Ok((spec, _)) if spec.name == "Leader" && !leader_uses_coordinates(&self.input) => {
                     let text = annotation_arguments(&self.input).unwrap_or("Note");
                     let text = text.trim_start().strip_prefix('|').unwrap_or(text);
@@ -1243,6 +1313,11 @@ impl CommandPalette {
                             selection: selection.clone(),
                             message,
                         })
+                }
+                Ok((spec, options)) if MeasurementDimension::for_command(spec.name).is_some() => {
+                    let measurement = MeasurementDimension::for_command(spec.name)
+                        .expect("a measurement command matched");
+                    execute_viewport_measurement(doc, selection, &options, measurement, viewport)
                 }
                 Ok((spec, options))
                     if spec.name == "DimAngle" && strip_angle_points(&options).1.is_empty() =>
@@ -1263,10 +1338,31 @@ impl CommandPalette {
                         })
                 }
                 Ok((spec, options))
-                    if spec.name == "Dim" && dimension_axis(&options).1.is_empty() =>
+                    if spec.name == "Dim" && linear_dimension_options(&options).2.is_empty() =>
                 {
+                    let (axis, sequence, _) = linear_dimension_options(&options);
                     viewport
-                        .start_linear_dimension(doc.editable(), dimension_axis(&options).0)
+                        .start_linear_dimension(doc.editable(), axis, sequence)
+                        .map(|message| CommandResult {
+                            selection: selection.clone(),
+                            message,
+                        })
+                }
+                Ok((spec, options)) if spec.name == "DimRotated" && options.len() <= 1 => options
+                    .first()
+                    .map(|angle| rotated_dimension_angle(angle))
+                    .transpose()
+                    .and_then(|angle| viewport.start_rotated_dimension(doc.editable(), angle))
+                    .map(|message| CommandResult {
+                        selection: selection.clone(),
+                        message,
+                    }),
+                Ok((spec, options))
+                    if spec.name == "DimOrdinate" && ordinate_options(&options).2.is_empty() =>
+                {
+                    let (axis, absolute, _) = ordinate_options(&options);
+                    viewport
+                        .start_ordinate_dimension(doc.editable(), axis, absolute)
                         .map(|message| CommandResult {
                             selection: selection.clone(),
                             message,
@@ -1591,7 +1687,10 @@ impl CommandPalette {
                         &self.input,
                         self.primary_curve,
                         self.second_rail,
-                        Some(viewport.construction_plane()),
+                        CommandPlanes {
+                            construction: Some(viewport.construction_plane()),
+                            view: Some(viewport.camera.drawing_view()),
+                        },
                         layer,
                     )
                 }
@@ -1756,6 +1855,39 @@ pub fn visible_mesh_stl(
     }
 }
 
+fn dxf_linear_dimension(
+    dimension: mantis_graph::AlignedDimension,
+) -> Option<mantis_kernel::dxf::DxfLinearDimension> {
+    let plane = if dimension.axis().is_some() {
+        let [first, second] = dimension.extension_ends();
+        let x_axis = (second - first).normalized();
+        let first_extension = first - dimension.start;
+        let second_extension = second - dimension.end;
+        let extension = if first_extension.length() >= second_extension.length() {
+            first_extension
+        } else {
+            second_extension
+        };
+        let y_axis = extension.normalized();
+        if y_axis == mantis_kernel::Vec3::ZERO || x_axis.dot(y_axis).abs() > 1e-8 {
+            return None;
+        }
+        Some(Plane {
+            origin: dimension.placement,
+            x_axis,
+            y_axis,
+        })
+    } else {
+        None
+    };
+    Some(mantis_kernel::dxf::DxfLinearDimension {
+        start: dimension.start,
+        end: dimension.end,
+        placement: dimension.placement,
+        plane,
+    })
+}
+
 pub fn visible_dxf(
     doc: &mut Document,
     visibility: &crate::viewport::ObjectVisibility,
@@ -1787,12 +1919,53 @@ pub fn visible_dxf(
                     continue;
                 }
             }
-            SceneGeom::Mesh(_)
-            | SceneGeom::AnnotationDot(_)
-            | SceneGeom::AlignedDimension(_)
-            | SceneGeom::RadialDimension(_)
-            | SceneGeom::AngularDimension(_)
-            | SceneGeom::LeaderAnnotation(_) => {
+            SceneGeom::AlignedDimension(dimension) => {
+                let Some(annotation) = dxf_linear_dimension(dimension) else {
+                    omitted += 1;
+                    continue;
+                };
+                DxfGeometry::LinearDimension(annotation)
+            }
+            SceneGeom::OrdinateDimension(dimension) => {
+                DxfGeometry::OrdinateDimension(dxf::DxfOrdinateDimension {
+                    plane: dimension.plane,
+                    feature: dimension.feature,
+                    placement: dimension.placement,
+                    vertical: dimension.axis == mantis_graph::DimensionAxis::Vertical,
+                    absolute_label: dimension.absolute_label,
+                })
+            }
+            SceneGeom::AngularDimension(dimension) => {
+                let mantis_kernel::Curve::Arc {
+                    plane, end_angle, ..
+                } = dimension.arc()
+                else {
+                    unreachable!("angular dimension always returns an arc");
+                };
+                DxfGeometry::AngularDimension(dxf::DxfAngularDimension {
+                    apex: dimension.apex,
+                    first: dimension.first,
+                    second: dimension.second,
+                    placement: dimension.label(),
+                    normal: plane.normal() * end_angle.signum(),
+                })
+            }
+            SceneGeom::RadialDimension(dimension) => {
+                DxfGeometry::RadialDimension(dxf::DxfRadialDimension {
+                    center: dimension.center,
+                    rim: dimension.rim,
+                    label: dimension.label,
+                    diameter: dimension.diameter,
+                })
+            }
+            SceneGeom::LeaderAnnotation(leader) => DxfGeometry::Leader(dxf::DxfLeader {
+                points: leader.points().to_vec(),
+                text: leader.text.to_string(),
+            }),
+            SceneGeom::Mesh(mesh) if dxf::can_export_solid_hatch(&mesh) => {
+                DxfGeometry::SolidHatch(vec![(*mesh).clone()])
+            }
+            SceneGeom::Mesh(_) | SceneGeom::AnnotationDot(_) => {
                 omitted += 1;
                 continue;
             }
@@ -1807,7 +1980,7 @@ pub fn visible_dxf(
     }
     if entities.is_empty() {
         return Err(
-            "DXF export needs a visible point, curve, or supported planar text annotation.".into(),
+            "DXF export needs a visible point, curve, planar fill, or supported drawing annotation.".into(),
         );
     }
     Ok((dxf::write_ascii(&entities)?, omitted))
@@ -1926,6 +2099,48 @@ pub fn import_geometry_file(
                 let geometry = match entity.geometry {
                     DxfGeometry::Point(point) => GeometryData::Point { point },
                     DxfGeometry::Curve(curve) => GeometryData::Curve { curve },
+                    DxfGeometry::SolidHatch(mut fills) => {
+                        if fills.len() == 1 {
+                            GeometryData::Mesh {
+                                mesh: fills.pop().expect("one hatch fill"),
+                            }
+                        } else {
+                            GeometryData::Collection {
+                                items: fills
+                                    .into_iter()
+                                    .map(|mesh| GeometryData::Mesh { mesh })
+                                    .collect(),
+                            }
+                        }
+                    }
+                    DxfGeometry::LinearDimension(dimension) => GeometryData::LinearDimension {
+                        start: dimension.start,
+                        end: dimension.end,
+                        placement: dimension.placement,
+                        plane: dimension.plane,
+                    },
+                    DxfGeometry::Leader(leader) => GeometryData::LeaderAnnotation {
+                        points: leader.points,
+                        text: leader.text,
+                    },
+                    DxfGeometry::OrdinateDimension(dimension) => GeometryData::OrdinateDimension {
+                        plane: dimension.plane,
+                        feature: dimension.feature,
+                        placement: dimension.placement,
+                        vertical: dimension.vertical,
+                    },
+                    DxfGeometry::AngularDimension(dimension) => GeometryData::AngularDimension {
+                        apex: dimension.apex,
+                        first: dimension.first,
+                        second: dimension.second,
+                        placement: dimension.placement,
+                    },
+                    DxfGeometry::RadialDimension(dimension) => GeometryData::RadialDimension {
+                        center: dimension.center,
+                        rim: dimension.rim,
+                        label: dimension.label,
+                        diameter: dimension.diameter,
+                    },
                     DxfGeometry::SingleLineText(text) => GeometryData::PlanarText {
                         origin: text.origin,
                         right: text.right,
@@ -2230,6 +2445,10 @@ impl Recipe {
         self.wire(id, to, port);
     }
     fn vector(&mut self, to: NodeId, port: u16, v: &[f64], label: &str) {
+        let id = self.vector_node(v, label);
+        self.wire(id, to, port);
+    }
+    fn vector_node(&mut self, v: &[f64], label: &str) -> NodeId {
         let id = self.add("point_xyz");
         self.param(id, "__preview", ParamValue::Bool(false));
         self.param(id, "label", ParamValue::Text(label.into()));
@@ -2238,13 +2457,13 @@ impl Recipe {
                 self.number(id, i as u16, *value, ["x", "y", "z"][i]);
             }
         }
-        self.wire(id, to, port);
+        id
     }
-    fn frame(&mut self, plane: mantis_kernel::Plane) -> NodeId {
+    fn frame(&mut self, plane: Plane, labels: [&str; 3]) -> NodeId {
         let frame = self.add("plane_axes");
         for (port, (point, label)) in [plane.origin, plane.x_axis, plane.y_axis]
             .into_iter()
-            .zip(["CPlane origin", "CPlane X direction", "CPlane Y direction"])
+            .zip(labels)
             .enumerate()
         {
             self.vector(frame, port as u16, &[point.x, point.y, point.z], label);
@@ -2366,7 +2585,15 @@ fn execute_in_layer(
     input: &str,
     layer: Option<NodeId>,
 ) -> Result<CommandResult, String> {
-    execute_with_context(doc, selection, input, None, None, None, layer)
+    execute_with_context(
+        doc,
+        selection,
+        input,
+        None,
+        None,
+        CommandPlanes::default(),
+        layer,
+    )
 }
 
 pub(crate) fn execute_viewport_command(
@@ -2376,7 +2603,18 @@ pub(crate) fn execute_viewport_command(
     plane: mantis_kernel::Plane,
     layer: Option<NodeId>,
 ) -> Result<CommandResult, String> {
-    execute_with_context(doc, selection, input, None, None, Some(plane), layer)
+    execute_with_context(
+        doc,
+        selection,
+        input,
+        None,
+        None,
+        CommandPlanes {
+            construction: Some(plane),
+            ..CommandPlanes::default()
+        },
+        layer,
+    )
 }
 
 #[derive(Default)]
@@ -2474,7 +2712,10 @@ fn execute_with_target(
         input,
         target,
         second_rail,
-        construction_plane,
+        CommandPlanes {
+            construction: construction_plane,
+            ..CommandPlanes::default()
+        },
         None,
     )
 }
@@ -2749,17 +2990,8 @@ fn execute_annotation_text(
     })
 }
 
-fn execute_leader(
-    doc: &mut Document,
-    input: &str,
-    layer: Option<NodeId>,
-) -> Result<CommandResult, String> {
-    let (coordinates, text) = annotation_arguments(input)
-        .and_then(|arguments| arguments.split_once('|'))
-        .ok_or("Use Leader, the XYZ points, then | and the text.")?;
-    let coordinates = coordinates
-        .split(|ch: char| ch.is_whitespace() || ch == ',')
-        .filter(|token| !token.is_empty())
+fn parse_leader_coordinates<'a>(fields: impl Iterator<Item = &'a str>) -> Result<Vec<f64>, String> {
+    let coordinates = fields
         .map(|token| {
             token
                 .parse::<f64>()
@@ -2771,11 +3003,30 @@ fn execute_leader(
     if coordinates.len() % 3 != 0 {
         return Err("Every leader point needs X, Y and Z coordinates.".into());
     }
-    let points = coordinates
+    Ok(coordinates)
+}
+
+fn leader_points(coordinates: &[f64]) -> Vec<Vec3> {
+    coordinates
         .chunks_exact(3)
-        .map(|position| mantis_kernel::Vec3::new(position[0], position[1], position[2]))
-        .collect();
-    let leader = mantis_graph::LeaderAnnotation::new(points, text)?;
+        .map(|point| Vec3::new(point[0], point[1], point[2]))
+        .collect()
+}
+
+fn execute_leader(
+    doc: &mut Document,
+    input: &str,
+    layer: Option<NodeId>,
+) -> Result<CommandResult, String> {
+    let (coordinates, text) = annotation_arguments(input)
+        .and_then(|arguments| arguments.split_once('|'))
+        .ok_or("Use Leader, the XYZ points, then | and the text.")?;
+    let coordinates = parse_leader_coordinates(
+        coordinates
+            .split(|ch: char| ch.is_whitespace() || ch == ',')
+            .filter(|token| !token.is_empty()),
+    )?;
+    let leader = mantis_graph::LeaderAnnotation::new(leader_points(&coordinates), text)?;
     let mut recipe = Recipe::default();
     let id = recipe.add("annotation_leader");
     recipe.param(id, "text", ParamValue::Text(leader.text.to_string()));
@@ -2858,6 +3109,292 @@ fn parse_planar_text<'a>(
         return Err("Text height must be greater than 1e-9 model units.".into());
     }
     Ok((output, height, origin, text))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MeasurementDimension {
+    Area,
+    CurveLength,
+    Volume,
+}
+
+impl MeasurementDimension {
+    fn for_command(command: &str) -> Option<Self> {
+        match command {
+            "DimArea" => Some(Self::Area),
+            "DimCurveLength" => Some(Self::CurveLength),
+            "DimVolume" => Some(Self::Volume),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn command(self) -> &'static str {
+        match self {
+            Self::Area => "DimArea",
+            Self::CurveLength => "DimCurveLength",
+            Self::Volume => "DimVolume",
+        }
+    }
+
+    pub(crate) fn leader_command(self) -> &'static str {
+        match self {
+            Self::Area => "DimArea Leader",
+            Self::CurveLength => "DimCurveLength Leader",
+            Self::Volume => "DimVolume Leader",
+        }
+    }
+
+    pub(crate) fn noun(self) -> &'static str {
+        match self {
+            Self::Area => "area",
+            Self::CurveLength => "curve length",
+            Self::Volume => "volume",
+        }
+    }
+
+    fn analyzer(self) -> &'static str {
+        match self {
+            Self::Area => "area",
+            Self::CurveLength => "curve_length",
+            Self::Volume => "closed_mesh_volume",
+        }
+    }
+
+    fn text_component(self) -> &'static str {
+        match self {
+            Self::Area => "annotation_area_dimension",
+            Self::CurveLength => "annotation_curve_length_dimension",
+            Self::Volume => "annotation_volume_dimension",
+        }
+    }
+
+    fn leader_component(self) -> &'static str {
+        match self {
+            Self::Area => "annotation_area_leader",
+            Self::CurveLength => "annotation_curve_length_leader",
+            Self::Volume => "annotation_volume_leader",
+        }
+    }
+
+    fn accepts(self, value: &Value) -> bool {
+        match self {
+            Self::Area => matches!(value, Value::Curve(_) | Value::Mesh(_)),
+            Self::CurveLength => matches!(value, Value::Curve(_)),
+            Self::Volume => matches!(value, Value::Mesh(_)),
+        }
+    }
+
+    fn label(self, value: f64) -> Result<String, &'static str> {
+        match self {
+            Self::Area => mantis_graph::area_annotation_label(value),
+            Self::CurveLength => mantis_graph::curve_length_annotation_label(value),
+            Self::Volume => mantis_graph::volume_annotation_label(value),
+        }
+    }
+}
+
+fn execute_viewport_measurement(
+    doc: &mut Document,
+    selection: &BTreeSet<NodeId>,
+    options: &[&str],
+    measurement: MeasurementDimension,
+    viewport: &mut crate::viewport::ViewportPanel,
+) -> Result<CommandResult, String> {
+    let layer = viewport.active_layer(&doc.graph);
+    let message = if let Some(points) = measurement_leader_arguments(options) {
+        let (source, label) = measurement_source(doc, selection, measurement)?;
+        if !points.is_empty() {
+            return place_measurement_leader(doc, source, &label, points, layer, measurement);
+        }
+        viewport.start_measurement_leader(source.0, &label, measurement)?
+    } else {
+        let (height, origin) = parse_measurement_dimension(options, measurement)?;
+        let (source, label) = measurement_source(doc, selection, measurement)?;
+        if let Some(origin) = origin {
+            return place_measurement_dimension(
+                doc,
+                source,
+                height,
+                origin,
+                viewport.construction_plane(),
+                layer,
+                measurement,
+            );
+        }
+        viewport.start_measurement_dimension(source.0, height, &label, measurement)?
+    };
+    Ok(CommandResult {
+        selection: selection.clone(),
+        message,
+    })
+}
+
+fn parse_measurement_dimension(
+    args: &[&str],
+    measurement: MeasurementDimension,
+) -> Result<(f64, Option<Vec3>), String> {
+    let args = match args {
+        [mode, rest @ ..] if mode.eq_ignore_ascii_case("text") => rest,
+        _ => args,
+    };
+    let values =
+        args.iter()
+            .map(|field| {
+                field.parse::<f64>().ok()
+            .filter(|number| number.abs() <= 1e9)
+            .ok_or("Annotation coordinates and height must be finite and within ±1,000,000,000.")
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+    let (height, origin) = match values.as_slice() {
+        [] => (1.0, None),
+        [height] => (*height, None),
+        [height, x, y, z] => (*height, Some(Vec3::new(*x, *y, *z))),
+        _ => {
+            return Err(format!(
+                "Use {} [Text] [height [X Y Z]].",
+                measurement.command()
+            ))
+        }
+    };
+    if height <= 1e-9 {
+        return Err("Annotation height must be greater than 1e-9 model units.".into());
+    }
+    Ok((height, origin))
+}
+
+fn measurement_source(
+    doc: &mut Document,
+    selection: &BTreeSet<NodeId>,
+    measurement: MeasurementDimension,
+) -> Result<((NodeId, u16), String), String> {
+    if !doc.editable() {
+        return Err("History is read-only; return to the latest block first.".into());
+    }
+    let message = match measurement {
+        MeasurementDimension::Area => {
+            "Select one visible mesh or closed planar curve to dimension."
+        }
+        MeasurementDimension::CurveLength => "Select one visible curve to dimension.",
+        MeasurementDimension::Volume => "Select one visible closed mesh to dimension.",
+    };
+    let selected = crate::viewport::object_locks::unlocked_selection(&doc.graph, selection);
+    let source = selected
+        .first()
+        .copied()
+        .filter(|_| selected.len() == 1)
+        .filter(|id| doc.graph.nodes.get(id).is_some_and(|node| node.preview()))
+        .ok_or(message)?;
+    doc.evaluate();
+    let values = doc.last_eval.outputs.get(&source).ok_or(message)?;
+    let mut geometry = values
+        .iter()
+        .enumerate()
+        .filter(|(_, value)| measurement.accepts(value));
+    let (port, value) = geometry.next().ok_or(message)?;
+    if geometry.next().is_some() {
+        return Err(message.into());
+    }
+    let port = u16::try_from(port).map_err(|_| message)?;
+    let analyzer = doc
+        .registry
+        .get(measurement.analyzer())
+        .ok_or_else(|| format!("The {} component is unavailable.", measurement.noun()))?;
+    let measured = analyzer.eval(std::slice::from_ref(value), &BTreeMap::new())?;
+    let [Value::Number(value)] = measured.as_slice() else {
+        return Err(format!(
+            "The selected object has no measurable {}.",
+            measurement.noun()
+        ));
+    };
+    Ok(((source, port), measurement.label(*value)?))
+}
+
+fn measurement_leader_arguments<'a>(args: &'a [&'a str]) -> Option<&'a [&'a str]> {
+    let (mode, points) = args.split_first()?;
+    mode.eq_ignore_ascii_case("leader").then_some(points)
+}
+
+fn add_measurement(
+    recipe: &mut Recipe,
+    source: (NodeId, u16),
+    measurement: MeasurementDimension,
+) -> NodeId {
+    let analyzer = recipe.add(measurement.analyzer());
+    recipe.ops.push(GraphOp::Connect {
+        from: source,
+        to: (analyzer, 0),
+    });
+    analyzer
+}
+
+fn place_measurement_leader(
+    doc: &mut Document,
+    source: (NodeId, u16),
+    label: &str,
+    args: &[&str],
+    layer: Option<NodeId>,
+    measurement: MeasurementDimension,
+) -> Result<CommandResult, String> {
+    let coordinates = parse_leader_coordinates(args.iter().copied())?;
+    mantis_graph::LeaderAnnotation::new(leader_points(&coordinates), label)?;
+    let mut recipe = Recipe::default();
+    let dimension = recipe.add(measurement.leader_component());
+    let analyzer = add_measurement(&mut recipe, source, measurement);
+    let points = recipe.coordinate_points(&coordinates);
+    recipe.wire(analyzer, dimension, 0);
+    recipe.wire(points, dimension, 1);
+    complete_measurement(doc, recipe, dimension, layer, measurement)
+}
+
+fn place_measurement_dimension(
+    doc: &mut Document,
+    source: (NodeId, u16),
+    height: f64,
+    origin: Vec3,
+    plane: Plane,
+    layer: Option<NodeId>,
+    measurement: MeasurementDimension,
+) -> Result<CommandResult, String> {
+    let mut recipe = Recipe::default();
+    let analyzer = add_measurement(&mut recipe, source, measurement);
+    let dimension = recipe.add(measurement.text_component());
+    recipe.wire(analyzer, dimension, 0);
+    for (index, (name, vector)) in ["Origin", "Width axis", "Height axis"]
+        .into_iter()
+        .zip([origin, plane.x_axis * height, plane.y_axis * height])
+        .enumerate()
+    {
+        recipe.vector(
+            dimension,
+            index as u16 + 1,
+            &[vector.x, vector.y, vector.z],
+            name,
+        );
+    }
+    complete_measurement(doc, recipe, dimension, layer, measurement)
+}
+
+fn complete_measurement(
+    doc: &mut Document,
+    mut recipe: Recipe,
+    dimension: NodeId,
+    layer: Option<NodeId>,
+    measurement: MeasurementDimension,
+) -> Result<CommandResult, String> {
+    if let Some(layer) = layer {
+        recipe.param(
+            dimension,
+            crate::viewport::layers::LAYER_MEMBERSHIP,
+            ParamValue::Text(layer.to_hex()),
+        );
+    }
+    recipe.evaluate(doc, measurement.command())?;
+    recipe.layout(doc);
+    doc.apply_ops(recipe.ops)?;
+    Ok(CommandResult {
+        selection: BTreeSet::from([dimension]),
+        message: format!("Placed a linked {} dimension.", measurement.noun()),
+    })
 }
 
 fn place_text(
@@ -3234,6 +3771,118 @@ fn dimension_axis<'a>(args: &'a [&'a str]) -> (Option<mantis_graph::DimensionAxi
     }
 }
 
+fn linear_dimension_options<'a>(
+    args: &'a [&'a str],
+) -> (
+    Option<mantis_graph::DimensionAxis>,
+    Option<DimensionSequence>,
+    &'a [&'a str],
+) {
+    let (axis, remaining) = dimension_axis(args);
+    let sequence = remaining
+        .split_first()
+        .and_then(|(option, rest)| DimensionSequence::parse(option).map(|mode| (mode, rest)));
+    let Some((sequence, rest)) = sequence else {
+        return (axis, None, remaining);
+    };
+    let (axis, rest) = if axis.is_some() {
+        (axis, rest)
+    } else {
+        dimension_axis(rest)
+    };
+    (axis, Some(sequence), rest)
+}
+
+fn ordinate_options<'a>(
+    mut args: &'a [&'a str],
+) -> (Option<mantis_graph::DimensionAxis>, bool, &'a [&'a str]) {
+    use mantis_graph::DimensionAxis;
+    let mut axis = None;
+    let mut absolute = None;
+    while let Some((option, rest)) = args.split_first() {
+        match option.to_ascii_lowercase().as_str() {
+            "x" | "xdatum" if axis.is_none() => axis = Some(DimensionAxis::Horizontal),
+            "y" | "ydatum" if axis.is_none() => axis = Some(DimensionAxis::Vertical),
+            "absolute" if absolute.is_none() => absolute = Some(true),
+            "signed" if absolute.is_none() => absolute = Some(false),
+            _ => break,
+        }
+        args = rest;
+    }
+    (axis, absolute.unwrap_or(true), args)
+}
+
+fn execute_ordinate_dimension(
+    doc: &mut Document,
+    args: &[&str],
+    plane: Option<mantis_kernel::Plane>,
+    layer: Option<NodeId>,
+) -> Result<CommandResult, String> {
+    use mantis_graph::{DimensionAxis, OrdinateDimension};
+    use mantis_kernel::{Plane, Vec3};
+
+    let (axis, absolute, arguments) = ordinate_options(args);
+    let coordinates = arguments
+        .iter()
+        .map(|coordinate| {
+            coordinate
+                .parse::<f64>()
+                .ok()
+                .filter(|value| value.abs() <= 1e9)
+                .ok_or("Dimension coordinates must be finite and within ±1,000,000,000.")
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let [x, y, z, lx, ly, lz] = coordinates.as_slice() else {
+        return Err("Enter two XYZ points for the measured point and label position.".into());
+    };
+    let feature = Vec3::new(*x, *y, *z);
+    let placement = Vec3::new(*lx, *ly, *lz);
+    let plane = plane.unwrap_or_else(Plane::world_xy);
+    let axis =
+        axis.unwrap_or_else(|| OrdinateDimension::axis_for_placement(plane, feature, placement));
+    OrdinateDimension::new(plane, axis, feature, placement)?;
+
+    let mut recipe = Recipe::default();
+    let id = recipe.add("ordinate_dimension");
+    recipe.param(
+        id,
+        "vertical",
+        ParamValue::Bool(axis == DimensionAxis::Vertical),
+    );
+    recipe.param(id, "absolute", ParamValue::Bool(absolute));
+    recipe.vector(id, 0, &coordinates[..3], "Measured point");
+    recipe.vector(id, 1, &coordinates[3..], "Label position");
+    if plane != Plane::world_xy() {
+        let frame = recipe.frame(
+            plane,
+            ["CPlane origin", "CPlane X direction", "CPlane Y direction"],
+        );
+        recipe.wire(frame, id, 2);
+    }
+    if let Some(layer) = layer {
+        recipe.param(
+            id,
+            crate::viewport::layers::LAYER_MEMBERSHIP,
+            ParamValue::Text(layer.to_hex()),
+        );
+    }
+    recipe.layout(doc);
+    doc.apply_ops(recipe.ops)?;
+    Ok(CommandResult {
+        selection: BTreeSet::from([id]),
+        message: "Placed ordinate dimension.".into(),
+    })
+}
+
+fn rotated_dimension_angle(value: &str) -> Result<f64, String> {
+    value
+        .parse::<f64>()
+        .ok()
+        .filter(|angle| angle.is_finite())
+        .map(|angle| angle.rem_euclid(360.0))
+        .ok_or_else(|| "Enter a finite rotation angle in degrees.".into())
+}
+
 fn execute_linear_dimension(
     doc: &mut Document,
     command: &str,
@@ -3243,10 +3892,18 @@ fn execute_linear_dimension(
 ) -> Result<CommandResult, String> {
     use mantis_graph::{AlignedDimension, DimensionAxis};
     use mantis_kernel::{Plane, Vec3};
-    let (axis, args) = if command == "Dim" {
-        dimension_axis(args)
-    } else {
-        (None, args)
+    let mut plane = plane.unwrap_or_else(Plane::world_xy);
+    let (axis, sequence, args) = match command {
+        "Dim" => linear_dimension_options(args),
+        "DimRotated" => {
+            let (angle, coordinates) = args.split_first().ok_or(
+                "Enter rotation degrees followed by the two measured points and line position.",
+            )?;
+            let degrees = rotated_dimension_angle(angle)?;
+            plane = plane.rotated_about(plane.origin, plane.normal(), degrees.to_radians());
+            (Some(DimensionAxis::Horizontal), None, coordinates)
+        }
+        _ => (None, None, args),
     };
     let coordinates = args
         .iter()
@@ -3258,19 +3915,31 @@ fn execute_linear_dimension(
                 .ok_or("Dimension coordinates must be finite and within ±1,000,000,000.")
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let [ax, ay, az, bx, by, bz, px, py, pz] = coordinates.as_slice() else {
-        return Err(
-            "Enter the XYZ coordinates of two points and the dimension line position.".into(),
-        );
-    };
+    let ([ax, ay, az, bx, by, bz, px, py, pz], additional) = coordinates
+        .split_first_chunk::<9>()
+        .filter(|(_, rest)| (sequence.is_some() || rest.is_empty()) && rest.len().is_multiple_of(3))
+        .ok_or("Enter the XYZ coordinates of two points and the dimension line position.")?;
     let [start, end, placement] = [
         Vec3::new(*ax, *ay, *az),
         Vec3::new(*bx, *by, *bz),
         Vec3::new(*px, *py, *pz),
     ];
-    let plane = plane.unwrap_or_else(Plane::world_xy);
+    if let Some(sequence) = sequence {
+        let axis =
+            axis.unwrap_or_else(|| DimensionAxis::for_placement(start, end, placement, plane));
+        return execute_dimension_series(
+            doc,
+            [start, end, placement],
+            additional,
+            plane,
+            axis,
+            layer,
+            sequence,
+        );
+    }
+
     let mut recipe = Recipe::default();
-    let id = if command == "Dim" {
+    let id = if matches!(command, "Dim" | "DimRotated") {
         let axis =
             axis.unwrap_or_else(|| DimensionAxis::for_placement(start, end, placement, plane));
         AlignedDimension::in_plane(start, end, placement, plane, axis)?;
@@ -3281,7 +3950,10 @@ fn execute_linear_dimension(
             ParamValue::Bool(axis == DimensionAxis::Vertical),
         );
         if plane != Plane::world_xy() {
-            let frame = recipe.frame(plane);
+            let frame = recipe.frame(
+                plane,
+                ["CPlane origin", "CPlane X direction", "CPlane Y direction"],
+            );
             recipe.wire(frame, dimension, 3);
         }
         dimension
@@ -3311,16 +3983,439 @@ fn execute_linear_dimension(
     })
 }
 
+fn execute_dimension_series(
+    doc: &mut Document,
+    [start, end, placement]: [Vec3; 3],
+    additional: &[f64],
+    plane: Plane,
+    axis: mantis_graph::DimensionAxis,
+    layer: Option<NodeId>,
+    sequence: DimensionSequence,
+) -> Result<CommandResult, String> {
+    use mantis_graph::DimensionAxis;
+
+    let mut recipe = Recipe::default();
+    let mut selection = BTreeSet::new();
+    let baseline = sequence == DimensionSequence::Baseline;
+    let label = if baseline { "Datum" } else { "Chain start" };
+    let mut start_node = recipe.vector_node(&[start.x, start.y, start.z], label);
+    let first_line = recipe.vector_node(&[placement.x, placement.y, placement.z], "Dimension line");
+    let series = sequence.layout([start, end, placement], plane, axis);
+    let frame = (plane != Plane::world_xy()).then(|| {
+        recipe.frame(
+            plane,
+            ["CPlane origin", "CPlane X direction", "CPlane Y direction"],
+        )
+    });
+    let ends = std::iter::once(end).chain(
+        additional
+            .chunks_exact(3)
+            .map(|point| Vec3::new(point[0], point[1], point[2])),
+    );
+    let mut previous = start;
+    for (index, next) in ends.enumerate() {
+        let measured = series.dimension(previous, next, index)?;
+        let label = if baseline {
+            "Measured point"
+        } else {
+            "Chain point"
+        };
+        let end_node = recipe.vector_node(&[next.x, next.y, next.z], label);
+        let placement_node = if baseline && index != 0 {
+            let Vec3 { x, y, z } = measured.placement;
+            recipe.vector_node(&[x, y, z], "Dimension line")
+        } else {
+            first_line
+        };
+        let dimension = recipe.add("linear_dimension");
+        recipe.param(
+            dimension,
+            "vertical",
+            ParamValue::Bool(axis == DimensionAxis::Vertical),
+        );
+        for (port, node) in [start_node, end_node, placement_node]
+            .into_iter()
+            .enumerate()
+        {
+            recipe.wire(node, dimension, port as u16);
+        }
+        if let Some(frame) = frame {
+            recipe.wire(frame, dimension, 3);
+        }
+        if let Some(layer) = layer {
+            recipe.param(
+                dimension,
+                crate::viewport::layers::LAYER_MEMBERSHIP,
+                ParamValue::Text(layer.to_hex()),
+            );
+        }
+        selection.insert(dimension);
+        if !baseline {
+            start_node = end_node;
+            previous = next;
+        }
+    }
+    recipe.layout(doc);
+    doc.apply_ops(recipe.ops)?;
+    let kind = if baseline { "baseline" } else { "chained" };
+    Ok(CommandResult {
+        message: format!("Placed {} {kind} dimensions.", selection.len()),
+        selection,
+    })
+}
+
+#[derive(Default)]
+struct CommandPlanes {
+    construction: Option<Plane>,
+    view: Option<crate::viewport::DrawingView>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RevisionCloudPointOptions {
+    pub angle: f64,
+    pub closed: bool,
+    pub flipped: bool,
+}
+
+impl Default for RevisionCloudPointOptions {
+    fn default() -> Self {
+        Self {
+            angle: 120.0,
+            closed: false,
+            flipped: false,
+        }
+    }
+}
+
+fn revision_cloud_points_arguments<'a>(args: &'a [&'a str]) -> Option<&'a [&'a str]> {
+    let (mode, rest) = args.split_first()?;
+    mode.eq_ignore_ascii_case("points").then_some(rest)
+}
+
+fn parse_revision_cloud_points(
+    mut args: &[&str],
+) -> Result<(RevisionCloudPointOptions, Vec<f64>), String> {
+    let usage = "Use RevCloud Points [Angle degrees] [Flip] [Close] [X Y Z ...].";
+    let mut options = RevisionCloudPointOptions::default();
+    let mut angle_set = false;
+    while let Some((option, rest)) = args.split_first() {
+        if option.eq_ignore_ascii_case("close") && !options.closed {
+            options.closed = true;
+            args = rest;
+        } else if option.eq_ignore_ascii_case("flip") && !options.flipped {
+            options.flipped = true;
+            args = rest;
+        } else if option.eq_ignore_ascii_case("angle") && !angle_set {
+            let (angle, rest) = rest.split_first().ok_or(usage)?;
+            options.angle = angle.parse::<f64>().map_err(|_| usage)?;
+            if !(90.0..=180.0).contains(&options.angle) {
+                return Err("RevCloud angle must be from 90 to 180 degrees.".into());
+            }
+            angle_set = true;
+            args = rest;
+        } else {
+            break;
+        }
+    }
+    let points = args
+        .iter()
+        .map(|value| {
+            value
+                .parse::<f64>()
+                .ok()
+                .filter(|number| number.abs() <= 1e9)
+                .ok_or(usage)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((options, points))
+}
+
+fn place_revision_cloud_points(
+    doc: &mut Document,
+    coordinates: &[f64],
+    options: RevisionCloudPointOptions,
+    plane: Plane,
+    layer: Option<NodeId>,
+) -> Result<CommandResult, String> {
+    if !doc.editable() {
+        return Err("History is read-only; return to the latest block first.".into());
+    }
+    let count = coordinates.len() / 3;
+    let minimum = if options.closed { 3 } else { 2 };
+    if !coordinates.len().is_multiple_of(3) || !(minimum..=100).contains(&count) {
+        return Err(format!("Provide {minimum} to 100 XYZ points for RevCloud."));
+    }
+    let mut recipe = Recipe::default();
+    let cloud = recipe.add("revision_cloud_points");
+    let points = recipe.coordinate_points(coordinates);
+    recipe.wire(points, cloud, 0);
+    recipe.number(cloud, 1, options.angle, "Cloud arc angle");
+    for (port, value) in [(2, options.closed), (3, options.flipped)] {
+        let input = recipe.add("bool_toggle");
+        recipe.param(input, "value", ParamValue::Bool(value));
+        recipe.wire(input, cloud, port);
+    }
+    if plane != Plane::world_xy() {
+        let frame = recipe.frame(plane, ["Cloud origin", "Cloud X axis", "Cloud Y axis"]);
+        recipe.wire(frame, cloud, 4);
+    }
+    if let Some(layer) = layer {
+        recipe.param(
+            cloud,
+            crate::viewport::layers::LAYER_MEMBERSHIP,
+            ParamValue::Text(layer.to_hex()),
+        );
+    }
+    recipe.evaluate(doc, "RevCloud")?;
+    recipe.layout(doc);
+    doc.apply_ops(recipe.ops)?;
+    let arcs = count - usize::from(!options.closed);
+    Ok(CommandResult {
+        selection: BTreeSet::from([cloud]),
+        message: format!("Drew a revision cloud with {arcs} arcs."),
+    })
+}
+
+enum RevisionCloudSpacing {
+    Divisions(usize),
+    ChordLength(f64),
+}
+
+fn execute_revision_cloud(
+    doc: &mut Document,
+    selection: &BTreeSet<NodeId>,
+    args: &[&str],
+    construction_plane: Option<Plane>,
+    layer: Option<NodeId>,
+) -> Result<CommandResult, String> {
+    let mut args = match args {
+        [mode, rest @ ..] if mode.eq_ignore_ascii_case("curve") => rest,
+        _ => args,
+    };
+    let usage = "Use RevCloud Curve [Divide count | Length chord] [Angle degrees] [Flip].";
+    let mut spacing = None;
+    let mut angle = None;
+    let mut flipped = false;
+    while let Some((option, rest)) = args.split_first() {
+        args = rest;
+        if option.eq_ignore_ascii_case("flip") && !flipped {
+            flipped = true;
+        } else if option.eq_ignore_ascii_case("divide") && spacing.is_none() {
+            let (value, rest) = args.split_first().ok_or(usage)?;
+            let count = value.parse::<usize>().map_err(|_| usage)?;
+            if !(2..=mantis_kernel::ops::MAX_REVISION_CLOUD_SEGMENTS).contains(&count) {
+                return Err(format!(
+                    "RevCloud needs 2 to {} divisions.",
+                    mantis_kernel::ops::MAX_REVISION_CLOUD_SEGMENTS
+                ));
+            }
+            spacing = Some(RevisionCloudSpacing::Divisions(count));
+            args = rest;
+        } else if option.eq_ignore_ascii_case("length") && spacing.is_none() {
+            let (value, rest) = args.split_first().ok_or(usage)?;
+            let chord = value.parse::<f64>().map_err(|_| usage)?;
+            if !chord.is_finite() || chord <= 0.0 || chord > 1e9 {
+                return Err(
+                    "RevCloud needs a positive chord length no greater than 1,000,000,000.".into(),
+                );
+            }
+            spacing = Some(RevisionCloudSpacing::ChordLength(chord));
+            args = rest;
+        } else if option.eq_ignore_ascii_case("angle") && angle.is_none() {
+            let (value, rest) = args.split_first().ok_or(usage)?;
+            angle = Some(value.parse::<f64>().map_err(|_| usage)?);
+            args = rest;
+        } else {
+            return Err(usage.into());
+        }
+    }
+
+    let source = selection
+        .first()
+        .copied()
+        .filter(|source| {
+            selection.len() == 1
+                && doc
+                    .graph
+                    .nodes
+                    .get(source)
+                    .is_some_and(|node| node.preview())
+        })
+        .ok_or("Select one visible planar curve for RevCloud.")?;
+    let angle = angle.unwrap_or(120.0);
+    if !(90.0..=180.0).contains(&angle) {
+        return Err("RevCloud angle must be from 90 to 180 degrees.".into());
+    }
+    let mut recipe = Recipe::default();
+    let cloud = recipe.add("curve_revision_cloud");
+    recipe.wire(source, cloud, 0);
+    match spacing.unwrap_or(RevisionCloudSpacing::Divisions(12)) {
+        RevisionCloudSpacing::Divisions(count) => {
+            recipe.number(cloud, 1, count as f64, "Cloud divisions");
+        }
+        RevisionCloudSpacing::ChordLength(chord) => {
+            recipe.number(cloud, 5, chord, "Cloud chord length");
+        }
+    }
+    recipe.number(cloud, 2, angle, "Cloud arc angle");
+    let flip = recipe.add("bool_toggle");
+    recipe.param(flip, "value", ParamValue::Bool(flipped));
+    recipe.wire(flip, cloud, 3);
+    if let Some(plane) = construction_plane.filter(|plane| *plane != Plane::world_xy()) {
+        let frame = recipe.frame(plane, ["Cloud origin", "Cloud X axis", "Cloud Y axis"]);
+        recipe.wire(frame, cloud, 4);
+    }
+    if let Some(layer) = layer {
+        recipe.param(
+            cloud,
+            crate::viewport::layers::LAYER_MEMBERSHIP,
+            ParamValue::Text(layer.to_hex()),
+        );
+    }
+    let (_, evaluated) = recipe.evaluate(doc, "RevCloud")?;
+    let Some([Value::Curve(curve)]) = evaluated.outputs.get(&cloud).map(Vec::as_slice) else {
+        return Err("RevCloud did not return a curve.".into());
+    };
+    let mantis_kernel::Curve::PolyCurve(polycurve) = curve.as_ref() else {
+        return Err("RevCloud did not return a polycurve.".into());
+    };
+    let count = polycurve.segments().len();
+    recipe.layout(doc);
+    doc.apply_ops(recipe.ops)?;
+    Ok(CommandResult {
+        selection: BTreeSet::from([cloud]),
+        message: format!("Drew a revision cloud with {count} arcs."),
+    })
+}
+
+fn parse_line_hatch(args: &[&str]) -> Result<(f64, f64), String> {
+    let usage = "Use Hatch Lines or Hatch Cross with optional spacing and angle, or Hatch Solid.";
+    let values = args
+        .iter()
+        .map(|value| value.parse::<f64>().map_err(|_| usage))
+        .collect::<Result<Vec<_>, _>>()?;
+    let (spacing, angle) = match values.as_slice() {
+        [] => (1.0, 45.0),
+        [spacing] => (*spacing, 45.0),
+        [spacing, angle] => (*spacing, *angle),
+        _ => return Err(usage.into()),
+    };
+    if !spacing.is_finite() || spacing <= 0.0 || spacing > 1e9 || !angle.is_finite() {
+        return Err("Hatch spacing must be greater than zero and at most 1,000,000,000. Use a finite angle.".into());
+    }
+    Ok((spacing, angle))
+}
+
+fn execute_hatch(
+    doc: &mut Document,
+    selection: &BTreeSet<NodeId>,
+    args: &[&str],
+    construction_plane: Option<Plane>,
+    layer: Option<NodeId>,
+) -> Result<CommandResult, String> {
+    let (component, line_pattern) = match args {
+        [mode, values @ ..] if mode.eq_ignore_ascii_case("solid") => {
+            if !values.is_empty() {
+                return Err("Use Hatch Solid without spacing or angle.".into());
+            }
+            ("planar_hatch_solid", None)
+        }
+        [mode, values @ ..] if mode.eq_ignore_ascii_case("cross") => {
+            ("planar_hatch_cross", Some(parse_line_hatch(values)?))
+        }
+        [mode, values @ ..] if mode.eq_ignore_ascii_case("lines") => {
+            ("planar_hatch_lines", Some(parse_line_hatch(values)?))
+        }
+        _ => ("planar_hatch_lines", Some(parse_line_hatch(args)?)),
+    };
+    let sources = ordered_selection(doc, selection);
+    if !(1..=32).contains(&sources.len()) {
+        return Err("Select 1 to 32 closed planar boundaries for Hatch.".into());
+    }
+    let mut recipe = Recipe::default();
+    let hatch = recipe.add(component);
+    let boundaries = recipe.merge(&sources);
+    recipe.wire(boundaries, hatch, 0);
+    if let Some((spacing, angle)) = line_pattern {
+        recipe.number(hatch, 1, spacing, "Hatch spacing");
+        recipe.number(hatch, 2, angle.rem_euclid(360.0), "Hatch angle");
+        if let Some(plane) = construction_plane.filter(|plane| *plane != Plane::world_xy()) {
+            let frame = recipe.frame(
+                plane,
+                ["Hatch pattern origin", "Hatch X axis", "Hatch Y axis"],
+            );
+            recipe.wire(frame, hatch, 3);
+        }
+    }
+    if let Some(layer) = layer {
+        recipe.param(
+            hatch,
+            crate::viewport::layers::LAYER_MEMBERSHIP,
+            ParamValue::Text(layer.to_hex()),
+        );
+    }
+    let (_, evaluated) = recipe.evaluate(doc, "Hatch")?;
+    let Some([Value::List(items)]) = evaluated.outputs.get(&hatch).map(Vec::as_slice) else {
+        return Err("Hatch did not return drawing geometry.".into());
+    };
+    let message = if line_pattern.is_some() {
+        format!("Drew {} hatch lines.", items.len())
+    } else {
+        format!("Filled {} hatch regions.", items.len())
+    };
+    recipe.layout(doc);
+    doc.apply_ops(recipe.ops)?;
+    Ok(CommandResult {
+        selection: BTreeSet::from([hatch]),
+        message,
+    })
+}
+
 fn execute_make_2d(
     doc: &mut Document,
     selection: &BTreeSet<NodeId>,
     args: &[&str],
-    construction_plane: Option<mantis_kernel::Plane>,
+    planes: CommandPlanes,
     layer: Option<NodeId>,
 ) -> Result<CommandResult, String> {
-    use mantis_kernel::Plane;
-    let (args, local) = layout_frame(args);
-    let offset = match args {
+    use crate::viewport::DrawingView;
+    use mantis_kernel::solid::DrawingLayout;
+    let mut layout = None;
+    let mut perspective = None;
+    let (args, plane) = match args.split_last() {
+        Some((mode, rest)) if mode.eq_ignore_ascii_case("firstangle") => {
+            layout = Some(DrawingLayout::FirstAngle);
+            (rest, Plane::world_xy())
+        }
+        Some((mode, rest)) if mode.eq_ignore_ascii_case("thirdangle") => {
+            layout = Some(DrawingLayout::ThirdAngle);
+            (rest, Plane::world_xy())
+        }
+        Some((view, rest)) if view.eq_ignore_ascii_case("view") => {
+            let plane = match planes.view.ok_or("Make2D View needs an active viewport.")? {
+                DrawingView::Parallel(plane) => plane,
+                DrawingView::Perspective(camera) => {
+                    perspective = Some(camera);
+                    camera.frame
+                }
+            };
+            (rest, plane)
+        }
+        _ => {
+            let (args, local) = layout_frame(args);
+            (
+                args,
+                planes
+                    .construction
+                    .filter(|_| local)
+                    .unwrap_or_else(Plane::world_xy),
+            )
+        }
+    };
+    let hidden = args
+        .first()
+        .is_some_and(|arg| arg.eq_ignore_ascii_case("hidden"));
+    let offset = match &args[usize::from(hidden)..] {
         [] => None,
         [x, y] => {
             let parse_xy = |coordinate: &str| {
@@ -3332,7 +4427,11 @@ fn execute_make_2d(
             };
             Some([parse_xy(x)?, parse_xy(y)?, 0.0])
         }
-        _ => return Err("Make2D accepts an optional XY offset and a World or CPlane view.".into()),
+        _ => {
+            return Err(
+                "Make2D accepts Hidden, an optional XY offset, and World, CPlane, View, FirstAngle, or ThirdAngle.".into(),
+            )
+        }
     };
     let selected = ordered_selection(doc, selection);
     if !(1..=32).contains(&selected.len()) {
@@ -3340,14 +4439,38 @@ fn execute_make_2d(
     }
     let mut recipe = Recipe::default();
     let source = recipe.merge(&selected);
-    let id = recipe.add("mesh_make_2d");
+    let id = recipe.add(if layout.is_some() {
+        "mesh_make_2d_layout"
+    } else if perspective.is_some() {
+        "mesh_make_2d_perspective"
+    } else {
+        "mesh_make_2d"
+    });
+    if layout == Some(DrawingLayout::FirstAngle) {
+        recipe.param(id, "first_angle", ParamValue::Bool(true));
+    }
+    if hidden {
+        recipe.param(id, "hidden", ParamValue::Bool(true));
+    }
     recipe.wire(source, id, 0);
-    if let Some(plane) = construction_plane.filter(|plane| local && *plane != Plane::world_xy()) {
-        let frame = recipe.frame(plane);
+    if plane != Plane::world_xy() {
+        let frame = recipe.frame(
+            plane,
+            [
+                "Projection origin",
+                "Projection X direction",
+                "Projection Y direction",
+            ],
+        );
         recipe.wire(frame, id, 1);
     }
+    if let Some(camera) = perspective {
+        recipe.number(id, 3, camera.focus, "focus distance");
+        recipe.number(id, 4, camera.near, "near plane");
+    }
     if let Some(offset) = offset {
-        recipe.vector(id, 2, &offset, "drawing offset");
+        let port = if layout.is_some() { 1 } else { 2 };
+        recipe.vector(id, port, &offset, "drawing offset");
     }
     if let Some(layer) = layer {
         recipe.param(
@@ -3357,14 +4480,24 @@ fn execute_make_2d(
         );
     }
     let (_, evaluated) = recipe.evaluate(doc, "Make2D")?;
-    let Some(Value::List(curves)) = evaluated.outputs.get(&id).and_then(|ports| ports.first())
-    else {
-        return Err("Make2D did not return a drawing.".into());
-    };
-    if curves.is_empty() {
-        return Err("Select a view with visible mesh edges.".into());
+    let count = evaluated
+        .outputs
+        .get(&id)
+        .and_then(|ports| {
+            ports
+                .iter()
+                .map(|value| match value {
+                    Value::List(curves) => Some(curves.len()),
+                    _ => None,
+                })
+                .sum::<Option<usize>>()
+        })
+        .ok_or("Make2D did not return a drawing.")?;
+    let visibility = if hidden { "hidden" } else { "visible" };
+    if count == 0 {
+        return Err(format!("No {visibility} mesh edges in this view."));
     }
-    let message = format!("Drew {} visible Make2D curves.", curves.len());
+    let message = format!("Drew {count} {visibility} Make2D curves.");
     recipe.layout(doc);
     doc.end_gesture();
     doc.apply_ops(recipe.ops)?;
@@ -3380,9 +4513,10 @@ fn execute_with_context(
     input: &str,
     target: Option<NodeId>,
     second_rail: Option<NodeId>,
-    construction_plane: Option<mantis_kernel::Plane>,
+    planes: CommandPlanes,
     layer: Option<NodeId>,
 ) -> Result<CommandResult, String> {
+    let construction_plane = planes.construction;
     if !doc.editable() {
         return Err("History is read-only; return to the latest block first.".into());
     }
@@ -3416,17 +4550,52 @@ fn execute_with_context(
     if let Some(kind) = annotation_kind {
         return execute_annotation_text(doc, selection, input, kind);
     }
+    if let Some(measurement) = MeasurementDimension::for_command(spec.name) {
+        if let Some(points) = measurement_leader_arguments(&args) {
+            let (source, label) = measurement_source(doc, selection, measurement)?;
+            return place_measurement_leader(doc, source, &label, points, layer, measurement);
+        }
+        let (height, origin) = parse_measurement_dimension(&args, measurement)?;
+        let origin = origin.ok_or_else(|| {
+            format!(
+                "Enter the X, Y and Z coordinates of the {} label.",
+                measurement.noun()
+            )
+        })?;
+        let (source, _) = measurement_source(doc, selection, measurement)?;
+        let plane = construction_plane.unwrap_or_else(Plane::world_xy);
+        return place_measurement_dimension(doc, source, height, origin, plane, layer, measurement);
+    }
     if matches!(spec.name, "DimRadius" | "DimDiameter") {
         return execute_radial_dimension(doc, selection, &args, spec.name == "DimDiameter", layer);
     }
-    if matches!(spec.name, "Dim" | "DimAligned") {
+    if matches!(spec.name, "Dim" | "DimAligned" | "DimRotated") {
         return execute_linear_dimension(doc, spec.name, &args, construction_plane, layer);
+    }
+    if spec.name == "DimOrdinate" {
+        return execute_ordinate_dimension(doc, &args, construction_plane, layer);
     }
     if spec.name == "DimAngle" {
         return execute_angular_dimension(doc, selection, &args, layer);
     }
+    if spec.name == "RevCloud" {
+        if let Some(args) = revision_cloud_points_arguments(&args) {
+            let (style, points) = parse_revision_cloud_points(args)?;
+            return place_revision_cloud_points(
+                doc,
+                &points,
+                style,
+                construction_plane.unwrap_or_else(Plane::world_xy),
+                layer,
+            );
+        }
+        return execute_revision_cloud(doc, selection, &args, construction_plane, layer);
+    }
+    if spec.name == "Hatch" {
+        return execute_hatch(doc, selection, &args, construction_plane, layer);
+    }
     if spec.name == "Make2D" {
-        return execute_make_2d(doc, selection, &args, construction_plane, layer);
+        return execute_make_2d(doc, selection, &args, planes, layer);
     }
     if matches!(spec.name, "Block" | "Insert") {
         return execute_named_block(doc, selection, spec.name, &args, layer);
@@ -5634,6 +6803,212 @@ mod tests {
     }
 
     #[test]
+    fn continued_dimensions_share_endpoints_and_commit_as_one_edit() {
+        use mantis_graph::DimensionAxis;
+
+        let mut document = doc();
+        let empty = BTreeSet::new();
+        let original = document.graph.clone();
+        let invalid = "Dim Horizontal Continue 0 0 0 3 0 0 0 2 0 3 1 0";
+        assert!(execute(&mut document, &empty, invalid).is_err());
+        assert_eq!(document.graph, original);
+
+        let plane = Plane {
+            origin: Vec3::new(10.0, 20.0, 30.0),
+            x_axis: Vec3::Y,
+            y_axis: Vec3::Z,
+        };
+        let selected = execute_viewport_command(
+            &mut document,
+            &empty,
+            "Dim Continue Vertical 10 20 30 10 22 33 10 26 32 10 24 38",
+            plane,
+            None,
+        )
+        .unwrap()
+        .selection;
+        assert_eq!(selected.len(), 2);
+        let mut dimensions = Vec::new();
+        for id in selected {
+            let Value::AlignedDimension(dimension) = first(&mut document, &BTreeSet::from([id]))
+            else {
+                panic!("expected an editable linear dimension");
+            };
+            dimensions.push(dimension);
+        }
+        dimensions.sort_by(|a, b| a.start.z.total_cmp(&b.start.z));
+        let [first, second]: [mantis_graph::AlignedDimension; 2] = dimensions.try_into().unwrap();
+        assert_eq!(first.axis(), Some(DimensionAxis::Vertical));
+        assert_eq!(second.axis(), first.axis());
+        assert_eq!([first.length(), second.length()], [3.0, 5.0]);
+        assert_eq!(first.end, second.start);
+        assert_eq!(first.extension_ends()[1], second.extension_ends()[0]);
+        assert_eq!(second.extension_ends()[1], Vec3::new(10.0, 26.0, 38.0));
+        let finished = document.graph.clone();
+        document.undo_pending().unwrap();
+        assert_eq!(document.graph, original);
+        document.redo_pending().unwrap();
+        assert_eq!(document.graph, finished);
+    }
+
+    #[test]
+    fn baseline_dimensions_use_one_editable_datum_and_step_away_from_the_model() {
+        let mut document = doc();
+        let plane = Plane {
+            origin: Vec3::new(10.0, 20.0, 30.0),
+            x_axis: Vec3::Y,
+            y_axis: Vec3::Z,
+        };
+        let selection = execute_viewport_command(
+            &mut document,
+            &BTreeSet::new(),
+            "Dim Baseline Horizontal 10 20 30 10 23 30 10 20 28 10 28 31",
+            plane,
+            None,
+        )
+        .unwrap()
+        .selection;
+        assert_eq!(selection.len(), 2);
+        let input_links = |port| {
+            document
+                .graph
+                .edges
+                .iter()
+                .filter(|edge| selection.contains(&edge.to.0) && edge.to.1 == port)
+                .map(|edge| edge.from)
+                .collect::<BTreeSet<_>>()
+        };
+        assert_eq!(input_links(0).len(), 1);
+        assert_eq!(input_links(2).len(), 2);
+        let mut dimensions = selection
+            .into_iter()
+            .map(|id| {
+                let Value::AlignedDimension(dimension) =
+                    first(&mut document, &BTreeSet::from([id]))
+                else {
+                    panic!("expected baseline dimension")
+                };
+                dimension
+            })
+            .collect::<Vec<_>>();
+        dimensions.sort_by(|a, b| a.length().total_cmp(&b.length()));
+        assert_eq!(dimensions[0].length(), 3.0);
+        assert_eq!(dimensions[1].length(), 8.0);
+        assert_eq!(dimensions[0].start, plane.origin);
+        assert_eq!(dimensions[1].start, plane.origin);
+        assert_eq!(
+            dimensions[0].extension_ends()[0],
+            Vec3::new(10.0, 20.0, 28.0)
+        );
+        assert_eq!(
+            dimensions[1].extension_ends()[0],
+            Vec3::new(10.0, 20.0, 26.0)
+        );
+        document.undo_pending().unwrap();
+        assert!(document.graph.nodes.is_empty());
+    }
+
+    #[test]
+    fn rotated_dimension_measures_along_a_turned_construction_plane_axis() {
+        let mut document = doc();
+        let empty = BTreeSet::new();
+        let plane = Plane {
+            origin: Vec3::new(1.0, 2.0, 3.0),
+            x_axis: Vec3::Y,
+            y_axis: Vec3::Z,
+        };
+        let selection = execute_viewport_command(
+            &mut document,
+            &empty,
+            "DimRotated 90 10 2 3 11 5 7 12 0 4",
+            plane,
+            None,
+        )
+        .unwrap()
+        .selection;
+        let Value::AlignedDimension(result) = first(&mut document, &selection) else {
+            panic!("expected a rotated editable dimension");
+        };
+        assert!((result.length() - 4.0).abs() < 1e-9);
+        let [start, end] = result.extension_ends();
+        assert!(start.distance(Vec3::new(1.0, 0.0, 3.0)) < 1e-9);
+        assert!(end.distance(Vec3::new(1.0, 0.0, 7.0)) < 1e-9);
+        let before = document.graph.clone();
+        assert!(execute(&mut document, &empty, "DimRotated NaN 0 0 0 3 4 0 0 2 0").is_err());
+        assert_eq!(document.graph, before);
+    }
+
+    #[test]
+    fn ordinate_labels_offer_distances_and_signed_coordinates() {
+        let mut document = doc();
+        let empty = BTreeSet::new();
+        let distance = run(&mut document, &empty, "DimOrdinate X -4 3 0 -3 7 0");
+        let signed = run(&mut document, &empty, "DimOrdinate Signed Y 4 -3 0 8 -2 0");
+        let moved = run(&mut document, &distance, "Move 2 0 1");
+        for (selection, coordinate, label) in [
+            (distance, -4.0, 4.0),
+            (signed, -3.0, -3.0),
+            (moved, -4.0, 4.0),
+        ] {
+            let Value::OrdinateDimension(dimension) = first(&mut document, &selection) else {
+                panic!("expected an ordinate dimension");
+            };
+            assert_eq!(dimension.coordinate(), coordinate);
+            assert_eq!(dimension.label_coordinate(), label);
+        }
+        let visibility = crate::viewport::ObjectVisibility::default();
+        let (dxf, omitted) = visible_dxf(&mut document, &visibility).unwrap();
+        assert_eq!(omitted, 0);
+        assert!(dxf.contains("1\n4\n") && dxf.contains("1\n-3\n"), "{dxf}");
+        let drawing = mantis_kernel::dxf::read_ascii(dxf.as_bytes()).unwrap();
+        assert_eq!(
+            drawing
+                .entities
+                .iter()
+                .filter(|entity| matches!(
+                    entity.geometry,
+                    mantis_kernel::dxf::DxfGeometry::OrdinateDimension(_)
+                ))
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn ordinate_dimension_commands_keep_their_datum_when_moved() {
+        let mut document = doc();
+        let plane = Plane {
+            origin: Vec3::new(10.0, 10.0, 10.0),
+            x_axis: Vec3::Y,
+            y_axis: Vec3::Z,
+        };
+        let selected = execute_viewport_command(
+            &mut document,
+            &BTreeSet::new(),
+            "DimOrdinate YDatum 18 7 12 22 5 17",
+            plane,
+            None,
+        )
+        .unwrap()
+        .selection;
+        let Value::OrdinateDimension(original) = first(&mut document, &selected) else {
+            panic!("expected an ordinate dimension");
+        };
+        assert_eq!(original.axis_name(), "Y");
+        assert_eq!(original.coordinate(), 2.0);
+        assert_eq!(original.feature, mantis_kernel::Vec3::new(10.0, 7.0, 12.0));
+        let moved = run(&mut document, &selected, "Move 2 0 4");
+        let Value::OrdinateDimension(moved) = first(&mut document, &moved) else {
+            panic!("expected a moved ordinate dimension");
+        };
+        assert_eq!(moved.coordinate(), original.coordinate());
+        assert_eq!(
+            moved.plane.origin,
+            mantis_kernel::Vec3::new(12.0, 10.0, 14.0)
+        );
+    }
+
+    #[test]
     fn radial_dimensions_follow_their_source_radius_and_undo_independently() {
         let mut document = doc();
         let circle = run(&mut document, &BTreeSet::new(), "Circle 3");
@@ -6100,6 +7475,258 @@ mod tests {
     }
 
     #[test]
+    fn typed_revision_cloud_uses_existing_point_and_history_recipes() {
+        let mut document = doc();
+        let empty = BTreeSet::new();
+        let before = document.graph.clone();
+        assert!(execute(&mut document, &empty, "RevCloud Points Close 0 0 0 4 0 0").is_err());
+        assert_eq!(document.graph, before);
+        let cloud = run(
+            &mut document,
+            &empty,
+            "RevCloud Points Close Angle 120 0 0 0 4 0 0 4 3 0",
+        );
+        let Value::Curve(value) = first(&mut document, &cloud) else {
+            panic!("expected a cloud");
+        };
+        let mantis_kernel::Curve::PolyCurve(poly) = value.as_ref() else {
+            panic!("expected a closed cloud with multiple arcs");
+        };
+        assert!(poly.is_closed());
+        assert_eq!(poly.segments().len(), 3);
+        assert!(poly.segments()[1].point_at(0.0).distance(Vec3::X * 4.0) < 1e-10);
+        document.undo_pending().unwrap();
+        assert_eq!(document.graph, before);
+    }
+
+    #[test]
+    fn revision_cloud_target_chord_recalculates_the_arc_count() {
+        let mut document = doc();
+        let source = run(&mut document, &BTreeSet::new(), "Circle 5");
+        let before = document.graph.clone();
+        assert!(execute(&mut document, &source, "RevCloud Curve Divide 8 Length 2").is_err());
+        assert!(execute(&mut document, &source, "RevCloud Curve Length 0").is_err());
+        assert_eq!(document.graph, before);
+        let selected = run(&mut document, &source, "RevCloud Curve Length 2 Angle 120");
+        let count = |doc: &mut Document| {
+            let Value::Curve(value) = first(doc, &selected) else {
+                panic!("expected a cloud");
+            };
+            let mantis_kernel::Curve::PolyCurve(poly) = value.as_ref() else {
+                panic!("expected a polycurve");
+            };
+            poly.segments().len()
+        };
+        assert_eq!(count(&mut document), 16);
+        let cloud = *selected.first().unwrap();
+        let target = document
+            .graph
+            .edges
+            .iter()
+            .find(|edge| edge.to == (cloud, 5))
+            .unwrap()
+            .from
+            .0;
+        document
+            .apply_ops(vec![GraphOp::SetParam {
+                id: target,
+                key: "value".into(),
+                value: ParamValue::Number(4.0),
+            }])
+            .unwrap();
+        assert_eq!(count(&mut document), 8);
+        document.undo_pending().unwrap();
+        assert_eq!(count(&mut document), 16);
+    }
+
+    #[test]
+    fn revision_cloud_tracks_the_original_curve_and_supports_flip() {
+        let mut document = doc();
+        let circle = run(&mut document, &BTreeSet::new(), "Circle 5");
+        let before = document.graph.clone();
+        assert!(execute(&mut document, &circle, "RevCloud Curve Divide 2").is_err());
+        assert!(execute(&mut document, &circle, "RevCloud Curve Angle 45").is_err());
+        assert_eq!(document.graph, before);
+        let cloud = run(&mut document, &circle, "RevCloud Curve Divide 8 Angle 120");
+        let shape = |doc: &mut Document| {
+            let Value::Curve(value) = first(doc, &cloud) else {
+                panic!("expected a revision cloud");
+            };
+            let mantis_kernel::Curve::PolyCurve(poly) = value.as_ref() else {
+                panic!("expected a polycurve made of arcs");
+            };
+            assert!(poly.is_closed());
+            assert_eq!(poly.segments().len(), 8);
+            (poly.segments()[0].point_at(0.5).length(), value.length())
+        };
+        let initial = shape(&mut document);
+        assert!(initial.0 > 5.0);
+        assert!(document.graph.nodes[circle.first().unwrap()].preview());
+
+        let cloud_node = *cloud.first().unwrap();
+        let flip = document
+            .graph
+            .edges
+            .iter()
+            .find(|edge| edge.to == (cloud_node, 3))
+            .unwrap()
+            .from
+            .0;
+        document
+            .apply_ops(vec![GraphOp::SetParam {
+                id: flip,
+                key: "value".into(),
+                value: ParamValue::Bool(true),
+            }])
+            .unwrap();
+        assert!(shape(&mut document).0 < 5.0);
+        document.undo_pending().unwrap();
+        assert_eq!(shape(&mut document), initial);
+
+        let circle_node = *circle.first().unwrap();
+        let radius = document
+            .graph
+            .edges
+            .iter()
+            .find(|edge| edge.to == (circle_node, 1))
+            .unwrap()
+            .from
+            .0;
+        document
+            .apply_ops(vec![GraphOp::SetParam {
+                id: radius,
+                key: "value".into(),
+                value: ParamValue::Number(10.0),
+            }])
+            .unwrap();
+        let updated = shape(&mut document);
+        assert!((updated.0 - initial.0 * 2.0).abs() < 1e-10);
+        assert!((updated.1 - initial.1 * 2.0).abs() < 1e-10);
+    }
+
+    #[test]
+    fn crosshatch_creates_both_stroke_directions_in_one_action() {
+        let mut document = doc();
+        let boundary = run(&mut document, &BTreeSet::new(), "Rectangle 10 8");
+        let before = document.graph.clone();
+        let hatch = run(&mut document, &boundary, "Hatch Cross 2 0");
+        let Value::List(lines) = first(&mut document, &hatch) else {
+            panic!("expected lines");
+        };
+        let mut horizontal = 0;
+        let mut vertical = 0;
+        for value in lines {
+            let Value::Curve(line) = value else {
+                panic!("expected a line curve");
+            };
+            let mantis_kernel::Curve::Line { a, b } = *line else {
+                panic!("expected straight hatch strokes");
+            };
+            let delta = b - a;
+            if delta.y.abs() < 1e-9 {
+                assert!((delta.length() - 10.0).abs() < 1e-9);
+                horizontal += 1;
+            } else {
+                assert!(delta.x.abs() < 1e-9 && (delta.length() - 8.0).abs() < 1e-9);
+                vertical += 1;
+            }
+        }
+        assert_eq!((horizontal, vertical), (3, 4));
+        document.undo_pending().unwrap();
+        assert_eq!(document.graph, before);
+    }
+
+    #[test]
+    fn solid_hatch_keeps_its_hole_and_follows_edited_boundaries() {
+        let mut document = doc();
+        let empty = BTreeSet::new();
+        let outer = run(&mut document, &empty, "Rectangle 10 8");
+        let inner = run(&mut document, &empty, "Rectangle 4 4");
+        let inner = run(&mut document, &inner, "Move 3 2 0");
+        let boundaries = outer.union(&inner).copied().collect();
+        let original = document.graph.clone();
+        assert!(execute(&mut document, &boundaries, "Hatch Solid 1").is_err());
+        assert_eq!(document.graph, original);
+        let hatch = run(&mut document, &boundaries, "Hatch Solid");
+        assert!(boundaries
+            .iter()
+            .all(|node| document.graph.nodes[node].preview()));
+        let area = |doc: &mut Document| {
+            let Value::List(fills) = first(doc, &hatch) else {
+                panic!("expected solid fill");
+            };
+            let [Value::Mesh(fill)] = fills.as_slice() else {
+                panic!("expected one region with a hole");
+            };
+            fill.area()
+        };
+        assert!((area(&mut document) - 64.0).abs() < 1e-9);
+        let outer_node = *outer.first().unwrap();
+        let width = document
+            .graph
+            .edges
+            .iter()
+            .find(|edge| edge.to == (outer_node, 1))
+            .unwrap()
+            .from
+            .0;
+        document
+            .apply_ops(vec![GraphOp::SetParam {
+                id: width,
+                key: "value".into(),
+                value: ParamValue::Number(12.0),
+            }])
+            .unwrap();
+        assert!((area(&mut document) - 80.0).abs() < 1e-9);
+        document.undo_pending().unwrap();
+        assert!((area(&mut document) - 64.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn hatch_lines_keep_boundaries_and_recalculate_when_spacing_changes() {
+        let mut document = doc();
+        let empty = BTreeSet::new();
+        let outer = run(&mut document, &empty, "Rectangle 10 8");
+        let inner = run(&mut document, &empty, "Rectangle 4 4");
+        let inner = run(&mut document, &inner, "Move 3 2 0");
+        let boundaries = outer.union(&inner).copied().collect();
+        let original = document.graph.clone();
+        assert!(execute(&mut document, &boundaries, "Hatch Lines 0.0001 0").is_err());
+        assert_eq!(document.graph, original);
+        let hatch = run(&mut document, &boundaries, "Hatch Lines 1 0");
+        assert!(boundaries
+            .iter()
+            .all(|node| document.graph.nodes[node].preview()));
+        let initial = first(&mut document, &hatch);
+        let Value::List(lines) = &initial else {
+            panic!("expected hatch lines");
+        };
+        assert_eq!(lines.len(), 11);
+        let hatch_node = *hatch.first().unwrap();
+        let spacing = document
+            .graph
+            .edges
+            .iter()
+            .find(|edge| edge.to == (hatch_node, 1))
+            .unwrap()
+            .from
+            .0;
+        document
+            .apply_ops(vec![GraphOp::SetParam {
+                id: spacing,
+                key: "value".into(),
+                value: ParamValue::Number(2.0),
+            }])
+            .unwrap();
+        let Value::List(updated) = first(&mut document, &hatch) else {
+            panic!("expected updated lines");
+        };
+        assert!(updated.len() < lines.len());
+        document.undo_pending().unwrap();
+        assert_eq!(first(&mut document, &hatch), initial);
+    }
+
+    #[test]
     fn planar_surface_uses_nested_selected_boundaries_as_holes() {
         let mut d = doc();
         let outer = run(&mut d, &BTreeSet::new(), "Rectangle 10 8");
@@ -6307,6 +7934,40 @@ mod tests {
     }
 
     #[test]
+    fn dxf_solid_hatch_import_preserves_the_layer_and_undo() {
+        let mut document = doc();
+        let input = concat!(
+            "0\nSECTION\n2\nENTITIES\n0\nHATCH\n8\nCut Fill\n",
+            "10\n0\n20\n0\n30\n3\n2\nSOLID\n70\n1\n91\n1\n",
+            "92\n3\n72\n0\n73\n1\n93\n4\n",
+            "10\n0\n20\n0\n10\n4\n20\n0\n10\n4\n20\n3\n10\n0\n20\n3\n",
+            "97\n0\n75\n0\n76\n1\n98\n0\n0\nENDSEC\n0\nEOF\n",
+        );
+        let imported = import_geometry_file(
+            &mut document,
+            GeometryImportFormat::Dxf,
+            "Fill.dxf",
+            input.as_bytes(),
+        )
+        .unwrap();
+        let mesh = first(&mut document, &imported.selection).as_mesh().unwrap();
+        assert!((mesh.area() - 12.0).abs() < 1e-9);
+        assert!(mesh
+            .positions
+            .iter()
+            .all(|point| (point.z - 3.0).abs() < 1e-9));
+        let id = *imported.selection.first().unwrap();
+        let layer =
+            crate::viewport::layers::membership(&document.graph, &document.graph.nodes[&id])
+                .unwrap();
+        assert!(crate::viewport::layers::entries(&document.graph)
+            .iter()
+            .any(|(id, name)| *id == layer && name == "Cut Fill"));
+        document.undo_pending().unwrap();
+        assert!(document.graph.nodes.is_empty());
+    }
+
+    #[test]
     fn dxf_import_adds_geometry_and_its_shared_layer_in_one_edit() {
         let mut d = doc();
         let bytes = b"0\nSECTION\n2\nENTITIES\n0\nLINE\n8\nCut\n10\n0\n20\n0\n11\n2\n21\n0\n0\nPOINT\n8\ncut\n10\n1\n20\n1\n0\nENDSEC\n0\nEOF\n";
@@ -6325,6 +7986,125 @@ mod tests {
         }
         d.undo_pending().unwrap();
         assert!(d.graph.nodes.is_empty());
+    }
+
+    #[test]
+    fn dxf_dimensions_keep_their_measurements_and_layer_when_moved() {
+        let mut d = doc();
+        let input = concat!(
+            "0\nSECTION\n2\nENTITIES\n",
+            "0\nDIMENSION\n8\nMeasures\n70\n33\n10\n-4\n20\n3\n13\n0\n23\n0\n14\n3\n24\n4\n",
+            "0\nDIMENSION\n8\nMeasures\n70\n32\n10\n0\n20\n-2\n13\n0\n23\n0\n14\n3\n24\n4\n",
+            "0\nENDSEC\n0\nEOF\n",
+        );
+        let imported = import_geometry_file(
+            &mut d,
+            GeometryImportFormat::Dxf,
+            "Drawing.dxf",
+            input.as_bytes(),
+        )
+        .unwrap()
+        .selection;
+        let original = d.graph.clone();
+        let moved = run(&mut d, &imported, "Move 10 0 0");
+        d.evaluate();
+        let layers = crate::viewport::layers::entries(&d.graph);
+        assert_eq!(layers.len(), 1);
+        assert_eq!(layers[0].1, "Measures");
+        let mut lengths = Vec::new();
+        for id in moved {
+            let Value::AlignedDimension(dimension) = &d.last_eval.outputs[&id][0] else {
+                panic!("expected an editable dimension");
+            };
+            assert_eq!(dimension.start.x, 10.0);
+            assert_eq!(
+                crate::viewport::layers::membership(&d.graph, &d.graph.nodes[&id]),
+                Some(layers[0].0)
+            );
+            lengths.push(dimension.length());
+        }
+        lengths.sort_unstable_by(f64::total_cmp);
+        assert_eq!(lengths, [3.0, 5.0]);
+        let viewport = crate::viewport::ViewportPanel::new();
+        let (exported, omitted) = visible_dxf(&mut d, &viewport.object_visibility).unwrap();
+        assert_eq!(omitted, 0);
+        assert!(exported.contains(
+            "0
+BLOCK_RECORD
+"
+        ));
+        let drawing = mantis_kernel::dxf::read_ascii(exported.as_bytes()).unwrap();
+        assert_eq!(drawing.entities.len(), 2);
+        for entity in drawing.entities {
+            assert_eq!(entity.layer, "Measures");
+            let mantis_kernel::dxf::DxfGeometry::LinearDimension(annotation) = entity.geometry
+            else {
+                panic!("expected a DXF dimension entity");
+            };
+            assert_eq!(annotation.start.x, 10.0);
+        }
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, original);
+        d.undo_pending().unwrap();
+        assert!(d.graph.nodes.is_empty());
+    }
+
+    #[test]
+    fn radial_dxf_measurements_remain_editable_when_reexported_after_moving() {
+        let mut d = doc();
+        let source = b"0\nSECTION\n2\nENTITIES\n0\nDIMENSION\n8\nCircles\n70\n36\n10\n1\n20\n2\n15\n4\n25\n6\n11\n7\n21\n7\n0\nENDSEC\n0\nEOF\n";
+        let radius = import_geometry_file(&mut d, GeometryImportFormat::Dxf, "Rings.dxf", source)
+            .unwrap()
+            .selection;
+        let moved = run(&mut d, &radius, "Move 10 0 0");
+        let Value::RadialDimension(dimension) = first(&mut d, &moved) else {
+            panic!("expected an editable radius");
+        };
+        assert_eq!(dimension.length(), 5.0);
+        assert_eq!(dimension.center, Vec3::new(11.0, 2.0, 0.0));
+        let viewport = crate::viewport::ViewportPanel::new();
+        let (dxf, omitted) = visible_dxf(&mut d, &viewport.object_visibility).unwrap();
+        assert_eq!(omitted, 0);
+        let drawing = mantis_kernel::dxf::read_ascii(dxf.as_bytes()).unwrap();
+        assert_eq!(drawing.entities[0].layer, "Circles");
+        let mantis_kernel::dxf::DxfGeometry::RadialDimension(exported) =
+            &drawing.entities[0].geometry
+        else {
+            panic!("expected an exported radius");
+        };
+        assert_eq!(exported.center, dimension.center);
+        assert!(exported.label.distance(dimension.label) < 1e-9);
+    }
+
+    #[test]
+    fn dxf_angular_dimensions_remain_editable_and_keep_reflex_measurements() {
+        let mut document = doc();
+        let sample = "0\nSECTION\n2\nENTITIES\n0\nDIMENSION\n8\nAngles\n70\n37\n10\n1\n20\n1\n13\n0\n23\n4\n14\n3\n24\n0\n15\n0\n25\n0\n0\nENDSEC\n0\nEOF\n";
+        let imported = import_geometry_file(
+            &mut document,
+            GeometryImportFormat::Dxf,
+            "Angles.dxf",
+            sample.as_bytes(),
+        )
+        .unwrap();
+        let moved = run(&mut document, &imported.selection, "Move 10 0 0");
+        let Value::AngularDimension(dimension) = first(&mut document, &moved) else {
+            panic!("expected an editable angle");
+        };
+        assert_eq!(dimension.apex.x, 10.0);
+        assert!((dimension.radians().to_degrees() - 270.0).abs() < 1e-9);
+        let visibility = crate::viewport::ObjectVisibility::default();
+        let (dxf, omitted) = visible_dxf(&mut document, &visibility).unwrap();
+        assert_eq!(omitted, 0);
+        let drawing = mantis_kernel::dxf::read_ascii(dxf.as_bytes()).unwrap();
+        assert_eq!(drawing.entities[0].layer, "Angles");
+        let mantis_kernel::dxf::DxfGeometry::AngularDimension(exported) =
+            &drawing.entities[0].geometry
+        else {
+            panic!("expected an editable DXF angle");
+        };
+        assert_eq!(exported.apex, dimension.apex);
+        assert!(exported.placement.distance(dimension.label()) < 1e-9);
     }
 
     #[test]
@@ -6365,6 +8145,37 @@ mod tests {
         assert!(document.graph.nodes.contains_key(edited.first().unwrap()));
         document.undo_pending().unwrap();
         assert_eq!(first(&mut document, &original), Value::PlanarText(text));
+    }
+
+    #[test]
+    fn dxf_export_includes_planar_hatches_without_editing_the_model() {
+        let mut document = doc();
+        let empty = BTreeSet::new();
+        let outer = run(&mut document, &empty, "Rectangle 10 8");
+        let inner = run(&mut document, &empty, "Rectangle 4 4");
+        let inner = run(&mut document, &inner, "Move 3 2 0");
+        let boundaries = outer.union(&inner).copied().collect();
+        run(&mut document, &boundaries, "Hatch Solid");
+        let before = document.graph.clone();
+        let visibility = crate::viewport::ObjectVisibility::default();
+        let (dxf, omitted) = visible_dxf(&mut document, &visibility).unwrap();
+        assert_eq!(omitted, 0);
+        assert_eq!(document.graph, before);
+        let drawing = mantis_kernel::dxf::read_ascii(dxf.as_bytes()).unwrap();
+        let fills: Vec<_> = drawing
+            .entities
+            .iter()
+            .filter_map(|entity| {
+                if let mantis_kernel::dxf::DxfGeometry::SolidHatch(fills) = &entity.geometry {
+                    Some(fills)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(fills.len(), 1);
+        assert_eq!(fills[0].len(), 1);
+        assert!((fills[0][0].area() - 64.0).abs() < 1e-9);
     }
 
     #[test]
@@ -6679,6 +8490,221 @@ mod tests {
     }
 
     #[test]
+    fn area_leaders_preserve_vertices_and_update_with_the_source() {
+        let mut document = doc();
+        let source = run(&mut document, &BTreeSet::new(), "Circle 2");
+        let before = document.graph.clone();
+        assert!(execute(&mut document, &source, "DimArea Leader 1 0 0 1 0 0").is_err());
+        assert_eq!(document.graph, before);
+        let selected = run(&mut document, &source, "DimArea Leader 1 0 0 3 2 0 6 2 0");
+        let Value::LeaderAnnotation(leader) = first(&mut document, &selected) else {
+            panic!("expected an area leader");
+        };
+        assert_eq!(&*leader.text, "Area 12.566");
+        assert_eq!(
+            leader.points(),
+            &[Vec3::X, Vec3::new(3.0, 2.0, 0.0), Vec3::new(6.0, 2.0, 0.0)]
+        );
+        let circle = *source.first().unwrap();
+        let radius = document
+            .graph
+            .edges
+            .iter()
+            .find(|edge| edge.to == (circle, 1))
+            .unwrap()
+            .from
+            .0;
+        document
+            .apply_ops(vec![GraphOp::SetParam {
+                id: radius,
+                key: "value".into(),
+                value: ParamValue::Number(3.0),
+            }])
+            .unwrap();
+        let Value::LeaderAnnotation(updated) = first(&mut document, &selected) else {
+            panic!("expected an updated area leader");
+        };
+        assert_eq!(&*updated.text, "Area 28.274");
+        assert_eq!(updated.points(), leader.points());
+        document.undo_pending().unwrap();
+        assert_eq!(
+            first(&mut document, &selected),
+            Value::LeaderAnnotation(leader)
+        );
+    }
+
+    #[test]
+    fn area_dimensions_update_when_their_original_curve_changes() {
+        let mut document = doc();
+        let empty = BTreeSet::new();
+        let line = run(&mut document, &empty, "Line 0 0 0 2 0 0");
+        let original = document.graph.clone();
+        assert!(execute(&mut document, &line, "DimArea Text 1 0 0 0").is_err());
+        assert_eq!(document.graph, original);
+        let source = run(&mut document, &empty, "Circle 2");
+        let circle = *source.first().unwrap();
+        let dimension = run(&mut document, &source, "DimArea Text 1 0 3 0");
+        let Value::PlanarText(label) = first(&mut document, &dimension) else {
+            panic!("expected linked area text");
+        };
+        assert_eq!(&*label.text, "Area 12.566");
+        assert_eq!(label.origin, Vec3::new(0.0, 3.0, 0.0));
+        let radius = document
+            .graph
+            .edges
+            .iter()
+            .find(|edge| edge.to == (circle, 1))
+            .unwrap()
+            .from
+            .0;
+        document
+            .apply_ops(vec![GraphOp::SetParam {
+                id: radius,
+                key: "value".into(),
+                value: ParamValue::Number(3.0),
+            }])
+            .unwrap();
+        let Value::PlanarText(updated) = first(&mut document, &dimension) else {
+            panic!("expected updated area text");
+        };
+        assert_eq!(&*updated.text, "Area 28.274");
+        assert_eq!(updated.origin, label.origin);
+        document.undo_pending().unwrap();
+        assert_eq!(first(&mut document, &dimension), Value::PlanarText(label));
+    }
+
+    #[test]
+    fn curve_length_dimensions_follow_open_and_closed_curves() {
+        let mut document = doc();
+        let empty = BTreeSet::new();
+        let line = run(&mut document, &empty, "Line 0 0 0 3 4 0");
+        let selected = run(&mut document, &line, "DimCurveLength Text 1 0 3 0");
+        let Value::PlanarText(line_label) = first(&mut document, &selected) else {
+            panic!("expected a length label for an open curve");
+        };
+        assert_eq!(&*line_label.text, "Length 5");
+        let box_mesh = run(&mut document, &empty, "Box 2 2 2");
+        let before = document.graph.clone();
+        assert!(execute(&mut document, &box_mesh, "DimCurveLength Text 1 0 3 0").is_err());
+        assert_eq!(document.graph, before);
+
+        let circle = run(&mut document, &empty, "Circle 2");
+        let label = run(&mut document, &circle, "DimCurveLength Text 1 0 3 0");
+        let leader = run(
+            &mut document,
+            &circle,
+            "DimCurveLength Leader 1 0 0 3 2 0 6 2 0",
+        );
+        let Value::PlanarText(original_label) = first(&mut document, &label) else {
+            panic!("expected linked curve length text");
+        };
+        let Value::LeaderAnnotation(original_leader) = first(&mut document, &leader) else {
+            panic!("expected a linked curve length leader");
+        };
+        assert_eq!(&*original_label.text, "Length 12.566");
+        assert_eq!(original_leader.text, original_label.text);
+
+        let circle = *circle.first().unwrap();
+        let radius = document
+            .graph
+            .edges
+            .iter()
+            .find(|edge| edge.to == (circle, 1))
+            .unwrap()
+            .from
+            .0;
+        document
+            .apply_ops(vec![GraphOp::SetParam {
+                id: radius,
+                key: "value".into(),
+                value: ParamValue::Number(3.0),
+            }])
+            .unwrap();
+        let Value::PlanarText(updated_label) = first(&mut document, &label) else {
+            panic!("expected updated curve length text");
+        };
+        let Value::LeaderAnnotation(updated_leader) = first(&mut document, &leader) else {
+            panic!("expected an updated curve length leader");
+        };
+        assert_eq!(&*updated_label.text, "Length 18.85");
+        assert_eq!(updated_leader.text, updated_label.text);
+        assert_eq!(updated_label.origin, original_label.origin);
+        assert_eq!(updated_leader.points(), original_leader.points());
+        document.undo_pending().unwrap();
+        assert_eq!(
+            first(&mut document, &label),
+            Value::PlanarText(original_label)
+        );
+        assert_eq!(
+            first(&mut document, &leader),
+            Value::LeaderAnnotation(original_leader)
+        );
+    }
+
+    #[test]
+    fn volume_dimensions_track_closed_meshes_and_reject_open_faces() {
+        let mut document = doc();
+        let empty = BTreeSet::new();
+        let rectangle = run(&mut document, &empty, "Rectangle 2 3");
+        let face = run(&mut document, &rectangle, "PlanarSrf");
+        let face = run(&mut document, &face, "Move 0 0 5");
+        let before = document.graph.clone();
+        assert!(execute(&mut document, &face, "DimVolume Text 1 0 0 0").is_err());
+        assert_eq!(document.graph, before);
+
+        let original = run(&mut document, &empty, "Box 2 3 4");
+        let reversed = run(&mut document, &original, "Flip");
+        let source = run(
+            &mut document,
+            &reversed,
+            "Move 500000000 500000000 500000000",
+        );
+        let text = run(&mut document, &source, "DimVolume Text 1 0 3 0");
+        let leader = run(&mut document, &source, "DimVolume Leader 1 0 0 3 2 0 6 2 0");
+        let Value::PlanarText(initial_text) = first(&mut document, &text) else {
+            panic!("expected linked volume text");
+        };
+        let Value::LeaderAnnotation(initial_leader) = first(&mut document, &leader) else {
+            panic!("expected a linked volume leader");
+        };
+        assert_eq!(&*initial_text.text, "Volume 24");
+        assert_eq!(initial_leader.text, initial_text.text);
+
+        let box_node = original.first().copied().unwrap();
+        let width = document
+            .graph
+            .edges
+            .iter()
+            .find(|edge| edge.to == (box_node, 1))
+            .unwrap()
+            .from
+            .0;
+        document
+            .apply_ops(vec![GraphOp::SetParam {
+                id: width,
+                key: "value".into(),
+                value: ParamValue::Number(5.0),
+            }])
+            .unwrap();
+        let Value::PlanarText(updated_text) = first(&mut document, &text) else {
+            panic!("expected updated volume text");
+        };
+        let Value::LeaderAnnotation(updated_leader) = first(&mut document, &leader) else {
+            panic!("expected an updated volume leader");
+        };
+        assert_eq!(&*updated_text.text, "Volume 60");
+        assert_eq!(updated_leader.text, updated_text.text);
+        assert_eq!(updated_text.origin, initial_text.origin);
+        assert_eq!(updated_leader.points(), initial_leader.points());
+        document.undo_pending().unwrap();
+        assert_eq!(first(&mut document, &text), Value::PlanarText(initial_text));
+        assert_eq!(
+            first(&mut document, &leader),
+            Value::LeaderAnnotation(initial_leader)
+        );
+    }
+
+    #[test]
     fn measurements_report_editable_results_and_reject_undefined_geometry() {
         let mut d = doc();
         let left = run(&mut d, &BTreeSet::new(), "Point 0 0 0");
@@ -6936,6 +8962,136 @@ mod tests {
         d.undo_pending().unwrap();
         assert_eq!(d.graph, original);
         assert!(execute(&mut d, &source, "Make2D NaN 0").is_err());
+        assert_eq!(d.graph, original);
+    }
+
+    #[test]
+    fn make_2d_view_uses_camera_axes_independently_of_the_construction_plane() {
+        use crate::viewport::{Camera, CameraView};
+        use mantis_kernel::Vec3;
+        let mut d = doc();
+        let source = run(&mut d, &BTreeSet::new(), "Box 2 3 5");
+        let original = d.graph.clone();
+        let camera = Camera {
+            view: CameraView::Right,
+            target: Vec3::new(20.0, 30.0, 40.0),
+            ..Camera::default()
+        };
+        let planes = CommandPlanes {
+            construction: Some(Plane::world_xy()),
+            view: Some(camera.drawing_view()),
+        };
+        let result = execute_with_context(
+            &mut d,
+            &source,
+            "Make2D 10 0 View",
+            None,
+            None,
+            planes,
+            None,
+        )
+        .unwrap();
+        let Value::List(lines) = first(&mut d, &result.selection) else {
+            panic!("expected drawing curves");
+        };
+        let actual = lines
+            .iter()
+            .map(|line| line.as_curve().unwrap().bbox())
+            .reduce(mantis_kernel::BBox::union)
+            .unwrap();
+        assert_eq!(actual.min, Vec3::new(10.0, 0.0, 0.0));
+        assert_eq!(actual.max, Vec3::new(13.0, 5.0, 0.0));
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, original);
+        assert!(execute(&mut d, &source, "Make2D View").is_err());
+        assert_eq!(d.graph, original);
+    }
+
+    #[test]
+    fn make_2d_view_retains_the_perspective_eye_in_the_editable_recipe() {
+        use crate::viewport::{Camera, CameraView};
+        let mut d = doc();
+        let source = run(&mut d, &BTreeSet::new(), "Box 2 3 5");
+        let camera = Camera {
+            view: CameraView::Perspective,
+            yaw: 0.0,
+            pitch: 0.0,
+            distance: 10.0,
+            ..Camera::default()
+        };
+        let planes = CommandPlanes {
+            construction: Some(Plane::world_xy()),
+            view: Some(camera.drawing_view()),
+        };
+        let drawing = execute_with_context(
+            &mut d,
+            &source,
+            "Make2D 10 0 View",
+            None,
+            None,
+            planes,
+            None,
+        )
+        .unwrap()
+        .selection;
+        assert_eq!(
+            d.graph.nodes[drawing.first().unwrap()].type_name,
+            "mesh_make_2d_perspective"
+        );
+        let Value::List(lines) = first(&mut d, &drawing) else {
+            panic!("expected perspective curves");
+        };
+        assert!(lines.len() >= 4);
+    }
+
+    #[test]
+    fn hidden_make_2d_returns_only_the_occluded_span_and_leaves_the_sources_visible() {
+        use mantis_kernel::Vec3;
+        let mut d = doc();
+        let rear = run(&mut d, &BTreeSet::new(), "Box 6 2 1");
+        let before = d.graph.clone();
+        assert!(execute(&mut d, &rear, "Make2D Hidden").is_err());
+        assert_eq!(d.graph, before);
+
+        let front = run(&mut d, &BTreeSet::new(), "Box 2 2 1");
+        let moved = run(&mut d, &front, "Move 2 -1 2");
+        let sources = rear.union(&moved).copied().collect();
+        let before = d.graph.clone();
+        let drawing = run(&mut d, &sources, "Make2D Hidden 10 0 World");
+        let Value::List(lines) = first(&mut d, &drawing) else {
+            panic!("expected a list of Make2D curves");
+        };
+        assert_eq!(lines.len(), 1);
+        let bounds = lines[0].as_curve().unwrap().bbox();
+        assert_eq!(bounds.min, Vec3::new(12.0, 0.0, 0.0));
+        assert_eq!(bounds.max, Vec3::new(14.0, 0.0, 0.0));
+        assert!(sources.iter().all(|id| d.graph.nodes[id].preview()));
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, before);
+    }
+
+    #[test]
+    fn make_2d_layout_creates_four_sourced_views_in_one_graph_edit() {
+        let mut d = doc();
+        let source = run(&mut d, &BTreeSet::new(), "Box 2 3 5");
+        let original = d.graph.clone();
+        let drawing = run(&mut d, &source, "Make2D 10 20 ThirdAngle");
+        let Some(id) = drawing.first() else {
+            panic!("expected layout node");
+        };
+        assert_eq!(d.graph.nodes[id].type_name, "mesh_make_2d_layout");
+        assert!(d
+            .graph
+            .edges
+            .iter()
+            .any(|edge| source.contains(&edge.from.0) && edge.to.0 == *id));
+        d.evaluate();
+        let ports = &d.last_eval.outputs[id];
+        assert_eq!(ports.len(), 4);
+        assert!(ports
+            .iter()
+            .all(|value| matches!(value, Value::List(curves) if !curves.is_empty())));
+        d.undo_pending().unwrap();
         assert_eq!(d.graph, original);
     }
 
@@ -8063,6 +10219,9 @@ mod tests {
                         .collect()
                 }
                 "SetPt" | "Align" => run(&mut d, &BTreeSet::new(), "Point 2 3 4"),
+                "DimCurveLength" => run(&mut d, &BTreeSet::new(), "Line 0 0 0 3 4 0"),
+                "Hatch" => run(&mut d, &BTreeSet::new(), "Rectangle 10 8"),
+                "RevCloud" => run(&mut d, &BTreeSet::new(), "Circle 5"),
                 "SetDotText" => run(&mut d, &BTreeSet::new(), "Dot 0 0 0 Initial note"),
                 "SetText" => run(&mut d, &BTreeSet::new(), "Text 2 0 0 0 | Initial text"),
                 "SetLeaderText" => run(
@@ -8125,9 +10284,8 @@ mod tests {
                 | "Unweld"
                 | "Smooth" => run(&mut d, &BTreeSet::new(), "Box 10 10 10"),
                 "ReduceMesh" => run(&mut d, &BTreeSet::new(), "Sphere 5"),
-                "Area" | "Volume" | "Section" | "Contour" | "ExtractWireframe" | "Make2D" => {
-                    run(&mut d, &BTreeSet::new(), "Box 1 2 3")
-                }
+                "Area" | "DimArea" | "DimVolume" | "Volume" | "Section" | "Contour"
+                | "ExtractWireframe" | "Make2D" => run(&mut d, &BTreeSet::new(), "Box 1 2 3"),
                 "Revolve" => run(&mut d, &BTreeSet::new(), "Line 5 0 0 5 0 10"),
                 "DupBorder" | "OffsetMesh" => {
                     let profile = run(&mut d, &BTreeSet::new(), "Rectangle 4 3");

@@ -26,6 +26,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 주석 점 | `Dot 1 2 3 이 모서리 확인` | 모델의 XYZ 위치에 화면을 향하는 고정 크기 라벨 배치 |
 | 지시선 주석 | `Leader 0 0 0 2 2 0 \| 확인 필요` | 첫 점에 화살표를 놓고 마지막 점에 설명 연결 |
 | 정렬 치수 | `DimAligned 0 0 0 3 4 0 0 4 0` | 두 점 사이의 3D 거리와 치수선 위치 지정 |
+| 좌표 치수 | `DimOrdinate`, `DimOrdinate Signed X -4 3 0 -3 7 0` | 작업 평면 원점에서 측정점까지의 X 또는 Y 거리를 표시하고 Signed로 좌표 부호를 표시 |
 | 수평·수직 치수 | `Dim Horizontal 0 0 0 3 4 0 0 6 0` | 현재 CPlane의 X축 또는 Y축 방향 거리 측정 |
 | 각도 치수 | `DimAngle Points 0 0 0 3 0 0 0 3 0 4 4 0` | 꼭짓점과 두 방향 사이의 각도 표기, 원호를 선택해 원호 각도 표기 가능 |
 | 두 직선 사이의 각도 | `DimAngle -1 4 0` | 선택한 두 직선과 치수 위치로 각도를 지정 |
@@ -85,7 +86,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 메시 경계 복제 | `DupBorder` | 열린 메시의 테두리를 편집 가능한 폴리라인으로 복제 |
 | 와이어프레임 추출 | `ExtractWireframe`, `ExtractWireframe all` | 메시 테두리와 꺾인 모서리, 또는 모든 삼각형 에지를 직선으로 복제 |
 | 메시 단면 | `Section 1 z` | Z 좌표 1에서 메시와 평면의 교차 폴리라인 생성 |
-| 2D 도면 | `Make2D 10 0 World`, `Make2D CPlane` | 선택한 메시를 가시선으로 투영하고 월드 XY에 배치 |
+| 2D 도면 | `Make2D 10 0 View`, `Make2D Hidden 10 0 World` | 뷰포트 또는 작업 평면 기준으로 가시선이나 숨은선을 월드 XY에 배치 |
 | 등간격 단면 | `Contour 1 z` | Z축을 따라 간격 1로 교차 폴리라인 생성 |
 | 파이프 | `Pipe 0.5` | 선택한 경로 곡선, 관반지름 |
 | 평면 | `PlanarSrf`, `PlanarSrf 128` | 닫힌 경계로 면을 만들고 내부 루프는 구멍으로 처리 |
@@ -245,6 +246,73 @@ XZ, YZ, XY에 해당하는 평면을 사용합니다.
 표시합니다. `Horizontal` 또는 `Vertical`로 방향을 고정할 수 있습니다. 명령 이름만
 입력하면 두 점을 찍은 뒤 세 번째 점의 위치에 따라 방향을 선택합니다.
 [Rhino 수평·수직 치수 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/dimension_commands.htm#Dim)
+
+`Dim Continue`는 같은 치수선에 이어지는 구간 치수를 만듭니다. 뷰포트에서 첫 두
+측정점과 치수선 위치를 지정한 뒤 다음 측정점을 추가하고 Enter로 끝냅니다.
+`Dim Horizontal Continue 0 0 0 3 0 0 0 2 0 8 1 0`처럼 좌표를 입력해도 됩니다.
+인접 치수는 끝점을 공유하며 한 번의 실행 취소로 함께 되돌릴 수 있습니다.
+`Dim Baseline`은 한 기준점에서 여러 측정점까지의 길이를 서로 평행한 치수선으로
+표시합니다. 첫 치수선 위치가 나머지 치수선을 배치할 방향과 간격을 정합니다.
+`Dim Baseline Horizontal 0 0 0 3 0 0 0 2 0 8 1 0`은 같은 기준점에서 길이 3과
+8의 치수를 만듭니다. 뷰포트에서도 점을 선택하고 Enter로 끝낼 수 있습니다.
+
+`DimRotated`는 현재 CPlane X축에서 지정한 방향으로 선형 치수를 만듭니다.
+`DimRotated 30`은 30° 방향을 정한 뒤 두 측정점과 치수선 위치를 클릭합니다.
+각도 없이 시작하면 먼저 뷰포트에서 두 점으로 방향을 정합니다. 각도 뒤에 측정점 두 개와
+치수선 위치의 XYZ 좌표를 입력해도 됩니다.
+[Rhino 회전 치수 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/dimension_commands.htm#DimRotated)
+
+[Rhino 선형 치수 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/dimension_commands.htm#Dim)
+
+`DimOrdinate`의 기본 레이블은 원점에서 측정점까지의 거리를 양수로 표시합니다.
+`DimOrdinate Signed X -4 3 0 -3 7 0`처럼 `Signed`를 지정하면 좌표 부호를 표시합니다.
+MantisCAD 도면에는 표시 방식과 좌표가 함께 저장됩니다. DXF로 내보낸 치수에는
+편집 가능한 좌표와 선택한 표시 방식으로 그린 치수 그림이 들어갑니다.
+[Rhino 좌표 치수 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/dimension_commands.htm#DimOrdinate)
+
+
+`DimArea`는 선택한 메시나 닫힌 평면 곡선의 면적을 원본에 연결된 주석으로
+표시합니다. `DimArea`로 뷰포트에서 위치를 선택하거나
+`DimArea Text 1 0 3 0`처럼 글자 높이와 XYZ 위치를 입력합니다.
+원본 도형의 크기가 바뀌면 주석의 면적 값이 함께 갱신됩니다.
+
+`DimArea Leader`는 면적 주석을 화살표가 달린 지시선으로 배치합니다. 화살표와
+지시선의 점을 차례로 클릭한 뒤 Enter로 끝냅니다. `DimArea Leader 1 0 0 3 2 0 6 2 0`처럼
+두 개 이상의 XYZ 좌표를 입력할 수도 있습니다.
+[Rhino 면적 치수 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/dimension_commands.htm#DimArea)
+
+`DimCurveLength`는 선택한 곡선의 전체 길이를 원본에 연결된 주석으로 표시합니다.
+`DimCurveLength Text 1 0 3 0`으로 글자 높이와 XYZ 위치를 입력하거나, 명령을
+실행한 뒤 뷰포트에서 위치를 선택합니다. `DimCurveLength Leader`로 지시선을
+선택한 경우 점을 차례로 클릭한 뒤 Enter를 누르면 배치됩니다.
+[Rhino 곡선 길이 치수 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/dimension_commands.htm#DimCurveLength)
+
+`DimVolume`은 선택한 닫힌 메시의 부피를 원본에 연결된 주석으로 표시합니다.
+`DimVolume Text 1 0 3 0`으로 글자 높이와 XYZ 위치를 입력하거나, 뷰포트에서
+위치를 선택합니다. `DimVolume Leader`는 화살표가 달린 지시선으로 배치합니다.
+메시의 경계가 닫혀 있고 면 방향이 일관되어야 합니다.
+[Rhino 부피 치수 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/dimension_commands.htm#DimVolume)
+
+`Hatch Lines 1 45`는 선택한 닫힌 평면 곡선 안에 간격 1, 각도 45도의
+평행선을 그립니다. 작업 평면(CPlane)이 패턴의 기준점과 방향을 정합니다.
+안쪽 경계는 구멍을 만들며 구멍 안쪽의 경계는 다시 채웁니다. 같은 평면의
+경계가 서로 교차하거나 닿지 않아야 합니다. 원본 경계 곡선과 패턴 설정을
+수정하면 해치 선이 갱신됩니다. `Hatch Solid`는 같은 경계의 내부를
+채운 평면 메시로 표시합니다. 구멍과 섬을 유지하고 원본 경계가 바뀌면
+채우기 영역을 다시 계산합니다. `Hatch Cross 2 30`은 간격 2, 각도 30도와
+120도의 직교 선을 같은 경계 안에 그립니다.
+[Rhino 해치 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/hatch.htm)
+
+`RevCloud Curve Divide 12 Angle 120`은 선택한 평면 곡선을 따라 원호 12개로
+수정 구름을 그립니다. 원호 각도는 90도부터 180도까지 지정할 수 있습니다.
+닫힌 곡선에서는 원호가 바깥으로 불어나고, `Flip`을 붙이면 방향이 뒤집힙니다.
+원의 반지름처럼 원본 곡선의 치수를 변경하면 수정 구름도 갱신됩니다.
+`RevCloud Curve Length 2 Angle 120`은 현의 목표 길이 2에 맞춰 원호 수를
+계산합니다. 원본 길이나 목표 길이를 바꾸면 원호 수를 다시 계산합니다.
+선택한 곡선이 없을 때 `RevCloud`로 뷰포트에 점을 찍어 원호를 그립니다.
+Enter로 끝내거나 첫 점을 다시 클릭해 닫습니다. `RevCloud Points Close Angle 120 0 0 0 4 0 0 4 3 0`처럼
+XYZ 좌표를 입력해 닫힌 수정 구름을 만들 수도 있습니다.
+[Rhino 수정 구름 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/revcloud.htm)
 
 `DimAngle Points`는 꼭짓점, 두 방향을 정하는 점, 치수 원호 위치를 차례로 지정합니다.
 치수 원호를 어느 쪽에 놓는지에 따라 내각 또는 180°가 넘는 바깥쪽 각도를 표시합니다.
@@ -627,9 +695,17 @@ Loft의 단면 순서는 노드 위치의 위→아래, 같은 높이에서는 �
 
 `DupBorder`는 인접한 면이 하나인 메시 에지를 이어 외곽선과 개구부를 복제합니다.
 `Make2D`는 선택한 메시의 가시 경계, 꺾인 모서리, 윤곽선을 직교 투영합니다.
-다른 면에 가려진 구간과 평면 내부의 삼각형 대각선은 생략합니다.
+기본 도면은 가려진 구간과 평면 내부의 삼각형 대각선을 생략합니다.
+`Make2D Hidden 10 0 World`는 가려진 구간을 별도 직선 목록으로 만듭니다.
+가시선과 겹치는 숨은선은 정리되며 현재 레이어를 바꿔 두 종류를 구분할 수 있습니다.
 기본 시점은 현재 작업 평면의 법선 방향입니다. `World`를 끝에 붙이면 월드 XY 기준 평면도를 얻습니다.
+`View`는 현재 뷰포트의 오른쪽과 위쪽 방향을 도면에 사용합니다.
+평행 뷰에서는 화면을 이동하거나 확대해도 도면 위치와 배율이 유지됩니다.
+투시 뷰에서는 시점에서 멀리 있는 형상이 작아지고 초점 거리에 있는 형상이 모델 배율로 표시됩니다.
 `Make2D 10 0 World`는 투영한 도면을 월드 XY에서 X 방향으로 10만큼 옮깁니다.
+`Make2D 10 20 FirstAngle`과 `Make2D 10 20 ThirdAngle`은 정면도, 평면도, 측면도, 등각도를 배치합니다.
+좌표는 정면도의 왼쪽 아래 모서리를 지정하며, 각 투영은 같은 모델 배율을 사용합니다.
+`Hidden`을 같은 배치 및 좌표와 함께 사용하면 숨은선을 같은 위치에 겹칠 수 있습니다.
 결과는 원본 메시와 연결된 편집 가능한 직선 목록입니다. 입력은 메시 32개와 삼각형 12,000개까지 지원합니다.
 
 `ExtractWireframe`은 경계와 꺾인 모서리를 각각 직선으로 꺼냅니다. 면 사이 각도가 1도
@@ -675,13 +751,23 @@ Loft의 단면 순서는 노드 위치의 위→아래, 같은 높이에서는 �
 끌어놓으면 현재 작업 공간에 편집 가능한 메시가 추가됩니다. 파일 좌표는 그대로 사용하며,
 가져오기는 한 번의 실행 취소로 되돌릴 수 있습니다.
 **File → Import DXF drawing…**을 선택하거나 ASCII DXF 파일을 끌어놓으면 모델 공간의
-점·직선·원·호·2D 및 3D 폴리라인·제어점 기반 NURBS 스플라인과 일반 텍스트를 해당
-레이어에 추가합니다. 여러 줄 텍스트는 왼쪽 위, 한 줄 텍스트는 왼쪽 기준선에 맞춰 배치합니다. 파일 단위는 밀리미터로 변환하며,
-지원 범위 밖의 개체 수는 가져오기 결과에 표시합니다.
-**File → Export DXF drawing…**은 표시되는 점·곡선·평면 텍스트를 밀리미터 단위
-ASCII DXF에 저장합니다. 평면 텍스트는 위치·방향·높이·한글·줄바꿈을 보존하며,
+점·직선·원·호·타원과 타원 호·2D 및 3D 폴리라인·제어점 기반 NURBS 스플라인·일반 텍스트·기본 정렬·회전·반지름·지름·좌표·3점 및 두 직선 각도 치수를 해당 레이어에 추가합니다. 여러 줄 텍스트는 왼쪽 위, 한 줄 텍스트는 왼쪽 기준선에 맞춰 배치합니다.
+치수는 측정점과 치수선 위치를 보존합니다. 일반 텍스트가 연결된 직선 지시선도 편집할 수 있습니다.
+솔리드 `HATCH`는 Normal, Outer, Ignore 섬 스타일을 지원합니다. 닫힌 폴리라인
+경계와 직선·원호 경계를 읽어 원본 레이어의 평면 메시로 가져옵니다. 내부 구멍, 높이와 경계 평면을 보존하고
+원호 경계는 메시 정밀도에 맞춰 분할합니다. 파일 단위는 밀리미터로 변환하며,
+지원 범위 밖의 개체 수는
+가져오기 결과에 표시합니다.
+[Autodesk HATCH 공식 도움말](https://help.autodesk.com/cloudhelp/2024/ENU/AutoCAD-DXF/files/GUID-C6C71CED-CE0F-4184-82A5-07AD6241F15B.htm)
+**File → Export DXF drawing…**은 표시되는 점·곡선·평면 채우기·평면 텍스트·지원되는
+치수를 밀리미터 단위 ASCII DXF에 저장합니다. DXF가 지원하는 종횡비의 완전한 타원은
+편집 가능한 `ELLIPSE`로 기록하고, 잘린 타원 호는 유리 `SPLINE`으로 보존합니다. 경계가 닫힌 평면 메시를 솔리드
+`HATCH`로 기록하며, 내부 구멍과 레이어를 보존합니다. 지시선은 글자가 연결된
+`LEADER`로 기록합니다. 정렬·회전·반지름·지름·좌표·각도 치수는 측정값을 편집할 수 있는
+`DIMENSION` 개체로 기록되며 치수선과 라벨은 대응 블록에 저장합니다. 평면 텍스트는 위치·방향·높이·한글·줄바꿈을 보존하며,
 가로와 세로 축척이 같고 두 축이 직각인 주석을 `MTEXT`로 기록합니다. 기존 `TEXT`
 개체를 편집하면 다시 `TEXT`로 내보내며, 기준선 위치와 문자 너비 비율을 보존합니다.
+[Autodesk DIMENSION 공식 도움말](https://help.autodesk.com/cloudhelp/2023/ENU/AutoCAD-DXF/files/GUID-239A1BDD-7459-4BB9-8DD7-08EC79BF1EB0.htm)
 [Autodesk TEXT 공식 도움말](https://help.autodesk.com/cloudhelp/2023/ENU/AutoCAD-DXF/files/GUID-62E5383D-8A14-47B4-BFC4-35824CAE8363.htm)
 [Autodesk MTEXT 공식 도움말](https://help.autodesk.com/cloudhelp/2025/KOR/AutoCAD-DXF/files/GUID-5E5DB93B-F8D3-4433-ADF7-E92E250D2BAB.htm)
 프로젝트 정의는 **File → Save .mantis as… / Ctrl·⌘+S**로 별도 보관할 수 있습니다.

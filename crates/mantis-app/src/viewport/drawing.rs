@@ -1,9 +1,12 @@
 use super::intersection_snaps::IntersectionSnaps;
 use super::snapping::{self, Snap, SnapTarget, SNAP_DISTANCE};
 use super::{annotation, selection_bounds, DrawingSettings, SceneItem, ViewportProjection};
+use crate::commands::{MeasurementDimension, RevisionCloudPointOptions};
+use crate::dimension_series::DimensionSequence;
 use crate::text_outline::TextOutput;
 use mantis_graph::{
-    AlignedDimension, AngularDimension, DimensionAxis, NodeId, RadialDimension, MAX_LEADER_POINTS,
+    AlignedDimension, AngularDimension, DimensionAxis, NodeId, OrdinateDimension, RadialDimension,
+    MAX_LEADER_POINTS,
 };
 use mantis_kernel::{Curve, KnotSpacing, Mat4, Plane, Vec3};
 use std::collections::BTreeSet;
@@ -73,11 +76,16 @@ pub(super) enum Tool {
     Point,
     Line,
     Polyline,
+    RevisionCloud,
     Rectangle,
     Circle,
     InterpCrv,
     AlignedDimension,
     LinearDimension,
+    RotatedDimension,
+    LinearDimensionChain,
+    LinearDimensionBaseline,
+    OrdinateDimension,
     RadialDimension,
     AngularDimension,
     Leader,
@@ -93,9 +101,10 @@ pub(super) enum Tool {
 
 impl Tool {
     pub fn draws_segments(self) -> bool {
-        self == Self::Line
-            || self.accepts_point_sequence()
-            || self.transforms_objects() && self != Self::SetPoint
+        matches!(
+            self,
+            Self::Line | Self::Polyline | Self::InterpCrv | Self::Leader | Self::RevisionCloud
+        ) || self.transforms_objects() && self != Self::SetPoint
     }
 
     pub fn transforms_objects(self) -> bool {
@@ -109,8 +118,24 @@ impl Tool {
         matches!(self, Self::Rotate | Self::Scale | Self::Mirror)
     }
 
+    fn dimension_sequence(self) -> Option<DimensionSequence> {
+        match self {
+            Self::LinearDimensionChain => Some(DimensionSequence::Continue),
+            Self::LinearDimensionBaseline => Some(DimensionSequence::Baseline),
+            _ => None,
+        }
+    }
+
     pub fn accepts_point_sequence(self) -> bool {
-        matches!(self, Self::Polyline | Self::InterpCrv | Self::Leader)
+        matches!(
+            self,
+            Self::Polyline
+                | Self::RevisionCloud
+                | Self::InterpCrv
+                | Self::Leader
+                | Self::LinearDimensionChain
+                | Self::LinearDimensionBaseline
+        )
     }
 }
 
@@ -119,9 +144,19 @@ pub enum Draw {
     Point(Vec3),
     Line(Vec3, Vec3),
     AlignedDimension(AlignedDimension),
+    OrdinateDimension(OrdinateDimension),
     LinearDimension {
         points: [Vec3; 3],
         axis: DimensionAxis,
+    },
+    RotatedDimension {
+        points: [Vec3; 3],
+        degrees: f64,
+    },
+    LinearDimensionSeries {
+        points: Vec<Vec3>,
+        axis: DimensionAxis,
+        sequence: DimensionSequence,
     },
     RadialDimension {
         sources: BTreeSet<NodeId>,
@@ -139,11 +174,26 @@ pub enum Draw {
         text: Arc<str>,
         output: TextOutput,
     },
+    MeasuredDimension {
+        sources: BTreeSet<NodeId>,
+        measurement: MeasurementDimension,
+        origin: Vec3,
+        height: f64,
+    },
+    MeasurementLeader {
+        sources: BTreeSet<NodeId>,
+        measurement: MeasurementDimension,
+        points: Vec<Vec3>,
+    },
     CurveAngle {
         sources: BTreeSet<NodeId>,
         placement: Vec3,
     },
     Polyline(Vec<Vec3>, bool),
+    RevisionCloud {
+        points: Vec<Vec3>,
+        options: RevisionCloudPointOptions,
+    },
     InterpolatedCurve(Vec<Vec3>, bool),
     Translation {
         sources: BTreeSet<NodeId>,
@@ -208,6 +258,8 @@ impl Draw {
             | Self::Mirror { sources, .. }
             | Self::SetCoordinates { sources, .. }
             | Self::RadialDimension { sources, .. }
+            | Self::MeasuredDimension { sources, .. }
+            | Self::MeasurementLeader { sources, .. }
             | Self::CurveAngle { sources, .. }
             | Self::MoveControlPoint { sources, .. } => Some(sources),
             _ => None,
@@ -239,8 +291,43 @@ impl Draw {
                 let Vec3 { x, y, z } = location;
                 format!("{command} {x} {y} {z}")
             }
+            Self::OrdinateDimension(dimension) => {
+                let Vec3 { x, y, z } = dimension.feature;
+                let Vec3 {
+                    x: lx,
+                    y: ly,
+                    z: lz,
+                } = dimension.placement;
+                let mode = if dimension.absolute_label {
+                    "Absolute"
+                } else {
+                    "Signed"
+                };
+                format!(
+                    "DimOrdinate {} {mode} {x} {y} {z} {lx} {ly} {lz}",
+                    dimension.axis_name()
+                )
+            }
             Self::LinearDimension { points, axis } => {
                 let mut command = format!("Dim {}", axis.name());
+                for Vec3 { x, y, z } in points {
+                    let _ = write!(command, " {x} {y} {z}");
+                }
+                command
+            }
+            Self::RotatedDimension { points, degrees } => {
+                let mut command = format!("DimRotated {degrees}");
+                for Vec3 { x, y, z } in points {
+                    let _ = write!(command, " {x} {y} {z}");
+                }
+                command
+            }
+            Self::LinearDimensionSeries {
+                points,
+                axis,
+                sequence,
+            } => {
+                let mut command = format!("Dim {} {}", sequence.option(), axis.name());
                 for Vec3 { x, y, z } in points {
                     let _ = write!(command, " {x} {y} {z}");
                 }
@@ -264,6 +351,25 @@ impl Draw {
                 }
                 _ => format!("{} {height} {x} {y} {z} | {text}", output.command()),
             },
+            Self::MeasuredDimension {
+                origin: Vec3 { x, y, z },
+                measurement,
+                height,
+                ..
+            } => {
+                format!("{} Text {height} {x} {y} {z}", measurement.command())
+            }
+            Self::MeasurementLeader {
+                points,
+                measurement,
+                ..
+            } => {
+                let mut command = String::from(measurement.leader_command());
+                for Vec3 { x, y, z } in points {
+                    let _ = write!(command, " {x} {y} {z}");
+                }
+                command
+            }
             Self::Leader { points, text } => {
                 let mut command = String::from("Leader");
                 for Vec3 { x, y, z } in points {
@@ -276,6 +382,19 @@ impl Draw {
                 placement: Vec3 { x, y, z },
                 ..
             } => format!("DimAngle {x} {y} {z}"),
+            Self::RevisionCloud { points, options } => {
+                let mut command = format!("RevCloud Points Angle {}", options.angle);
+                if options.closed {
+                    command.push_str(" Close");
+                }
+                if options.flipped {
+                    command.push_str(" Flip");
+                }
+                for point in points {
+                    let _ = write!(command, " {} {} {}", point.x, point.y, point.z);
+                }
+                command
+            }
             Self::Polyline(ref points, closed) | Self::InterpolatedCurve(ref points, closed) => {
                 let mut command = String::from(match self {
                     Self::Polyline(..) => "Polyline",
@@ -398,9 +517,13 @@ pub(super) struct Drawing {
     coordinate_axes: CoordinateAxes,
     curve_reference: Option<CurveDimensionReference>,
     dimension_axis: Option<DimensionAxis>,
+    signed_ordinate_label: bool,
+    dimension_rotation: Option<f64>,
     angle_source: Option<AngleSource>,
     leader_text: Option<Arc<str>>,
     planar_text: Option<(f64, Arc<str>, TextOutput)>,
+    measurement_source: Option<(NodeId, MeasurementDimension)>,
+    revision_cloud: RevisionCloudPointOptions,
 }
 
 struct CurveDimensionReference {
@@ -461,6 +584,32 @@ impl Drawing {
         self.planar_text = Some((height, text, output));
     }
 
+    pub(super) fn prepare_measurement_dimension(
+        &mut self,
+        source: NodeId,
+        height: f64,
+        text: Arc<str>,
+        measurement: MeasurementDimension,
+    ) {
+        self.prepare_planar_text(height, text, TextOutput::Annotation);
+        self.measurement_source = Some((source, measurement));
+    }
+
+    pub(super) fn prepare_measurement_leader(
+        &mut self,
+        source: NodeId,
+        text: Arc<str>,
+        measurement: MeasurementDimension,
+    ) {
+        self.prepare_leader(text);
+        self.measurement_source = Some((source, measurement));
+    }
+
+    pub(super) fn prepare_revision_cloud(&mut self, options: RevisionCloudPointOptions) {
+        self.tool = Tool::RevisionCloud;
+        self.revision_cloud = options;
+    }
+
     pub(super) fn prepare_leader(&mut self, text: Arc<str>) {
         self.tool = Tool::Leader;
         self.leader_text = Some(text);
@@ -471,9 +620,32 @@ impl Drawing {
         self.angle_source = source;
     }
 
-    pub(super) fn prepare_linear_dimension(&mut self, axis: Option<DimensionAxis>) {
-        self.tool = Tool::LinearDimension;
+    pub(super) fn prepare_ordinate_dimension(
+        &mut self,
+        axis: Option<DimensionAxis>,
+        absolute: bool,
+    ) {
+        self.tool = Tool::OrdinateDimension;
         self.dimension_axis = axis;
+        self.signed_ordinate_label = !absolute;
+    }
+
+    pub(super) fn prepare_linear_dimension(
+        &mut self,
+        axis: Option<DimensionAxis>,
+        sequence: Option<DimensionSequence>,
+    ) {
+        self.tool = match sequence {
+            Some(DimensionSequence::Continue) => Tool::LinearDimensionChain,
+            Some(DimensionSequence::Baseline) => Tool::LinearDimensionBaseline,
+            None => Tool::LinearDimension,
+        };
+        self.dimension_axis = axis;
+    }
+
+    pub(super) fn prepare_rotated_dimension(&mut self, degrees: Option<f64>) {
+        self.tool = Tool::RotatedDimension;
+        self.dimension_rotation = degrees;
     }
 
     pub(super) fn prepare_radial_dimension(
@@ -505,10 +677,15 @@ impl Drawing {
                     self.tool,
                     Tool::AlignedDimension
                         | Tool::LinearDimension
+                        | Tool::RotatedDimension
+                        | Tool::LinearDimensionChain
+                        | Tool::LinearDimensionBaseline
+                        | Tool::OrdinateDimension
                         | Tool::RadialDimension
                         | Tool::AngularDimension
                         | Tool::Leader
                         | Tool::PlanarText
+                        | Tool::RevisionCloud
                         | Tool::TextObject
                 ))
         {
@@ -522,11 +699,16 @@ impl Drawing {
             Tool::Point => "Point",
             Tool::Line => "Line",
             Tool::Polyline => "Polyline",
+            Tool::RevisionCloud => "RevCloud",
             Tool::Rectangle => "Rectangle",
             Tool::Circle => "Circle",
             Tool::InterpCrv => "InterpCrv",
             Tool::AlignedDimension => "DimAligned",
             Tool::LinearDimension => "Dim",
+            Tool::RotatedDimension => "DimRotated",
+            Tool::LinearDimensionChain => "Dim Continue",
+            Tool::LinearDimensionBaseline => "Dim Baseline",
+            Tool::OrdinateDimension => "DimOrdinate",
             Tool::RadialDimension
                 if self
                     .curve_reference
@@ -537,8 +719,12 @@ impl Drawing {
             }
             Tool::RadialDimension => "DimRadius",
             Tool::AngularDimension => "DimAngle",
-            Tool::Leader => "Leader",
-            Tool::PlanarText => "Text",
+            Tool::Leader => self
+                .measurement_source
+                .map_or("Leader", |(_, kind)| kind.leader_command()),
+            Tool::PlanarText => self
+                .measurement_source
+                .map_or("Text", |(_, kind)| kind.command()),
             Tool::TextObject => "TextObject",
             Tool::Move => "Move",
             Tool::Copy => "Copy",
@@ -555,12 +741,21 @@ impl Drawing {
                 ui.selectable_value(&mut self.tool, Tool::Point, "Point");
                 ui.selectable_value(&mut self.tool, Tool::Line, "Line");
                 ui.selectable_value(&mut self.tool, Tool::Polyline, "Polyline");
+                ui.selectable_value(&mut self.tool, Tool::RevisionCloud, "RevCloud");
                 ui.selectable_value(&mut self.tool, Tool::Rectangle, "Rectangle");
                 ui.selectable_value(&mut self.tool, Tool::Circle, "Circle");
                 ui.selectable_value(&mut self.tool, Tool::InterpCrv, "InterpCrv");
                 ui.add_enabled_ui(editable, |ui| {
                     ui.selectable_value(&mut self.tool, Tool::LinearDimension, "Dim");
+                    ui.selectable_value(&mut self.tool, Tool::RotatedDimension, "DimRotated");
+                    ui.selectable_value(&mut self.tool, Tool::LinearDimensionChain, "Dim Continue");
+                    ui.selectable_value(
+                        &mut self.tool,
+                        Tool::LinearDimensionBaseline,
+                        "Dim Baseline",
+                    );
                     ui.selectable_value(&mut self.tool, Tool::AlignedDimension, "DimAligned");
+                    ui.selectable_value(&mut self.tool, Tool::OrdinateDimension, "DimOrdinate");
                 });
                 ui.add_enabled_ui(can_transform, |ui| {
                     ui.selectable_value(&mut self.tool, Tool::Move, "Move");
@@ -579,9 +774,13 @@ impl Drawing {
             self.transform_sources.clear();
             self.curve_reference = None;
             self.dimension_axis = None;
+            self.signed_ordinate_label = false;
+            self.dimension_rotation = None;
             self.angle_source = None;
             self.leader_text = None;
             self.planar_text = None;
+            self.measurement_source = None;
+            self.revision_cloud = RevisionCloudPointOptions::default();
             if self.tool.transforms_objects() {
                 self.transform_sources.extend(
                     items
@@ -771,15 +970,43 @@ impl Drawing {
             (Tool::Leader, false) => "Click leader vertices · Enter finish · Esc cancel",
             (Tool::Line, true) => "Click the line start · Esc cancel",
             (Tool::Line, false) => "Click the line end · Esc cancel",
-            (Tool::AlignedDimension | Tool::LinearDimension, true) => {
-                "Click the first measured point · Esc cancel"
+            (Tool::OrdinateDimension, true) => "Click the measured point · Esc cancel",
+            (Tool::OrdinateDimension, false) => "Click the label position · Esc cancel",
+            (Tool::RotatedDimension, true) if self.dimension_rotation.is_none() => {
+                "Click the dimension direction start · Esc cancel"
             }
-            (Tool::AlignedDimension | Tool::LinearDimension, false) if self.points.len() == 1 => {
-                "Click the second measured point · Esc cancel"
+            (Tool::RotatedDimension, false) if self.dimension_rotation.is_none() => {
+                "Click the dimension direction end · Esc cancel"
             }
-            (Tool::AlignedDimension | Tool::LinearDimension, false) => {
-                "Click where the dimension line belongs · Esc cancel"
+            (
+                Tool::AlignedDimension
+                | Tool::LinearDimension
+                | Tool::RotatedDimension
+                | Tool::LinearDimensionChain
+                | Tool::LinearDimensionBaseline,
+                true,
+            ) => "Click the first measured point · Esc cancel",
+            (
+                Tool::AlignedDimension
+                | Tool::LinearDimension
+                | Tool::RotatedDimension
+                | Tool::LinearDimensionChain
+                | Tool::LinearDimensionBaseline,
+                false,
+            ) if self.points.len() == 1 => "Click the second measured point · Esc cancel",
+            (Tool::LinearDimensionChain | Tool::LinearDimensionBaseline, false)
+                if self.points.len() >= 3 =>
+            {
+                "Click more measured points · Enter finish · Esc cancel"
             }
+            (
+                Tool::AlignedDimension
+                | Tool::LinearDimension
+                | Tool::RotatedDimension
+                | Tool::LinearDimensionChain
+                | Tool::LinearDimensionBaseline,
+                false,
+            ) => "Click where the dimension line belongs · Esc cancel",
             (Tool::RadialDimension, _) => "Click where the dimension label belongs · Esc cancel",
             (Tool::AngularDimension, _)
                 if self.angle_source.is_some() || self.points.len() == 3 =>
@@ -795,6 +1022,10 @@ impl Drawing {
             (Tool::Rectangle, false) => "Click the opposite corner · Esc cancel",
             (Tool::Circle, true) => "Click the center · Esc cancel",
             (Tool::Circle, false) => "Click to set the radius · Esc cancel",
+            (Tool::RevisionCloud, true) => "Click the first cloud point · Esc cancel",
+            (Tool::RevisionCloud, false) => {
+                "Click cloud points · Enter finish · click first point to close · Esc cancel"
+            }
             (Tool::Polyline, true) => "Click the first vertex · Esc cancel",
             (Tool::Polyline, false) => {
                 "Click vertices · Enter finish · click first vertex to close · Esc cancel"
@@ -838,9 +1069,13 @@ impl Drawing {
         self.transform_sources.clear();
         self.curve_reference = None;
         self.dimension_axis = None;
+        self.signed_ordinate_label = false;
+        self.dimension_rotation = None;
         self.angle_source = None;
         self.leader_text = None;
         self.planar_text = None;
+        self.measurement_source = None;
+        self.revision_cloud = RevisionCloudPointOptions::default();
     }
 
     pub fn accept_transform(&mut self, scene: &[SceneItem]) -> Result<(), &'static str> {
@@ -859,19 +1094,50 @@ impl Drawing {
     }
 
     pub fn finish_sequence(&mut self) -> Option<Draw> {
-        if !self.tool.accepts_point_sequence() || self.points.len() < 2 {
+        if let Some(sequence) = self.tool.dimension_sequence() {
+            if self.points.len() < 3 {
+                return None;
+            }
+            let axis = self.dimension_axis?;
+            let points = std::mem::take(&mut self.points);
+            self.cancel();
+            return Some(Draw::LinearDimensionSeries {
+                points,
+                axis,
+                sequence,
+            });
+        }
+        let close_cloud = self.tool == Tool::RevisionCloud && self.revision_cloud.closed;
+        let minimum = if close_cloud { 3 } else { 2 };
+        if !self.tool.accepts_point_sequence() || self.points.len() < minimum {
             return None;
         }
-        Some(self.take_sequence(false))
+        Some(self.take_sequence(close_cloud))
     }
 
     fn take_sequence(&mut self, closed: bool) -> Draw {
         let points = std::mem::take(&mut self.points);
         let tool = self.tool;
         let leader_text = self.leader_text.take();
+        let measurement_source = self.measurement_source;
+        let mut cloud_options = self.revision_cloud;
         self.cancel();
+        if let Some((source, measurement)) = measurement_source {
+            return Draw::MeasurementLeader {
+                sources: BTreeSet::from([source]),
+                measurement,
+                points,
+            };
+        }
         match tool {
             Tool::InterpCrv => Draw::InterpolatedCurve(points, closed),
+            Tool::RevisionCloud => {
+                cloud_options.closed |= closed;
+                Draw::RevisionCloud {
+                    points,
+                    options: cloud_options,
+                }
+            }
             Tool::Leader => Draw::Leader {
                 points,
                 text: leader_text.unwrap_or_else(|| Arc::from("Note")),
@@ -927,11 +1193,20 @@ impl Drawing {
                     .planar_text
                     .as_ref()
                     .ok_or("Enter the annotation text.")?;
-                Draw::PlanarText {
-                    origin: point,
-                    height: *height,
-                    text: Arc::clone(text),
-                    output: *output,
+                if let Some((source, measurement)) = self.measurement_source {
+                    Draw::MeasuredDimension {
+                        sources: BTreeSet::from([source]),
+                        measurement,
+                        origin: point,
+                        height: *height,
+                    }
+                } else {
+                    Draw::PlanarText {
+                        origin: point,
+                        height: *height,
+                        text: Arc::clone(text),
+                        output: *output,
+                    }
                 }
             }
             (Tool::SetPoint, _) => Draw::SetCoordinates {
@@ -940,6 +1215,20 @@ impl Drawing {
                 coordinates: plane_coordinates(point, plane),
                 copy: self.transform_copy,
             },
+            (Tool::RotatedDimension, _) if self.dimension_rotation.is_none() => {
+                if let Some(start) = first {
+                    let direction = point - start;
+                    let (x, y) = (direction.dot(plane.x_axis), direction.dot(plane.y_axis));
+                    if x.hypot(y) <= 1e-9 {
+                        return Err("Pick two distinct points along the construction plane.");
+                    }
+                    self.dimension_rotation = Some(y.atan2(x).to_degrees().rem_euclid(360.0));
+                    self.points.clear();
+                } else {
+                    self.points.push(point);
+                }
+                return Ok(None);
+            }
             (_, None) => {
                 self.points.push(point);
                 return Ok(None);
@@ -950,7 +1239,38 @@ impl Drawing {
                 }
                 Draw::Line(start, point)
             }
-            (Tool::AlignedDimension | Tool::LinearDimension, Some(start)) => {
+            (Tool::OrdinateDimension, Some(feature)) => {
+                let axis = self.dimension_axis.unwrap_or_else(|| {
+                    OrdinateDimension::axis_for_placement(*plane, feature, point)
+                });
+                let ordinate = OrdinateDimension::new(*plane, axis, feature, point)?
+                    .with_absolute_label(!self.signed_ordinate_label);
+                Draw::OrdinateDimension(ordinate)
+            }
+            (tool @ (Tool::LinearDimensionChain | Tool::LinearDimensionBaseline), Some(start))
+                if self.points.len() >= 3 =>
+            {
+                let end = self.points[1];
+                let placement = self.points[2];
+                let previous = self.points[3..].last().copied().unwrap_or(end);
+                let axis = self.linear_axis(start, end, placement, *plane);
+                let sequence = tool
+                    .dimension_sequence()
+                    .ok_or("Choose a dimension sequence.")?;
+                sequence
+                    .layout([start, end, placement], *plane, axis)
+                    .dimension(previous, point, self.points.len() - 2)?;
+                self.points.push(point);
+                return Ok(None);
+            }
+            (
+                Tool::AlignedDimension
+                | Tool::LinearDimension
+                | Tool::RotatedDimension
+                | Tool::LinearDimensionChain
+                | Tool::LinearDimensionBaseline,
+                Some(start),
+            ) => {
                 let Some(&end) = self.points.get(1) else {
                     if point.distance(start) <= 1e-9 {
                         return Err("Choose a different second measured point.");
@@ -958,15 +1278,26 @@ impl Drawing {
                     self.points.push(point);
                     return Ok(None);
                 };
-                if self.tool == Tool::LinearDimension {
+                if self.tool == Tool::AlignedDimension {
+                    Draw::AlignedDimension(AlignedDimension::new(start, end, point)?)
+                } else if let Some(degrees) = self.dimension_rotation {
+                    rotated_dimension(start, end, point, *plane, degrees)?;
+                    Draw::RotatedDimension {
+                        points: [start, end, point],
+                        degrees,
+                    }
+                } else {
                     let axis = self.linear_axis(start, end, point, *plane);
                     AlignedDimension::in_plane(start, end, point, *plane, axis)?;
+                    if self.tool.dimension_sequence().is_some() {
+                        self.dimension_axis = Some(axis);
+                        self.points.push(point);
+                        return Ok(None);
+                    }
                     Draw::LinearDimension {
                         points: [start, end, point],
                         axis,
                     }
-                } else {
-                    Draw::AlignedDimension(AlignedDimension::new(start, end, point)?)
                 }
             }
             (Tool::Move | Tool::Copy, Some(start)) => {
@@ -1042,7 +1373,7 @@ impl Drawing {
                     copy: self.transform_copy,
                 }
             }
-            (Tool::Polyline | Tool::InterpCrv, Some(start)) => {
+            (Tool::Polyline | Tool::InterpCrv | Tool::RevisionCloud, Some(start)) => {
                 if self.points.len() >= 3 && point.distance(start) < 1e-9 {
                     return Ok(Some(self.take_sequence(true)));
                 }
@@ -1051,17 +1382,19 @@ impl Drawing {
                     .last()
                     .is_some_and(|last| last.distance(point) < 1e-9)
                 {
-                    return Err(if self.tool == Tool::Polyline {
-                        "Choose a different polyline vertex."
-                    } else {
-                        "Choose a different fit point."
+                    return Err(match self.tool {
+                        Tool::Polyline => "Choose a different polyline vertex.",
+                        Tool::RevisionCloud => "Choose a different revision cloud point.",
+                        _ => "Choose a different fit point.",
                     });
                 }
                 if self.points.len() == MAX_PROFILE_POINTS {
-                    return Err(if self.tool == Tool::Polyline {
-                        "Press Enter to finish this 100-point polyline."
-                    } else {
-                        "Press Enter to finish this 100-point curve."
+                    return Err(match self.tool {
+                        Tool::Polyline => "Press Enter to finish this 100-point polyline.",
+                        Tool::RevisionCloud => {
+                            "Press Enter to finish this 100-point revision cloud."
+                        }
+                        _ => "Press Enter to finish this 100-point curve.",
                     });
                 }
                 self.points.push(point);
@@ -1116,7 +1449,11 @@ impl Drawing {
         ortho: bool,
         settings: DrawingSettings,
     ) -> Option<(Vec3, SnapPreview)> {
-        if matches!(self.tool, Tool::Polyline | Tool::InterpCrv) && self.points.len() >= 3 {
+        if matches!(
+            self.tool,
+            Tool::Polyline | Tool::InterpCrv | Tool::RevisionCloud
+        ) && self.points.len() >= 3
+        {
             let first = self.points[0];
             if project
                 .point(first)
@@ -1321,17 +1658,62 @@ impl Drawing {
             }
             _ => {}
         }
-        if let (Tool::AlignedDimension | Tool::LinearDimension, [start, end]) =
-            (self.tool, self.points.as_slice())
+        if let (Tool::OrdinateDimension, [feature]) = (self.tool, self.points.as_slice()) {
+            let axis = self
+                .dimension_axis
+                .unwrap_or_else(|| OrdinateDimension::axis_for_placement(*plane, *feature, point));
+            if let Ok(dimension) = OrdinateDimension::new(*plane, axis, *feature, point) {
+                let dimension = dimension.with_absolute_label(!self.signed_ordinate_label);
+                annotation::paint_ordinate_dimension(dimension, project, painter, color);
+                painter.text(
+                    screen + egui::vec2(8.0, -8.0),
+                    egui::Align2::LEFT_BOTTOM,
+                    format!(
+                        "{} {:.3}",
+                        dimension.axis_name(),
+                        dimension.label_coordinate()
+                    ),
+                    egui::FontId::proportional(13.0),
+                    color,
+                );
+            }
+        }
+        if let (
+            Tool::AlignedDimension
+            | Tool::LinearDimension
+            | Tool::RotatedDimension
+            | Tool::LinearDimensionChain
+            | Tool::LinearDimensionBaseline,
+            [start, end],
+        ) = (self.tool, self.points.as_slice())
         {
-            let dimension = if self.tool == Tool::LinearDimension {
+            let dimension = if self.tool == Tool::AlignedDimension {
+                AlignedDimension::new(*start, *end, point)
+            } else if let Some(degrees) = self.dimension_rotation {
+                rotated_dimension(*start, *end, point, *plane, degrees)
+            } else {
                 let axis = self.linear_axis(*start, *end, point, *plane);
                 AlignedDimension::in_plane(*start, *end, point, *plane, axis)
-            } else {
-                AlignedDimension::new(*start, *end, point)
             };
             if let Ok(dimension) = dimension {
                 annotation::paint_dimension(dimension, project, painter, color);
+            }
+        }
+        if let (Some(sequence), [start, end, placement, rest @ ..], Some(axis)) = (
+            self.tool.dimension_sequence(),
+            self.points.as_slice(),
+            self.dimension_axis,
+        ) {
+            let series = sequence.layout([*start, *end, *placement], *plane, axis);
+            let measured = [*start, *end].into_iter().chain(rest.iter().copied());
+            for (index, (first, second)) in measured
+                .clone()
+                .zip(measured.skip(1).chain([point]))
+                .enumerate()
+            {
+                if let Ok(dimension) = series.dimension(first, second, index) {
+                    annotation::paint_dimension(dimension, project, painter, color);
+                }
             }
         }
         if let Some((height, text, output)) = self.planar_text.as_ref() {
@@ -1351,9 +1733,14 @@ impl Drawing {
             (Tool::AngularDimension, Some(apex)) if self.points.len() == 2 => {
                 vec![self.points[1], apex, point]
             }
-            (Tool::AlignedDimension | Tool::LinearDimension, Some(start))
-                if self.points.len() == 1 =>
-            {
+            (
+                Tool::AlignedDimension
+                | Tool::LinearDimension
+                | Tool::RotatedDimension
+                | Tool::LinearDimensionChain
+                | Tool::LinearDimensionBaseline,
+                Some(start),
+            ) if self.points.len() == 1 => {
                 vec![start, point]
             }
             (Tool::Mirror, Some(start)) => {
@@ -1509,6 +1896,17 @@ fn rectangle(start: Vec3, opposite: Vec3, plane: &Plane) -> Option<[Vec3; 4]> {
     ])
 }
 
+fn rotated_dimension(
+    start: Vec3,
+    end: Vec3,
+    placement: Vec3,
+    plane: Plane,
+    degrees: f64,
+) -> Result<AlignedDimension, &'static str> {
+    let rotated = plane.rotated_about(plane.origin, plane.normal(), degrees.to_radians());
+    AlignedDimension::in_plane(start, end, placement, rotated, DimensionAxis::Horizontal)
+}
+
 fn circle_radius(center: Vec3, point: Vec3, normal: Vec3) -> f64 {
     planar_offset(center, point, normal).length()
 }
@@ -1547,6 +1945,66 @@ mod tests {
         let mut settings = DrawingSettings::default();
         settings.snap_modes.set(mode, true);
         settings
+    }
+
+    #[test]
+    fn viewport_rotated_dimension_picks_its_direction_before_the_measured_points() {
+        let plane = Plane::world_xy();
+        let mut drawing = Drawing::default();
+        drawing.prepare_rotated_dimension(None);
+        assert_eq!(drawing.place(Vec3::ZERO, &plane).unwrap(), None);
+        assert!(drawing.place(Vec3::Z, &plane).is_err());
+        assert_eq!(drawing.place(Vec3::Y, &plane).unwrap(), None);
+        let measured_end = Vec3::new(4.0, 5.0, 0.0);
+        assert_eq!(drawing.place(Vec3::ZERO, &plane).unwrap(), None);
+        assert_eq!(drawing.place(measured_end, &plane).unwrap(), None);
+        let line_point = Vec3::new(-2.0, 3.0, 0.0);
+        let dimension = drawing.place(line_point, &plane).unwrap().unwrap();
+        assert_eq!(
+            dimension,
+            Draw::RotatedDimension {
+                points: [Vec3::ZERO, measured_end, line_point],
+                degrees: 90.0,
+            }
+        );
+        assert_eq!(dimension.command(), "DimRotated 90 0 0 0 4 5 0 -2 3 0");
+        assert_eq!(drawing.tool, Tool::Select);
+    }
+
+    #[test]
+    fn viewport_continued_dimensions_need_a_line_before_finishing() {
+        let plane = Plane::world_xy();
+        let mut drawing = Drawing::default();
+        drawing.prepare_linear_dimension(
+            Some(DimensionAxis::Horizontal),
+            Some(DimensionSequence::Continue),
+        );
+        let first = Vec3::ZERO;
+        let second = Vec3::X * 3.0;
+        let line = Vec3::Y * 2.0;
+        let last = Vec3::X * 8.0 + Vec3::Y;
+
+        assert_eq!(drawing.finish_sequence(), None);
+        assert_eq!(drawing.place(first, &plane).unwrap(), None);
+        assert_eq!(drawing.place(second, &plane).unwrap(), None);
+        assert_eq!(drawing.finish_sequence(), None);
+        assert_eq!(drawing.place(line, &plane).unwrap(), None);
+        assert!(drawing.place(second + Vec3::Y, &plane).is_err());
+        assert_eq!(drawing.place(last, &plane).unwrap(), None);
+        let chain = drawing.finish_sequence().unwrap();
+        assert_eq!(
+            chain,
+            Draw::LinearDimensionSeries {
+                points: vec![first, second, line, last],
+                axis: DimensionAxis::Horizontal,
+                sequence: DimensionSequence::Continue,
+            }
+        );
+        assert_eq!(
+            chain.command(),
+            "Dim Continue Horizontal 0 0 0 3 0 0 0 2 0 8 1 0"
+        );
+        assert_eq!(drawing.tool, Tool::Select);
     }
 
     #[test]

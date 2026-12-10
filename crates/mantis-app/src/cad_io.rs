@@ -1806,8 +1806,13 @@ fn collect_geometry_records(
             spend_geometry(&mut budget, data.len())?;
             let record = GeometryRecord::from_json(data)?;
             match record.geometry {
-                // DXF text cannot be written by the pinned native exchange bridge.
-                GeometryData::PlanarText { .. } => {}
+                // The native exchange bridge has no writer for these DXF annotations.
+                GeometryData::PlanarText { .. }
+                | GeometryData::LinearDimension { .. }
+                | GeometryData::RadialDimension { .. }
+                | GeometryData::AngularDimension { .. }
+                | GeometryData::LeaderAnnotation { .. }
+                | GeometryData::OrdinateDimension { .. } => {}
                 GeometryData::AnnotationDot { .. } if !include_annotations => {}
                 _ => objects.push(record),
             }

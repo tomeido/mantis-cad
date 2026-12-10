@@ -12,8 +12,16 @@ use crate::mesh::Mesh;
 mod curve_boolean;
 #[path = "planar_regions.rs"]
 mod regions;
+#[path = "revision_cloud.rs"]
+mod revision_cloud;
 pub use curve_boolean::{curve_boolean, CurveRegionOp};
-pub use regions::planar_regions;
+pub use regions::{
+    planar_cross_hatch_lines, planar_hatch_lines, planar_hatch_solid, planar_regions,
+};
+pub use revision_cloud::{
+    revision_cloud, revision_cloud_by_chord_length, revision_cloud_through_points,
+    MAX_REVISION_CLOUD_SEGMENTS,
+};
 
 pub(crate) fn points_are_planar(points: &[Vec3]) -> bool {
     let Some(&origin) = points.first() else {

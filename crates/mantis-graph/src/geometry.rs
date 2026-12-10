@@ -1,7 +1,10 @@
 //! Baked interchange geometry. Only validated, self-contained data enters
 //! evaluation; importing and CAD engine execution happen outside the graph.
 
-use crate::{AnnotationDot, AnnotationDotStyle, Value};
+use crate::{
+    AlignedDimension, AngularDimension, AnnotationDot, AnnotationDotStyle, DimensionAxis,
+    LeaderAnnotation, OrdinateDimension, RadialDimension, Value,
+};
 use mantis_kernel::{Curve, Mesh, Plane, Vec3};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -48,6 +51,35 @@ pub enum GeometryData {
         text: String,
         #[serde(default, skip_serializing_if = "is_false")]
         baseline: bool,
+    },
+    LinearDimension {
+        start: Vec3,
+        end: Vec3,
+        placement: Vec3,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plane: Option<Plane>,
+    },
+    LeaderAnnotation {
+        points: Vec<Vec3>,
+        text: String,
+    },
+    OrdinateDimension {
+        plane: Plane,
+        feature: Vec3,
+        placement: Vec3,
+        vertical: bool,
+    },
+    AngularDimension {
+        apex: Vec3,
+        first: Vec3,
+        second: Vec3,
+        placement: Vec3,
+    },
+    RadialDimension {
+        center: Vec3,
+        rim: Vec3,
+        label: Vec3,
+        diameter: bool,
     },
     Plane {
         plane: Plane,
@@ -153,6 +185,72 @@ impl GeometryData {
                 crate::PlanarText::new(*origin, *right, *up, text)?.with_baseline(*baseline)?;
                 Ok(())
             }
+            Self::LinearDimension {
+                start,
+                end,
+                placement,
+                plane,
+            } => {
+                valid_point(*start)?;
+                valid_point(*end)?;
+                valid_point(*placement)?;
+                if let Some(frame) = plane {
+                    valid_plane(frame)?;
+                }
+                linear_dimension(*start, *end, *placement, *plane).map_err(str::to_string)?;
+                Ok(())
+            }
+            Self::LeaderAnnotation { points, text } => {
+                for point in points {
+                    valid_point(*point)?;
+                }
+                LeaderAnnotation::new(points.clone(), text)?;
+                Ok(())
+            }
+            Self::OrdinateDimension {
+                plane,
+                feature,
+                placement,
+                vertical,
+            } => {
+                valid_plane(plane)?;
+                valid_point(*feature)?;
+                valid_point(*placement)?;
+                ordinate_dimension(*plane, *feature, *placement, *vertical)?;
+                Ok(())
+            }
+            Self::AngularDimension {
+                apex,
+                first,
+                second,
+                placement,
+            } => {
+                for point in [*apex, *first, *second, *placement] {
+                    valid_point(point)?;
+                }
+                AngularDimension::new(*apex, *first, *second, *placement)?;
+                Ok(())
+            }
+            Self::RadialDimension {
+                center,
+                rim,
+                label,
+                diameter,
+            } => {
+                valid_point(*center)?;
+                valid_point(*rim)?;
+                valid_point(*label)?;
+                let dimension = RadialDimension {
+                    center: *center,
+                    rim: *rim,
+                    label: *label,
+                    diameter: *diameter,
+                };
+                if !dimension.is_valid() {
+                    return Err("Geometry radial dimension must have a nonzero radius.".into());
+                }
+                Ok(())
+            }
             Self::Plane { plane } => valid_plane(plane),
             Self::Curve { curve } => valid_curve(curve),
             Self::Mesh { mesh } => {
@@ -212,6 +310,44 @@ impl GeometryData {
                 text: text.into(),
                 baseline,
             }),
+            Self::LinearDimension {
+                start,
+                end,
+                placement,
+                plane,
+            } => linear_dimension(start, end, placement, plane)
+                .map(Value::AlignedDimension)
+                .unwrap_or(Value::Null),
+            Self::LeaderAnnotation { points, text } => LeaderAnnotation::new(points, &text)
+                .map(Value::LeaderAnnotation)
+                .unwrap_or(Value::Null),
+            Self::OrdinateDimension {
+                plane,
+                feature,
+                placement,
+                vertical,
+            } => ordinate_dimension(plane, feature, placement, vertical)
+                .map(Value::OrdinateDimension)
+                .unwrap_or(Value::Null),
+            Self::AngularDimension {
+                apex,
+                first,
+                second,
+                placement,
+            } => AngularDimension::new(apex, first, second, placement)
+                .map(Value::AngularDimension)
+                .unwrap_or(Value::Null),
+            Self::RadialDimension {
+                center,
+                rim,
+                label,
+                diameter,
+            } => Value::RadialDimension(RadialDimension {
+                center,
+                rim,
+                label,
+                diameter,
+            }),
             Self::Plane { plane } => Value::Plane(plane),
             Self::Curve { curve } => Value::Curve(Arc::new(curve)),
             Self::Mesh { mut mesh } => {
@@ -227,6 +363,34 @@ impl GeometryData {
                     .collect(),
             ),
         }
+    }
+}
+
+fn ordinate_dimension(
+    plane: Plane,
+    feature: Vec3,
+    placement: Vec3,
+    vertical: bool,
+) -> Result<OrdinateDimension, &'static str> {
+    let axis = if vertical {
+        DimensionAxis::Vertical
+    } else {
+        DimensionAxis::Horizontal
+    };
+    OrdinateDimension::new(plane, axis, feature, placement)
+}
+
+fn linear_dimension(
+    start: Vec3,
+    end: Vec3,
+    placement: Vec3,
+    plane: Option<Plane>,
+) -> Result<AlignedDimension, &'static str> {
+    match plane {
+        Some(plane) => {
+            AlignedDimension::in_plane(start, end, placement, plane, DimensionAxis::Horizontal)
+        }
+        None => AlignedDimension::new(start, end, placement),
     }
 }
 

@@ -22,6 +22,37 @@ fn mesh_out() -> Vec<PortSpec> {
     vec![PortSpec::item("mesh", ValueKind::Mesh)]
 }
 
+fn hatch_line_inputs() -> Vec<PortSpec> {
+    vec![
+        PortSpec::list("boundaries", ValueKind::Curve),
+        PortSpec::item_default("spacing", ValueKind::Number, Value::Number(1.0)),
+        PortSpec::item_default("angle", ValueKind::Number, Value::Number(45.0)),
+        world_xy_default(),
+        segments_default(64.0),
+    ]
+}
+
+fn evaluate_hatch_lines(inputs: &[Value], cross: bool) -> Result<Vec<Value>, String> {
+    let boundaries = util::curves(inputs, 0, "boundaries")?;
+    let spacing = util::finite(inputs, 1, "spacing")?;
+    let angle = util::finite(inputs, 2, "angle")?
+        .rem_euclid(360.0)
+        .to_radians();
+    let plane = util::plane(inputs, 3, "plane")?;
+    let segments = util::segments(inputs, 4, "segments", 3)?;
+    let lines = if cross {
+        ops::planar_cross_hatch_lines(&boundaries, spacing, angle, plane, segments)?
+    } else {
+        ops::planar_hatch_lines(&boundaries, spacing, angle, plane, segments)?
+    };
+    Ok(vec![Value::List(
+        lines
+            .into_iter()
+            .map(|line| Value::Curve(Arc::new(line)))
+            .collect(),
+    )])
+}
+
 fn point_grid_inputs(points: &'static str) -> Vec<PortSpec> {
     vec![
         PortSpec::list(points, ValueKind::Vector),
@@ -324,6 +355,45 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
                 let meshes = ops::planar_regions(&boundaries, segments)?;
                 Ok(vec![Value::List(
                     meshes
+                        .into_iter()
+                        .map(|mesh| Value::Mesh(Arc::new(mesh)))
+                        .collect(),
+                )])
+            },
+        }),
+        Arc::new(FnComponent {
+            type_name: "planar_hatch_lines",
+            label: "Planar Line Hatch",
+            category: "Surface",
+            inputs: hatch_line_inputs,
+            outputs: || vec![PortSpec::list("lines", ValueKind::Curve)],
+            eval: |inputs, _| evaluate_hatch_lines(inputs, false),
+        }),
+        Arc::new(FnComponent {
+            type_name: "planar_hatch_cross",
+            label: "Planar Crosshatch",
+            category: "Surface",
+            inputs: hatch_line_inputs,
+            outputs: || vec![PortSpec::list("lines", ValueKind::Curve)],
+            eval: |inputs, _| evaluate_hatch_lines(inputs, true),
+        }),
+        Arc::new(FnComponent {
+            type_name: "planar_hatch_solid",
+            label: "Solid Planar Hatch",
+            category: "Surface",
+            inputs: || {
+                vec![
+                    PortSpec::list("boundaries", ValueKind::Curve),
+                    segments_default(64.0),
+                ]
+            },
+            outputs: || vec![PortSpec::list("fills", ValueKind::Mesh)],
+            eval: |inputs, _| {
+                let boundaries = util::curves(inputs, 0, "boundaries")?;
+                let segments = util::segments(inputs, 1, "segments", 3)?;
+                let fills = ops::planar_hatch_solid(&boundaries, segments)?;
+                Ok(vec![Value::List(
+                    fills
                         .into_iter()
                         .map(|mesh| Value::Mesh(Arc::new(mesh)))
                         .collect(),

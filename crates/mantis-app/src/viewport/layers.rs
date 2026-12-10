@@ -170,6 +170,7 @@ pub(crate) fn contains_geometry(value: &Value, depth: usize) -> bool {
         | Value::AlignedDimension(_)
         | Value::RadialDimension(_)
         | Value::AngularDimension(_)
+        | Value::OrdinateDimension(_)
         | Value::LeaderAnnotation(_)
         | Value::PlanarText(_) => true,
         Value::List(items) if depth < 8 => {

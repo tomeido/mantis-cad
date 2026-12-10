@@ -1,20 +1,130 @@
-//! ASCII DXF export for model-space points and curves.
+//! ASCII DXF export for model-space geometry.
 
-use super::{object_plane, DxfEntity, DxfGeometry, DxfText, MAX_DXF_BYTES, MAX_ENTITIES};
-use crate::{Curve, Vec3};
+#[path = "dxf_export/dimension.rs"]
+mod dimension;
+use dimension::{BlockRecord, DimensionPicture};
+
+use super::{
+    object_plane, DxfEntity, DxfGeometry, DxfLeader, DxfText, HATCH_LOOP_EXTERNAL,
+    HATCH_LOOP_OUTERMOST, HATCH_LOOP_POLYLINE, MAX_DXF_BYTES, MAX_ENTITIES,
+};
+use crate::{ops, solid, Curve, Mesh, Vec3};
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
 use std::fmt::{Display, Write as _};
 
-/// Write points, curves, and plain text in millimeters with their model layers.
+/// A planar mesh with a closed perimeter can be represented as a solid hatch.
+pub fn can_export_solid_hatch(mesh: &Mesh) -> bool {
+    solid_hatch_regions(mesh).is_ok()
+}
+
+struct SolidHatchRegion {
+    normal: Vec3,
+    elevation: f64,
+    outer: usize,
+    rings: Vec<Vec<[f64; 2]>>,
+}
+
+fn solid_hatch_regions(mesh: &Mesh) -> Result<Vec<SolidHatchRegion>, String> {
+    if mesh.indices.is_empty() || !ops::points_are_planar(&mesh.positions) {
+        return Err("DXF solid hatch export needs a planar mesh.".into());
+    }
+    let topology = solid::check_mesh_topology(mesh, 1e-7)?;
+    if topology.boundary_edges == 0 || topology.has_integrity_issues() {
+        return Err("DXF solid hatch export needs valid faces with a closed perimeter.".into());
+    }
+    let parts = solid::split_disjoint_mesh(mesh, 1e-7)?;
+    if parts.is_empty() || parts.len() > MAX_ENTITIES {
+        return Err("DXF solid hatch has an unsupported number of filled regions.".into());
+    }
+    parts.iter().map(solid_hatch_region).collect()
+}
+
+fn solid_hatch_region(part: &Mesh) -> Result<SolidHatchRegion, String> {
+    let boundaries = solid::mesh_border(part, 1e-7)?;
+    let filled_area: f64 = ops::planar_hatch_solid(&boundaries, 3)?
+        .iter()
+        .map(Mesh::area)
+        .sum();
+    let mesh_area = part.area();
+    if !mesh_area.is_finite() || (filled_area - mesh_area).abs() > filled_area * 1e-8 {
+        return Err("DXF hatch boundaries do not enclose the mesh's planar faces.".into());
+    }
+    let areas = boundaries
+        .iter()
+        .map(|curve| curve.area_properties().map(|(area, _)| area))
+        .collect::<Result<Vec<_>, _>>()?;
+    let outer = areas
+        .iter()
+        .enumerate()
+        .max_by(|(_, a), (_, b)| a.total_cmp(b))
+        .map(|(index, _)| index)
+        .ok_or("DXF solid hatch needs a closed boundary.")?;
+    let triangle = part
+        .indices
+        .first()
+        .ok_or("DXF hatch has no planar faces.")?;
+    let [a, b, c] = triangle.map(|id| part.positions[id as usize]);
+    let plane = object_plane((b - a).cross(c - a))?;
+    let normal = plane.normal();
+    let elevation = a.dot(normal);
+    let rings = boundaries
+        .into_iter()
+        .map(|boundary| {
+            let Curve::Polyline {
+                points,
+                closed: true,
+            } = boundary
+            else {
+                return Err("DXF hatch export needs closed polygon boundaries.".into());
+            };
+            points
+                .into_iter()
+                .map(|point| {
+                    let x = point.dot(plane.x_axis);
+                    let y = point.dot(plane.y_axis);
+                    if x.abs() <= 1e12 && y.abs() <= 1e12 {
+                        Ok([x, y])
+                    } else {
+                        Err("DXF hatch boundary exceeds the supported coordinate range.".into())
+                    }
+                })
+                .collect::<Result<Vec<[f64; 2]>, String>>()
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if elevation.abs() > 1e12 {
+        return Err("DXF hatch elevation exceeds the supported coordinate range.".into());
+    }
+    Ok(SolidHatchRegion {
+        normal,
+        elevation,
+        outer,
+        rings,
+    })
+}
+
+/// Write model-space drawing geometry and annotations in millimeters.
 pub fn write_ascii(entities: &[DxfEntity]) -> Result<String, String> {
     if entities.is_empty() || entities.len() > MAX_ENTITIES {
         return Err("DXF export needs between 1 and 10,000 drawing objects.".into());
     }
     let layers = layer_names(entities);
+    let dimensions = entities
+        .iter()
+        .filter_map(|entity| match &entity.geometry {
+            DxfGeometry::LinearDimension(dimension) => Some(DimensionPicture::Linear(dimension)),
+            DxfGeometry::RadialDimension(dimension) => Some(DimensionPicture::Radial(dimension)),
+            DxfGeometry::AngularDimension(dimension) => Some(DimensionPicture::Angular(dimension)),
+            DxfGeometry::OrdinateDimension(dimension) => {
+                Some(DimensionPicture::Ordinate(dimension))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
     let mut writer = Writer {
         text: String::new(),
         handle: 0x10000,
+        owner: None,
     };
     writer.group(0, "SECTION");
     writer.group(2, "HEADER");
@@ -47,9 +157,22 @@ pub fn write_ascii(entities: &[DxfEntity]) -> Result<String, String> {
         writer.group(6, "Continuous");
     }
     writer.group(0, "ENDTAB");
+    let mut blocks = Vec::new();
+    if !dimensions.is_empty() {
+        blocks.push(BlockRecord::new(&mut writer, "*Model_Space"));
+        blocks.push(BlockRecord::new(&mut writer, "*Paper_Space"));
+        for i in 1..=dimensions.len() {
+            blocks.push(BlockRecord::new(&mut writer, format!("*D{i}")));
+        }
+        writer.block_record_table(&blocks);
+    }
     writer.group(0, "ENDSEC");
+    if !blocks.is_empty() {
+        writer.write_blocks(&blocks, &dimensions)?;
+    }
     writer.group(0, "SECTION");
     writer.group(2, "ENTITIES");
+    let mut dimension_block = 2;
     for entity in entities {
         let layer = &layers[&entity.layer];
         match &entity.geometry {
@@ -58,8 +181,30 @@ pub fn write_ascii(entities: &[DxfEntity]) -> Result<String, String> {
                 writer.point(10, *point)?;
             }
             DxfGeometry::Curve(curve) => writer.curve(layer, curve)?,
-            DxfGeometry::MultilineText(text) => writer.multiline_text(layer, text)?,
+            DxfGeometry::MultilineText(text) => writer.multiline_text(layer, text, 1)?,
+            DxfGeometry::Leader(leader) => writer.leader(layer, leader)?,
+            DxfGeometry::SolidHatch(meshes) => {
+                for mesh in meshes {
+                    writer.solid_hatch(layer, mesh)?;
+                }
+            }
             DxfGeometry::SingleLineText(text) => writer.single_line_text(layer, text)?,
+            DxfGeometry::LinearDimension(dimension) => {
+                writer.linear_dimension(layer, dimension, &blocks[dimension_block])?;
+                dimension_block += 1;
+            }
+            DxfGeometry::RadialDimension(dimension) => {
+                writer.radial_dimension(layer, dimension, &blocks[dimension_block])?;
+                dimension_block += 1;
+            }
+            DxfGeometry::AngularDimension(dimension) => {
+                writer.angular_dimension(layer, dimension, &blocks[dimension_block])?;
+                dimension_block += 1;
+            }
+            DxfGeometry::OrdinateDimension(dimension) => {
+                writer.ordinate_dimension(layer, dimension, &blocks[dimension_block])?;
+                dimension_block += 1;
+            }
         }
         if writer.text.len() > MAX_DXF_BYTES {
             return Err("DXF file exceeds 32 MiB.".into());
@@ -105,6 +250,7 @@ fn layer_names(entities: &[DxfEntity]) -> BTreeMap<String, String> {
 struct Writer {
     text: String,
     handle: usize,
+    owner: Option<usize>,
 }
 
 impl Writer {
@@ -125,14 +271,54 @@ impl Writer {
         Ok(())
     }
 
+    fn take_handle(&mut self) -> usize {
+        let handle = self.handle;
+        self.handle += 1;
+        handle
+    }
+
     fn entity(&mut self, kind: &str, layer: &str, subclass: &str) {
         self.group(0, kind);
-        let handle = self.handle;
+        let handle = self.take_handle();
         self.group(5, format_args!("{handle:X}"));
-        self.handle += 1;
+        if let Some(owner) = self.owner {
+            self.group(330, format_args!("{owner:X}"));
+        }
         self.group(100, "AcDbEntity");
         self.group(8, layer);
         self.group(100, subclass);
+    }
+
+    fn solid_hatch(&mut self, layer: &str, mesh: &Mesh) -> Result<(), String> {
+        for region in solid_hatch_regions(mesh)? {
+            self.entity("HATCH", layer, "AcDbHatch");
+            self.point(10, Vec3::new(0.0, 0.0, region.elevation))?;
+            self.point(210, region.normal)?;
+            self.group(2, "SOLID");
+            self.group(70, 1);
+            self.group(71, 0);
+            self.group(91, region.rings.len());
+            for (index, ring) in region.rings.iter().enumerate() {
+                let flags = if index == region.outer {
+                    HATCH_LOOP_EXTERNAL
+                } else {
+                    HATCH_LOOP_OUTERMOST
+                };
+                self.group(92, flags | HATCH_LOOP_POLYLINE);
+                self.group(72, 0);
+                self.group(73, 1);
+                self.group(93, ring.len());
+                for [x, y] in ring {
+                    self.group(10, x);
+                    self.group(20, y);
+                }
+                self.group(97, 0);
+            }
+            self.group(75, 0);
+            self.group(76, 1);
+            self.group(98, 0);
+        }
+        Ok(())
     }
 
     fn single_line_text(&mut self, layer: &str, annotation: &DxfText) -> Result<(), String> {
@@ -174,7 +360,48 @@ impl Writer {
         Ok(())
     }
 
-    fn multiline_text(&mut self, layer: &str, annotation: &DxfText) -> Result<(), String> {
+    fn leader(&mut self, layer: &str, leader: &DxfLeader) -> Result<(), String> {
+        if !leader.valid_annotation() {
+            return Err("A DXF leader needs distinct vertices and one line of plain text.".into());
+        }
+        let last = leader.points[leader.points.len() - 1];
+        let previous = leader.points[leader.points.len() - 2];
+        let height = (last.distance(previous) * 0.15).clamp(1e-8, 5.0);
+        let extends_right = last.x >= previous.x;
+        let gap = Vec3::X * height * if extends_right { 0.3 } else { -0.3 };
+        let text = DxfText {
+            origin: last + gap,
+            right: Vec3::X * height,
+            up: Vec3::Y * height,
+            text: leader.text.clone(),
+        };
+        self.entity("LEADER", layer, "AcDbLeader");
+        let annotation_handle = self.handle;
+        self.group(3, "Standard");
+        self.group(71, 1);
+        self.group(72, 0);
+        self.group(73, 0);
+        self.group(74, u8::from(extends_right));
+        self.group(75, 0);
+        self.group(40, height);
+        self.group(41, height * text.text.chars().count() as f64 * 0.6);
+        self.group(76, leader.points.len());
+        for point in &leader.points {
+            self.point(10, *point)?;
+        }
+        self.group(340, format_args!("{annotation_handle:X}"));
+        self.point(210, Vec3::Z)?;
+        self.point(211, Vec3::X)?;
+        self.point(213, -gap)?;
+        self.multiline_text(layer, &text, if extends_right { 4 } else { 6 })
+    }
+
+    fn multiline_text(
+        &mut self,
+        layer: &str,
+        annotation: &DxfText,
+        attachment: u8,
+    ) -> Result<(), String> {
         if !annotation.can_export_multiline() {
             return Err(
                 "DXF multiline text needs perpendicular axes at the same model scale.".into(),
@@ -184,7 +411,7 @@ impl Writer {
         self.point(10, annotation.origin)?;
         self.group(40, annotation.up.length());
         self.group(41, 0);
-        self.group(71, 1);
+        self.group(71, attachment);
         self.group(72, 1);
         let direction = annotation.right.normalized();
         let normal = direction.cross(annotation.up.normalized());
@@ -254,6 +481,25 @@ impl Writer {
                     return Err(
                         "Cannot export a DXF spline with invalid control points or knots.".into(),
                     );
+                }
+                if let Some((center, x, y)) = spline.exact_ellipse_axes() {
+                    // Diagonalize the Gram matrix of the conjugate radii to
+                    // recover orthogonal principal axes, including after shear.
+                    let angle = 0.5 * (2.0 * x.dot(y)).atan2(x.length_sq() - y.length_sq());
+                    let (sin, cos) = angle.sin_cos();
+                    let major = x * cos + y * sin;
+                    let minor = y * cos - x * sin;
+                    let ratio = (minor.length() / major.length()).min(1.0);
+                    if ratio >= 1e-6 {
+                        self.entity("ELLIPSE", layer, "AcDbEllipse");
+                        self.point(10, center)?;
+                        self.point(11, major)?;
+                        self.point(210, x.cross(y).normalized())?;
+                        self.group(40, ratio);
+                        self.group(41, 0.0);
+                        self.group(42, TAU);
+                        return Ok(());
+                    }
                 }
                 let rational = spline.weights.iter().any(|weight| *weight != 1.0);
                 self.entity("SPLINE", layer, "AcDbSpline");
@@ -369,6 +615,96 @@ mod tests {
     use crate::{dxf::read_ascii, NurbsCurve, Plane};
 
     #[test]
+    fn dxf_export_round_trips_a_solid_hatch_with_a_tilted_hole() {
+        let plane =
+            crate::Plane::from_normal(Vec3::new(12.0, 5.0, 28.0), Vec3::new(1.0, -2.0, 3.0));
+        let rectangle = |x: f64, y: f64, width: f64, height: f64| Curve::Polyline {
+            points: [
+                (x, y),
+                (x + width, y),
+                (x + width, y + height),
+                (x, y + height),
+            ]
+            .into_iter()
+            .map(|(u, v)| plane.point_at(u, v))
+            .collect(),
+            closed: true,
+        };
+        let meshes = ops::planar_hatch_solid(
+            &[
+                rectangle(0.0, 0.0, 10.0, 8.0),
+                rectangle(3.0, 2.0, 4.0, 4.0),
+            ],
+            32,
+        )
+        .unwrap();
+        assert_eq!(meshes.len(), 1);
+        assert!(can_export_solid_hatch(&meshes[0]));
+        let dxf = write_ascii(&[DxfEntity {
+            layer: "Section Fill".into(),
+            geometry: DxfGeometry::SolidHatch(meshes),
+        }])
+        .unwrap();
+        assert!(dxf.contains("0\nHATCH\n") && dxf.contains("91\n2\n"));
+        assert!(dxf.contains("92\n3\n") && dxf.contains("92\n18\n"));
+        let drawing = super::super::read_ascii(dxf.as_bytes()).unwrap();
+        let [entity] = drawing.entities.as_slice() else {
+            panic!("expected one HATCH");
+        };
+        assert_eq!(entity.layer, "Section Fill");
+        let DxfGeometry::SolidHatch(fills) = &entity.geometry else {
+            panic!("expected a solid fill");
+        };
+        let [fill] = fills.as_slice() else {
+            panic!("expected a filled region with one hole");
+        };
+        assert!((fill.area() - 64.0).abs() < 1e-8, "area {}", fill.area());
+        assert!(fill
+            .positions
+            .iter()
+            .all(|&p| (p - plane.origin).dot(plane.normal()).abs() < 1e-9));
+        assert!(!can_export_solid_hatch(&Mesh::box_mesh(
+            &plane, 2.0, 3.0, 4.0
+        )));
+    }
+
+    #[test]
+    fn dxf_export_rejects_fills_with_too_many_boundary_loops_during_selection() {
+        let columns = 65_u32;
+        let rows = 3_u32;
+        let vertex = |x, y| y * (columns + 1) + x;
+        let mut mesh = Mesh::new();
+        for y in 0..=rows {
+            for x in 0..=columns {
+                mesh.positions
+                    .push(Vec3::new(f64::from(x), f64::from(y), 0.0));
+            }
+        }
+        for y in 0..rows {
+            for x in 0..columns {
+                if y == 1 && x % 2 == 1 {
+                    continue;
+                }
+                let [a, b, c, d] = [
+                    vertex(x, y),
+                    vertex(x + 1, y),
+                    vertex(x + 1, y + 1),
+                    vertex(x, y + 1),
+                ];
+                mesh.indices.extend([[a, b, c], [a, c, d]]);
+            }
+        }
+        mesh.recompute_normals();
+        assert!(!solid::check_mesh_topology(&mesh, 1e-7)
+            .unwrap()
+            .has_integrity_issues());
+        assert!(!can_export_solid_hatch(&mesh));
+        assert!(
+            matches!(solid_hatch_regions(&mesh), Err(error) if error.contains("1 to 32 boundaries"))
+        );
+    }
+
+    #[test]
     fn dxf_export_round_trips_reversed_tilted_arc_and_layers() {
         let plane = Plane {
             origin: Vec3::new(1.0, 2.0, 3.0),
@@ -420,6 +756,292 @@ mod tests {
             panic!("expected polyline")
         };
         assert_eq!(imported_ring, &ring);
+    }
+
+    #[test]
+    fn dxf_export_writes_editable_dimensions_with_anonymous_pictures() {
+        use crate::{dxf::DxfLinearDimension, Plane};
+        let dimension = DxfLinearDimension {
+            start: Vec3::new(2.0, 0.0, 0.0),
+            end: Vec3::new(2.0, 3.0, 4.0),
+            placement: Vec3::new(2.0, -2.0, 2.0),
+            plane: Some(Plane {
+                origin: Vec3::new(2.0, -2.0, 2.0),
+                x_axis: Vec3::Z,
+                y_axis: -Vec3::Y,
+            }),
+        };
+        let aligned = DxfLinearDimension {
+            start: Vec3::ZERO,
+            end: Vec3::new(3.0, 4.0, 0.0),
+            placement: Vec3::new(-4.0, 3.0, 0.0),
+            plane: None,
+        };
+        let output = write_ascii(&[
+            DxfEntity {
+                layer: "Draft".into(),
+                geometry: DxfGeometry::LinearDimension(dimension),
+            },
+            DxfEntity {
+                layer: "Draft".into(),
+                geometry: DxfGeometry::LinearDimension(aligned),
+            },
+        ])
+        .unwrap();
+        assert!(output.contains(
+            "0
+BLOCK_RECORD
+"
+        ));
+        assert!(output.contains(
+            "2
+BLOCKS
+"
+        ));
+        assert_eq!(
+            output
+                .matches(
+                    "0
+ENDBLK
+"
+                )
+                .count(),
+            4
+        );
+        assert_eq!(
+            output
+                .matches(
+                    "0
+TEXT
+"
+                )
+                .count(),
+            2
+        );
+        assert_eq!(
+            output
+                .matches(
+                    "0
+DIMENSION
+"
+                )
+                .count(),
+            2
+        );
+        let drawing = crate::dxf::read_ascii(output.as_bytes()).unwrap();
+        assert_eq!(drawing.entities.len(), 2);
+        for entity in &drawing.entities {
+            assert_eq!(entity.layer, "Draft");
+        }
+        let DxfGeometry::LinearDimension(rotated) = &drawing.entities[0].geometry else {
+            panic!("missing rotated dimension");
+        };
+        assert_eq!(rotated.start, Vec3::new(2.0, 0.0, 0.0));
+        let frame = rotated.plane.unwrap();
+        assert!(frame.x_axis.distance(Vec3::Z) < 1e-12);
+        assert!((frame.x_axis.dot(rotated.end - rotated.start) - 4.0).abs() < 1e-12);
+        let DxfGeometry::LinearDimension(aligned) = &drawing.entities[1].geometry else {
+            panic!("missing aligned dimension");
+        };
+        assert_eq!(aligned.start.distance(aligned.end), 5.0);
+        assert!(aligned.plane.is_none());
+    }
+
+    #[test]
+    fn dxf_exports_a_native_leader_and_its_linked_hangul_text() {
+        let points = [
+            Vec3::new(5.0, 1.0, 1.0),
+            Vec3::new(4.0, 3.0, 2.0),
+            Vec3::new(1.0, 3.0, 2.0),
+        ];
+        let output = write_ascii(&[DxfEntity {
+            layer: "Review".into(),
+            geometry: DxfGeometry::Leader(DxfLeader {
+                points: points.to_vec(),
+                text: "검토".into(),
+            }),
+        }])
+        .unwrap();
+        let entities = output.split("0\nENTITIES\n").last().unwrap();
+        let leader = entities.split("0\nLEADER\n").nth(1).unwrap();
+        let (leader, text) = leader.split_once("0\nMTEXT\n").unwrap();
+        let text_handle = text.lines().nth(1).unwrap();
+        assert!(leader.contains(&format!("340\n{text_handle}\n")));
+        assert!(leader.contains("8\nReview\n100\nAcDbLeader\n"));
+        assert!(leader.contains("71\n1\n72\n0\n73\n0\n"));
+        assert!(leader
+            .contains("76\n3\n10\n5\n20\n1\n30\n1\n10\n4\n20\n3\n30\n2\n10\n1\n20\n3\n30\n2\n"));
+        assert!(text.contains("8\nReview\n100\nAcDbMText\n"));
+        assert!(text.contains("71\n6\n"));
+        assert!(text.contains("1\n검토\n"));
+        let drawing = crate::dxf::read_ascii(output.as_bytes()).unwrap();
+        assert_eq!(drawing.skipped, 0);
+        assert_eq!(drawing.entities.len(), 1);
+        let DxfGeometry::Leader(leader) = &drawing.entities[0].geometry else {
+            panic!("expected the linked annotation to return as one leader");
+        };
+        assert_eq!(drawing.entities[0].layer, "Review");
+        assert_eq!(leader.points, points);
+        assert_eq!(leader.text, "검토");
+    }
+
+    #[test]
+    fn dxf_export_round_trips_an_ordinate_in_a_tilted_rotated_frame() {
+        use crate::dxf::DxfOrdinateDimension;
+        let plane = Plane {
+            origin: Vec3::new(10.0, 2.0, 3.0),
+            x_axis: Vec3::Z,
+            y_axis: -Vec3::Y,
+        };
+        let feature = plane.point_at(-3.0, 2.0);
+        let placement = plane.point_at(-2.0, 6.0);
+        let input = DxfEntity {
+            layer: "Datums".into(),
+            geometry: DxfGeometry::OrdinateDimension(DxfOrdinateDimension {
+                plane,
+                feature,
+                placement,
+                vertical: false,
+                absolute_label: false,
+            }),
+        };
+        let output = write_ascii(&[input]).unwrap();
+        assert!(output.contains("100\nAcDbOrdinateDimension\n"));
+        assert!(output.contains("70\n102\n"));
+        assert!(output.contains("51\n-90\n"));
+        assert!(output.contains("1\n-3\n"));
+        let drawing = crate::dxf::read_ascii(output.as_bytes()).unwrap();
+        assert_eq!(drawing.entities.len(), 1);
+        assert_eq!(drawing.entities[0].layer, "Datums");
+        let DxfGeometry::OrdinateDimension(output) = &drawing.entities[0].geometry else {
+            panic!("expected editable ordinate");
+        };
+        assert_eq!(output.plane.origin, plane.origin);
+        assert!(output.plane.x_axis.distance(plane.x_axis) < 1e-9);
+        assert!(output.feature.distance(feature) < 1e-9);
+        assert!(output.placement.distance(placement) < 1e-9);
+        assert!(!output.vertical);
+    }
+
+    #[test]
+    fn dxf_export_round_trips_tilted_reflex_dimensions_with_an_arc_picture() {
+        use crate::dxf::DxfAngularDimension;
+
+        let apex = Vec3::new(2.0, 3.0, 4.0);
+        let first = apex + Vec3::Z * 4.0;
+        let second = apex + Vec3::Y * 5.0;
+        let placement = apex - Vec3::Y * 2.0 - Vec3::Z * 2.0;
+        let output = write_ascii(&[DxfEntity {
+            layer: "Angles".into(),
+            geometry: DxfGeometry::AngularDimension(DxfAngularDimension {
+                apex,
+                first,
+                second,
+                placement,
+                normal: Vec3::X,
+            }),
+        }])
+        .unwrap();
+        assert!(output.contains("100\nAcDb3PointAngularDimension\n"));
+        assert!(output.contains("0\nARC\n"));
+        assert!(output.contains("1\n270°\n"));
+
+        let drawing = crate::dxf::read_ascii(output.as_bytes()).unwrap();
+        assert_eq!(drawing.entities.len(), 1);
+        assert_eq!(drawing.entities[0].layer, "Angles");
+        let DxfGeometry::AngularDimension(dimension) = &drawing.entities[0].geometry else {
+            panic!("expected an editable angular dimension");
+        };
+        assert_eq!(dimension.apex, apex);
+        assert_eq!(dimension.first, first);
+        assert_eq!(dimension.second, second);
+        assert_eq!(dimension.normal, Vec3::X);
+        assert!(dimension.placement.distance(placement) < 1e-9);
+    }
+
+    #[test]
+    fn dxf_export_round_trips_diameter_and_radius_with_picture_blocks() {
+        use crate::dxf::DxfRadialDimension;
+        let center = Vec3::new(1.0, 2.0, 3.0);
+        let rim = Vec3::new(1.0, 5.0, 7.0);
+        let label = Vec3::new(1.0, 6.0, 4.0);
+        let entities = [false, true].map(|diameter| DxfEntity {
+            layer: "Circles".into(),
+            geometry: DxfGeometry::RadialDimension(DxfRadialDimension {
+                center,
+                rim,
+                label,
+                diameter,
+            }),
+        });
+        let output = write_ascii(&entities).unwrap();
+        assert!(output.contains("100\nAcDbRadialDimension\n"));
+        assert!(output.contains("100\nAcDbDiametricDimension\n"));
+        assert!(output.contains("1\nR5\n") && output.contains("1\nØ10\n"));
+        assert!(output.contains("70\n163\n") && output.contains("70\n164\n"));
+        let read = crate::dxf::read_ascii(output.as_bytes()).unwrap();
+        assert_eq!(read.entities.len(), 2);
+        for (entity, diameter) in read.entities.iter().zip([false, true]) {
+            assert_eq!(entity.layer, "Circles");
+            let DxfGeometry::RadialDimension(dimension) = &entity.geometry else {
+                panic!("expected radial or diameter dimension");
+            };
+            assert_eq!(dimension.diameter, diameter);
+            assert_eq!(dimension.center, center);
+            assert_eq!(dimension.rim, rim);
+            assert!(dimension.label.distance(label) < 1e-9);
+        }
+    }
+
+    #[test]
+    fn dxf_export_writes_an_exact_ellipse_after_an_affine_transform() {
+        let ellipse = Curve::ellipse(&Plane::world_xy(), 2.0, 7.0).transformed(&crate::Mat4([
+            [1.0, 0.0, 1.0, 0.0],
+            [0.5, 1.0, 0.2, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [9.0, -3.0, 5.0, 1.0],
+        ]));
+        let dxf = write_ascii(&[DxfEntity {
+            layer: "Ellipse profile".into(),
+            geometry: DxfGeometry::Curve(ellipse.clone()),
+        }])
+        .unwrap();
+        assert!(dxf.contains("0\nELLIPSE\n") && dxf.contains("100\nAcDbEllipse\n"));
+        assert!(!dxf.contains("0\nSPLINE\n"));
+        let drawing = read_ascii(dxf.as_bytes()).unwrap();
+        assert_eq!(drawing.entities[0].layer, "Ellipse profile");
+        let DxfGeometry::Curve(Curve::Nurbs(round_trip)) = &drawing.entities[0].geometry else {
+            panic!("expected an editable ellipse");
+        };
+        let (center, major, minor) = round_trip.exact_ellipse_axes().unwrap();
+        assert!(center.distance(Vec3::new(9.0, -3.0, 5.0)) < 1e-12);
+        assert!(major.length() > minor.length());
+        assert!(major.dot(minor).abs() < 1e-11);
+        let normal = major.cross(minor).normalized();
+        for sample in 0..=32 {
+            let point = ellipse.point_at(f64::from(sample) / 32.0) - center;
+            let u = point.dot(major) / major.length_sq();
+            let v = point.dot(minor) / minor.length_sq();
+            assert!((u * u + v * v - 1.0).abs() < 1e-10);
+            assert!(point.dot(normal).abs() < 1e-10);
+        }
+    }
+
+    #[test]
+    fn dxf_export_keeps_trimmed_and_very_thin_ellipses_as_exact_splines() {
+        let plane = Plane::world_xy();
+        let dxf = write_ascii(
+            &[
+                Curve::elliptic_arc(&plane, 7.0, 2.0, 0.0, 1.5),
+                Curve::ellipse(&plane, 7.0, 1e-6),
+            ]
+            .map(|curve| DxfEntity {
+                layer: "Profile".into(),
+                geometry: DxfGeometry::Curve(curve),
+            }),
+        )
+        .unwrap();
+        assert_eq!(dxf.matches("0\nSPLINE\n").count(), 2);
     }
 
     #[test]

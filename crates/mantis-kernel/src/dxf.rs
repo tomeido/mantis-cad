@@ -1,11 +1,13 @@
 //! ASCII DXF model-space geometry.
 
-use crate::{polycurve::PolyCurve, Curve, NurbsCurve, Plane, Vec3};
+use crate::{curve::IntersectingLines, polycurve::PolyCurve, Curve, Mesh, NurbsCurve, Plane, Vec3};
 use std::f64::consts::TAU;
 
 #[path = "dxf_export.rs"]
 mod export;
-pub use export::write_ascii;
+#[path = "dxf_leader.rs"]
+mod leader;
+pub use export::{can_export_solid_hatch, write_ascii};
 
 pub const MAX_DXF_BYTES: usize = 32 * 1024 * 1024;
 const MAX_GROUPS: usize = 1_000_000;
@@ -25,8 +27,127 @@ pub struct DxfEntity {
 pub enum DxfGeometry {
     Point(Vec3),
     Curve(Curve),
+    SolidHatch(Vec<Mesh>),
     MultilineText(DxfText),
     SingleLineText(DxfText),
+    LinearDimension(DxfLinearDimension),
+    RadialDimension(DxfRadialDimension),
+    AngularDimension(DxfAngularDimension),
+    OrdinateDimension(DxfOrdinateDimension),
+    Leader(DxfLeader),
+}
+
+pub struct DxfLeader {
+    pub points: Vec<Vec3>,
+    pub text: String,
+}
+
+impl DxfLeader {
+    pub(super) fn valid_annotation(&self) -> bool {
+        (2..=MAX_POLYLINE_VERTICES).contains(&self.points.len())
+            && self
+                .points
+                .windows(2)
+                .all(|pair| pair[0].distance(pair[1]) > 1e-9)
+            && valid_plain_text(&self.text)
+            && !self.text.contains('\n')
+    }
+}
+
+pub struct DxfOrdinateDimension {
+    pub plane: Plane,
+    pub feature: Vec3,
+    pub placement: Vec3,
+    pub vertical: bool,
+    pub absolute_label: bool,
+}
+
+impl DxfOrdinateDimension {
+    pub(super) fn axes(&self) -> (Vec3, Vec3) {
+        if self.vertical {
+            (self.plane.y_axis, self.plane.x_axis)
+        } else {
+            (self.plane.x_axis, self.plane.y_axis)
+        }
+    }
+
+    pub(super) fn is_valid(&self) -> bool {
+        let (axis, transverse) = self.axes();
+        [self.plane.origin, self.feature, self.placement]
+            .into_iter()
+            .all(|point| {
+                [point.x, point.y, point.z]
+                    .into_iter()
+                    .all(|coordinate| coordinate.abs() <= 1e12)
+            })
+            && (axis.length_sq() - 1.0).abs() <= 1e-8
+            && (transverse.length_sq() - 1.0).abs() <= 1e-8
+            && axis.dot(transverse).abs() <= 1e-8
+            && self.feature.distance(self.placement) > 1e-9
+    }
+}
+
+pub struct DxfAngularDimension {
+    pub apex: Vec3,
+    pub first: Vec3,
+    pub second: Vec3,
+    pub placement: Vec3,
+    /// DXF measures counterclockwise from the first leg around this extrusion.
+    pub normal: Vec3,
+}
+
+impl DxfAngularDimension {
+    pub(super) fn arc(&self) -> Option<Curve> {
+        let first = self.first - self.apex;
+        let second = self.second - self.apex;
+        if first.length().min(second.length()) <= 1e-9 {
+            return None;
+        }
+        let x_axis = first.normalized();
+        let end = second.normalized();
+        let normal = self.normal.normalized();
+        let y_axis = normal.cross(x_axis).normalized();
+        if y_axis == Vec3::ZERO || x_axis.dot(normal).abs().max(end.dot(normal).abs()) > 1e-8 {
+            return None;
+        }
+        let sine = end.dot(y_axis);
+        let cosine = end.dot(x_axis);
+        if sine.abs() <= 1e-10 && cosine > 0.0 {
+            return None;
+        }
+        let relative = self.placement - self.apex;
+        let radius = relative.dot(x_axis).hypot(relative.dot(y_axis));
+        if radius <= 1e-9 {
+            return None;
+        }
+        let arc = Curve::Arc {
+            plane: Plane {
+                origin: self.apex,
+                x_axis,
+                y_axis,
+            },
+            radius,
+            start_angle: 0.0,
+            end_angle: sine.atan2(cosine).rem_euclid(TAU),
+        };
+        arc.has_valid_structure().then_some(arc)
+    }
+}
+
+pub struct DxfRadialDimension {
+    pub center: Vec3,
+    pub rim: Vec3,
+    pub label: Vec3,
+    pub diameter: bool,
+}
+
+pub struct DxfLinearDimension {
+    pub start: Vec3,
+    pub end: Vec3,
+    pub placement: Vec3,
+    /// The dimension direction for a rotated measurement. Aligned lengths
+    /// follow the measured points in their own plane.
+    pub plane: Option<Plane>,
 }
 
 pub struct DxfText {
@@ -79,7 +200,7 @@ impl Group<'_> {
     }
 }
 
-/// Read editable model-space points, curves, and plain text.
+/// Read editable model-space points, curves, and supported annotations.
 /// Drawing units convert to millimeters when the header declares them.
 pub fn read_ascii(bytes: &[u8]) -> Result<DxfDrawing, String> {
     if bytes.len() > MAX_DXF_BYTES {
@@ -167,16 +288,30 @@ fn read_entities<'a>(mut groups: &'a [Group<'a>], scale: f64) -> Result<DxfDrawi
         entities: Vec::new(),
         skipped: 0,
     };
+    let total_groups = groups.len();
+    let mut leaders = leader::LeaderReferences::collect(groups, scale)?;
+    let mut entity_count = 0;
     while let Some(EntityRecord {
         entity,
         fields,
         rest,
     }) = take_entity(groups)?
     {
-        if drawing.skipped + drawing.entities.len() == MAX_ENTITIES {
+        if entity_count == MAX_ENTITIES {
             return Err("DXF exceeds 10,000 drawing entities.".into());
         }
-        let (geometry, remaining) = if entity.is(0, "POLYLINE") {
+        entity_count += 1;
+        let offset = total_groups - groups.len();
+        if leaders.claimed_text.contains(&offset) {
+            groups = rest;
+            continue;
+        }
+        let (geometry, remaining) = if entity.is(0, "LEADER") {
+            Ok((
+                leaders.leaders.remove(&offset).map(DxfGeometry::Leader),
+                rest,
+            ))
+        } else if entity.is(0, "POLYLINE") {
             read_legacy_polyline(fields, rest, scale)
         } else {
             parse_entity(&entity.value.to_ascii_uppercase(), fields, scale)
@@ -400,19 +535,9 @@ fn parse_mtext(fields: Fields<'_>, scale: f64) -> Result<Option<DxfGeometry>, St
     if fields.get(1).is_none() {
         return Err("Missing the multiline text content.".into());
     }
-    let mut encoded = String::new();
-    for group in fields.0.iter().filter(|group| matches!(group.code, 1 | 3)) {
-        if encoded.len().saturating_add(group.value.len()) > 1280 {
-            return Ok(None);
-        }
-        encoded.push_str(group.value);
-    }
-    let Some(text) = decode_mtext(&encoded) else {
+    let Some(text) = plain_mtext(fields) else {
         return Ok(None);
     };
-    if !valid_plain_text(&text) {
-        return Ok(None);
-    }
     let height = fields.scaled(40, None, scale)?;
     if height <= 1e-9 {
         return Err("Multiline text height must be positive.".into());
@@ -449,6 +574,19 @@ fn parse_mtext(fields: Fields<'_>, scale: f64) -> Result<Option<DxfGeometry>, St
     })))
 }
 
+fn plain_mtext(fields: Fields<'_>) -> Option<String> {
+    fields.get(1)?;
+    let mut encoded = String::new();
+    for group in fields.0.iter().filter(|group| matches!(group.code, 1 | 3)) {
+        if encoded.len().saturating_add(group.value.len()) > 1280 {
+            return None;
+        }
+        encoded.push_str(group.value);
+    }
+    let text = decode_mtext(&encoded)?;
+    valid_plain_text(&text).then_some(text)
+}
+
 fn decode_mtext(encoded: &str) -> Option<String> {
     let mut text = String::new();
     let mut chars = encoded.chars();
@@ -468,6 +606,229 @@ fn decode_mtext(encoded: &str) -> Option<String> {
     Some(text)
 }
 
+fn parse_dimension(fields: Fields<'_>, scale: f64) -> Result<Option<DxfGeometry>, String> {
+    let flags = fields.flags(70)?;
+    let kind = flags & 31;
+    if flags & !(31 | 32 | 64 | 128) != 0
+        || (flags & 64 != 0 && kind != 6)
+        || fields.get(1).is_some_and(|text| !matches!(text, "" | "<>"))
+    {
+        return Ok(None);
+    }
+    match kind {
+        0 | 1 if flags & 128 == 0 => parse_linear_dimension(fields, scale, kind == 0),
+        3 | 4 => parse_radial_dimension(fields, scale, kind == 3),
+        2 | 5 if flags & 128 == 0 => parse_angular_dimension(fields, scale, kind == 2),
+        6 if flags & 128 == 0 => parse_ordinate_dimension(fields, scale, flags & 64 == 0),
+        _ => Ok(None),
+    }
+}
+
+fn parse_ordinate_dimension(
+    fields: Fields<'_>,
+    scale: f64,
+    vertical: bool,
+) -> Result<Option<DxfGeometry>, String> {
+    if fields.number(53, Some(0.0))? != 0.0
+        || [10, 13, 14]
+            .into_iter()
+            .any(|group| fields.get(group).is_none() || fields.get(group + 10).is_none())
+    {
+        return Ok(None);
+    }
+    let ocs = fields.ocs()?;
+    let (sin, cos) = (-fields.number(51, Some(0.0))?.to_radians()).sin_cos();
+    let x_axis = ocs.x_axis * cos + ocs.y_axis * sin;
+    let plane = Plane {
+        origin: fields.point(10, scale)?,
+        x_axis,
+        y_axis: ocs.normal().cross(x_axis),
+    };
+    let project = |point: Vec3| {
+        let local = point - plane.origin;
+        plane.point_at(local.dot(plane.x_axis), local.dot(plane.y_axis))
+    };
+    let dimension = DxfOrdinateDimension {
+        plane,
+        feature: project(fields.point(13, scale)?),
+        placement: project(fields.point(14, scale)?),
+        vertical,
+        absolute_label: false,
+    };
+    Ok(dimension
+        .is_valid()
+        .then_some(DxfGeometry::OrdinateDimension(dimension)))
+}
+
+fn parse_angular_dimension(
+    fields: Fields<'_>,
+    scale: f64,
+    two_lines: bool,
+) -> Result<Option<DxfGeometry>, String> {
+    if fields.number(53, Some(0.0))? != 0.0 {
+        return Ok(None);
+    }
+    let mut dimension = if two_lines {
+        let Some(dimension) = parse_two_line_angle(fields, scale)? else {
+            return Ok(None);
+        };
+        dimension
+    } else {
+        DxfAngularDimension {
+            apex: fields.point(15, scale)?,
+            first: fields.point(13, scale)?,
+            second: fields.point(14, scale)?,
+            placement: fields.point(10, scale)?,
+            normal: fields.ocs()?.normal(),
+        }
+    };
+    let Some(arc) = dimension.arc() else {
+        return Ok(None);
+    };
+    // Store a point on the arc in the resolved sector for editable import.
+    dimension.placement = arc.point_at(0.5);
+    if [
+        dimension.apex,
+        dimension.first,
+        dimension.second,
+        dimension.placement,
+    ]
+    .into_iter()
+    .any(|point| {
+        [point.x, point.y, point.z]
+            .into_iter()
+            .any(|coordinate| coordinate.abs() > 1e12)
+    }) {
+        return Ok(None);
+    }
+    Ok(Some(DxfGeometry::AngularDimension(dimension)))
+}
+
+fn parse_two_line_angle(
+    fields: Fields<'_>,
+    scale: f64,
+) -> Result<Option<DxfAngularDimension>, String> {
+    if [10, 13, 14, 15, 16]
+        .into_iter()
+        .any(|group| fields.get(group).is_none() || fields.get(group + 10).is_none())
+    {
+        return Ok(None);
+    }
+    let first_line = Curve::Line {
+        a: fields.point(13, scale)?,
+        b: fields.point(14, scale)?,
+    };
+    let second_line = Curve::Line {
+        a: fields.point(15, scale)?,
+        b: fields.point(10, scale)?,
+    };
+    let Ok(lines) = IntersectingLines::new(&first_line, &second_line) else {
+        return Ok(None);
+    };
+    let plane = lines.plane();
+    let normal = plane.normal();
+    let ocs = fields.ocs()?;
+    if normal.cross(ocs.normal()).length() > 1e-8 {
+        return Ok(None);
+    }
+    let definition = fields.point(16, scale)?;
+    let on_plane = |point: Vec3| {
+        let relative = point - plane.origin;
+        relative.dot(normal).abs() <= relative.length().max(1.0) * 1e-8
+    };
+    let mut placement = ocs.point_at_3(definition.x, definition.y, definition.z);
+    if !on_plane(placement) {
+        // Some writers emit group 16 in world coordinates for tilted dimensions.
+        if !on_plane(definition) {
+            return Ok(None);
+        }
+        placement = definition;
+    }
+    let Ok([first, second]) = lines.sector_rays(placement) else {
+        return Ok(None);
+    };
+    let apex = plane.origin;
+    Ok(Some(DxfAngularDimension {
+        apex,
+        first,
+        second,
+        placement,
+        normal: (first - apex).cross(second - apex).normalized(),
+    }))
+}
+
+fn parse_radial_dimension(
+    fields: Fields<'_>,
+    scale: f64,
+    diameter: bool,
+) -> Result<Option<DxfGeometry>, String> {
+    let reference = fields.point(10, scale)?;
+    let rim = fields.point(15, scale)?;
+    let center = if diameter {
+        reference.lerp(rim, 0.5)
+    } else {
+        reference
+    };
+    let text = fields.point(11, scale)?;
+    let label = fields.ocs()?.point_at_3(text.x, text.y, text.z);
+    if center.distance(rim) <= 1e-9 || [label.x, label.y, label.z].iter().any(|c| c.abs() > 1e12) {
+        return Ok(None);
+    }
+    Ok(Some(DxfGeometry::RadialDimension(DxfRadialDimension {
+        center,
+        rim,
+        label,
+        diameter,
+    })))
+}
+
+fn parse_linear_dimension(
+    fields: Fields<'_>,
+    scale: f64,
+    rotated: bool,
+) -> Result<Option<DxfGeometry>, String> {
+    if fields.number(52, Some(0.0))? != 0.0 {
+        return Ok(None);
+    }
+    let start = fields.point(13, scale)?;
+    let end = fields.point(14, scale)?;
+    let placement = fields.point(10, scale)?;
+    let span = end - start;
+    let relative = placement - start;
+    let plane = if rotated {
+        let ocs = fields.ocs()?;
+        let radians = fields.number(50, Some(0.0))?.to_radians();
+        let (sin, cos) = radians.sin_cos();
+        let x_axis = ocs.x_axis * cos + ocs.y_axis * sin;
+        let y_axis = ocs.y_axis * cos - ocs.x_axis * sin;
+        let height = relative
+            .dot(y_axis)
+            .abs()
+            .max((placement - end).dot(y_axis).abs());
+        if span.dot(x_axis).abs() <= 1e-9 || height <= 1e-9 {
+            return Ok(None);
+        }
+        Some(Plane {
+            origin: placement,
+            x_axis,
+            y_axis,
+        })
+    } else {
+        let direction = span.normalized();
+        let height = (relative - direction * relative.dot(direction)).length();
+        if span.length() <= 1e-9 || height <= 1e-9 {
+            return Ok(None);
+        }
+        None
+    };
+    Ok(Some(DxfGeometry::LinearDimension(DxfLinearDimension {
+        start,
+        end,
+        placement,
+        plane,
+    })))
+}
+
 fn parse_entity(name: &str, fields: Fields<'_>, scale: f64) -> Result<Option<DxfGeometry>, String> {
     if fields.flags(67)? != 0 {
         return Ok(None);
@@ -476,6 +837,8 @@ fn parse_entity(name: &str, fields: Fields<'_>, scale: f64) -> Result<Option<Dxf
         "POINT" => return Ok(Some(DxfGeometry::Point(fields.point(10, scale)?))),
         "MTEXT" => return parse_mtext(fields, scale),
         "TEXT" => return parse_single_line_text(fields, scale),
+        "DIMENSION" => return parse_dimension(fields, scale),
+        "HATCH" => return parse_solid_hatch(fields, scale),
         "LINE" => {
             let a = fields.point(10, scale)?;
             let b = fields.point(11, scale)?;
@@ -509,11 +872,267 @@ fn parse_entity(name: &str, fields: Fields<'_>, scale: f64) -> Result<Option<Dxf
                 }
             }
         }
+        "ELLIPSE" => ellipse(fields, scale)?,
         "LWPOLYLINE" => lightweight_polyline(fields, scale)?,
         "SPLINE" if fields.get(10).is_some() => spline(fields, scale)?,
         _ => return Ok(None),
     };
     Ok(Some(DxfGeometry::Curve(curve)))
+}
+
+fn ellipse(fields: Fields<'_>, scale: f64) -> Result<Curve, String> {
+    let origin = fields.point(10, scale)?;
+    let major = fields.point(11, scale)?;
+    let major_radius = major.length();
+    let ratio = fields.number(40, None)?;
+    let normal = fields.ocs()?.normal();
+    let deviation = major.dot(normal);
+    if major_radius == 0.0
+        || deviation.abs() > 1e-8 * major_radius
+        || !(0.0 < ratio && ratio <= 1.0)
+    {
+        return Err(
+            "ELLIPSE needs a nonzero in-plane major axis and a minor-to-major ratio in (0, 1]."
+                .into(),
+        );
+    }
+    let x_axis = (major - normal * deviation).normalized();
+    if x_axis == Vec3::ZERO {
+        return Err("ELLIPSE major axis is below model precision.".into());
+    }
+    let plane = Plane {
+        origin,
+        x_axis,
+        y_axis: normal.cross(x_axis),
+    };
+    let first = fields.number(41, Some(0.0))?;
+    let last = fields.number(42, Some(TAU))?;
+    let delta = last - first;
+    if delta.abs() <= 1e-12 || delta.abs() > TAU + 1e-9 {
+        return Err("ELLIPSE needs a nonzero span of at most one turn.".into());
+    }
+    let start = first.rem_euclid(TAU);
+    let span = if delta.abs() >= TAU - 1e-9 {
+        TAU
+    } else {
+        delta.rem_euclid(TAU)
+    };
+    Ok(Curve::elliptic_arc(
+        &plane,
+        major_radius,
+        major_radius * ratio,
+        start,
+        start + span,
+    ))
+}
+
+const HATCH_LOOP_EXTERNAL: u32 = 1;
+const HATCH_LOOP_POLYLINE: u32 = 2;
+const HATCH_LOOP_OUTERMOST: u32 = 16;
+
+fn parse_solid_hatch(fields: Fields<'_>, scale: f64) -> Result<Option<DxfGeometry>, String> {
+    if fields.flags(70)? != 1 || fields.flags(450)? != 0 {
+        return Ok(None);
+    }
+    let included_flags = match fields.flags(75)? {
+        0 => None,
+        1 => Some(HATCH_LOOP_EXTERNAL | HATCH_LOOP_OUTERMOST),
+        2 => Some(HATCH_LOOP_EXTERNAL),
+        _ => return Ok(None),
+    };
+    let loops = fields.flags(91)? as usize;
+    if !(1..=32).contains(&loops) {
+        return Err("Solid hatch needs 1 to 32 boundary loops.".into());
+    }
+    let (header, body) = fields.0.split_at(
+        fields
+            .0
+            .iter()
+            .position(|group| group.code == 92)
+            .ok_or("Solid hatch is missing its boundary loops.")?,
+    );
+    let mut plane = Fields(header).ocs()?;
+    plane.origin = plane.normal() * Fields(header).scaled(30, Some(0.0), scale)?;
+    let end = body
+        .iter()
+        .position(|group| matches!(group.code, 75 | 76 | 78 | 98 | 450))
+        .unwrap_or(body.len());
+    let mut remaining = &body[..end];
+    let mut boundaries = Vec::with_capacity(loops);
+    let mut vertices = 0;
+
+    for _ in 0..loops {
+        let (flags, following) = remaining
+            .split_first()
+            .filter(|(flag, _)| flag.code == 92)
+            .ok_or("Solid hatch is missing a boundary path.")?;
+        let flags = Fields(std::slice::from_ref(flags)).flags(92)?;
+        let end = following
+            .iter()
+            .position(|group| group.code == 92)
+            .unwrap_or(following.len());
+        let (path, rest) = following.split_at(end);
+        remaining = rest;
+        if included_flags.is_some_and(|included| flags & included == 0) {
+            continue;
+        }
+        let polyline = flags & HATCH_LOOP_POLYLINE != 0;
+        let path = Fields(path);
+        let count = path.flags(93)? as usize;
+        let budget = 8192 - vertices;
+        let (boundary, used) = if polyline {
+            (hatch_polyline(path, count, budget, plane, scale)?, count)
+        } else {
+            let Some(points) = hatch_edge_path(path, count, budget, plane, scale)? else {
+                return Ok(None);
+            };
+            let used = points.len();
+            (
+                Curve::Polyline {
+                    points,
+                    closed: true,
+                },
+                used,
+            )
+        };
+        vertices += used;
+        boundaries.push(boundary);
+    }
+    if !remaining.is_empty() {
+        return Err("Solid hatch has more boundary paths than declared.".into());
+    }
+    if boundaries.is_empty() {
+        return Ok(None);
+    }
+    let fills = crate::ops::planar_hatch_solid(&boundaries, 64)?;
+    Ok(Some(DxfGeometry::SolidHatch(fills)))
+}
+
+fn hatch_polyline(
+    path: Fields<'_>,
+    count: usize,
+    budget: usize,
+    plane: Plane,
+    scale: f64,
+) -> Result<Curve, String> {
+    if count < 2 || count > budget || path.flags(73)? != 1 {
+        return Err(
+            "Solid hatch boundary needs a closed path with 2 or more vertices and at most 8192 total."
+                .into(),
+        );
+    }
+    let mut points = Vec::with_capacity(count);
+    let mut bulges = Vec::with_capacity(count);
+    for coords in point_records(path) {
+        if points.len() == count {
+            return Err("Solid hatch boundary vertex count does not match its declaration.".into());
+        }
+        let x = coords.scaled(10, None, scale)?;
+        let y = coords.scaled(20, None, scale)?;
+        points.push(plane.point_at(x, y));
+        bulges.push(coords.number(42, Some(0.0))?);
+    }
+    if points.len() != count {
+        return Err("Solid hatch boundary vertex count does not match its declaration.".into());
+    }
+    polyline_curve(points, bulges, true, plane.normal())
+}
+
+fn hatch_edge_path(
+    path: Fields<'_>,
+    count: usize,
+    budget: usize,
+    plane: Plane,
+    scale: f64,
+) -> Result<Option<Vec<Vec3>>, String> {
+    if count == 0 || count > budget {
+        return Err("Solid hatch exceeds its boundary edge or vertex limit.".into());
+    }
+    let Some((_, mut remaining)) = path.0.split_first().filter(|(group, _)| group.code == 93)
+    else {
+        return Err("Solid hatch edge path is missing its edge count.".into());
+    };
+    let mut points = Vec::with_capacity(count);
+    let mut previous: Option<Vec3> = None;
+    let meets = |a: Vec3, b: Vec3| {
+        let roundoff = 32.0 * f64::EPSILON * a.length().max(b.length());
+        a.distance(b) <= 1e-7 * scale.max(1.0) + roundoff
+    };
+    for _ in 0..count {
+        let (kind, following) = remaining
+            .split_first()
+            .filter(|(group, _)| group.code == 72)
+            .ok_or("Solid hatch edge count does not match its declaration.")?;
+        let end = following
+            .iter()
+            .position(|group| group.code == 72)
+            .unwrap_or(following.len());
+        let (record, rest) = following.split_at(end);
+        remaining = rest;
+        let fields = Fields(record);
+        let point = |code| {
+            Ok::<_, String>(plane.point_at(
+                fields.scaled(code, None, scale)?,
+                fields.scaled(code + 10, None, scale)?,
+            ))
+        };
+        let (edge, samples) = match Fields(std::slice::from_ref(kind)).flags(72)? {
+            1 => (
+                Curve::Line {
+                    a: point(10)?,
+                    b: point(11)?,
+                },
+                1,
+            ),
+            2 => {
+                let radius = fields.scaled(40, None, scale)?;
+                let start = fields.number(50, None)?;
+                let end = fields.number(51, None)?;
+                let difference = end - start;
+                let sweep = if difference.abs() >= 360.0 {
+                    360.0
+                } else {
+                    difference.rem_euclid(360.0)
+                };
+                let direction = match fields.number(73, None)? {
+                    0.0 => -1.0,
+                    1.0 => 1.0,
+                    _ => return Err("Solid hatch arc direction must be 0 or 1.".into()),
+                };
+                // Clockwise angles in edge records are measured clockwise
+                // from the positive OCS X axis.
+                let start_angle = direction * start.rem_euclid(360.0).to_radians();
+                let edge = Curve::Arc {
+                    plane: Plane {
+                        origin: point(10)?,
+                        ..plane
+                    },
+                    radius,
+                    start_angle,
+                    end_angle: start_angle + direction * sweep.to_radians(),
+                };
+                (edge, ((sweep * 64.0 / 360.0).ceil() as usize).max(4))
+            }
+            _ => return Ok(None),
+        };
+        if !edge.has_valid_structure() || points.len() + samples > budget {
+            return Err(
+                "Solid hatch boundary has an invalid edge or too many sampled vertices.".into(),
+            );
+        }
+        if previous.is_some_and(|end| !meets(end, edge.point_at(0.0))) {
+            return Err("Solid hatch boundary edges must meet end to end.".into());
+        }
+        points.extend((0..samples).map(|i| edge.point_at(i as f64 / samples as f64)));
+        previous = Some(edge.point_at(1.0));
+    }
+    if !remaining.is_empty() {
+        return Err("Solid hatch edge count does not match its declaration.".into());
+    }
+    if points.len() < 3 || previous.is_none_or(|end| !meets(end, points[0])) {
+        return Err("Solid hatch boundary edges must form a closed loop.".into());
+    }
+    Ok(Some(points))
 }
 
 fn lightweight_polyline(fields: Fields<'_>, scale: f64) -> Result<Curve, String> {
@@ -755,6 +1374,182 @@ mod tests {
     }
 
     #[test]
+    fn dxf_imports_exact_tilted_full_and_trimmed_ellipses() {
+        let ellipse = |name, start: f64, end: f64| {
+            format!("0\nELLIPSE\n8\n{name}\n10\n1\n20\n2\n30\n3\n11\n0\n21\n0\n31\n4\n210\n0\n220\n1\n230\n0\n40\n0.5\n41\n{start}\n42\n{end}\n")
+        };
+        let whole = ellipse("Profile", 0.0, TAU);
+        let trimmed = ellipse("Segment", 3.0 * TAU / 4.0, TAU / 4.0);
+        let input = drawing(1, &(whole + &trimmed));
+        let result = read_ascii(input.as_bytes()).unwrap();
+        assert_eq!(result.skipped, 0);
+        let [full, partial] = result.entities.as_slice() else {
+            panic!("expected both ELLIPSE entities");
+        };
+        assert_eq!(full.layer, "Profile");
+        assert_eq!(partial.layer, "Segment");
+        let (DxfGeometry::Curve(full), DxfGeometry::Curve(partial)) =
+            (&full.geometry, &partial.geometry)
+        else {
+            panic!("expected editable curves");
+        };
+        assert!(full.is_closed());
+        assert!(!partial.is_closed());
+        assert!(
+            (full.area_properties().unwrap().0 - std::f64::consts::PI * 101.6 * 50.8).abs() < 1e-8
+        );
+        assert!(partial.point_at(0.0).distance(Vec3::new(-25.4, 50.8, 76.2)) < 1e-9);
+        assert!(partial.point_at(0.5).distance(Vec3::new(25.4, 50.8, 177.8)) < 1e-9);
+        assert!(partial.point_at(1.0).distance(Vec3::new(76.2, 50.8, 76.2)) < 1e-9);
+        let Curve::Nurbs(spline) = partial else {
+            panic!("expected an exact rational conic segment");
+        };
+        assert_eq!(spline.degree, 2);
+        assert!(spline.weights.iter().any(|weight| *weight < 1.0));
+        let invalid_ratio = input.replacen("40\n0.5", "40\n1.2", 1);
+        assert!(
+            matches!(read_ascii(invalid_ratio.as_bytes()), Err(error) if error.contains("minor-to-major ratio"))
+        );
+    }
+
+    #[test]
+    fn solid_hatch_import_preserves_holes_elevation_and_drawing_units() {
+        let input = concat!(
+            "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n1\n0\nENDSEC\n",
+            "0\nSECTION\n2\nENTITIES\n0\nHATCH\n8\nFloors\n",
+            "10\n0\n20\n0\n30\n2\n210\n0\n220\n1\n230\n0\n2\nSOLID\n70\n1\n71\n0\n91\n2\n",
+            "92\n3\n72\n0\n73\n1\n93\n4\n10\n0\n20\n0\n10\n10\n20\n0\n10\n10\n20\n8\n10\n0\n20\n8\n97\n0\n",
+            "92\n2\n72\n0\n73\n1\n93\n4\n10\n3\n20\n2\n10\n7\n20\n2\n10\n7\n20\n6\n10\n3\n20\n6\n97\n0\n",
+            "75\n0\n76\n1\n98\n0\n0\nENDSEC\n0\nEOF\n",
+        );
+        let parsed = read_ascii(input.as_bytes()).unwrap();
+        assert_eq!(parsed.skipped, 0);
+        let [entity] = parsed.entities.as_slice() else {
+            panic!("expected one HATCH");
+        };
+        assert_eq!(entity.layer, "Floors");
+        let DxfGeometry::SolidHatch(fills) = &entity.geometry else {
+            panic!("expected a solid fill");
+        };
+        let [mesh] = fills.as_slice() else {
+            panic!("expected a filled region with a hole");
+        };
+        assert!((mesh.area() - 64.0 * 25.4f64.powi(2)).abs() < 1e-8);
+        assert!(mesh.positions.iter().all(|p| (p.y - 50.8).abs() < 1e-9));
+        let malformed = input.replacen("93\n4", "93\n5", 1);
+        assert!(read_ascii(malformed.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn solid_hatch_import_uses_bulged_paths_and_skips_patterned_entities() {
+        let input = concat!(
+            "0\nSECTION\n2\nENTITIES\n",
+            "0\nHATCH\n8\nBent\n10\n0\n20\n0\n30\n0\n2\nSOLID\n70\n1\n91\n1\n",
+            "92\n3\n72\n1\n73\n1\n93\n2\n10\n-3\n20\n0\n42\n1\n10\n3\n20\n0\n42\n1\n97\n0\n75\n0\n76\n1\n98\n0\n",
+            "0\nPOINT\n10\n0\n20\n0\n0\nENDSEC\n0\nEOF\n",
+        );
+        let drawing = read_ascii(input.as_bytes()).unwrap();
+        let DxfGeometry::SolidHatch(fills) = &drawing.entities[0].geometry else {
+            panic!("expected a filled circle with a bulged boundary");
+        };
+        assert!((fills[0].area() - 9.0 * std::f64::consts::PI).abs() < 0.05);
+        let patterned = input.replacen("2\nSOLID\n70\n1", "2\nANSI31\n70\n0", 1);
+        let drawing = read_ascii(patterned.as_bytes()).unwrap();
+        assert_eq!(drawing.skipped, 1);
+        assert_eq!(drawing.entities.len(), 1);
+        assert!(matches!(
+            drawing.entities[0].geometry,
+            DxfGeometry::Point(_)
+        ));
+    }
+
+    #[test]
+    fn solid_hatch_imports_normal_outer_and_ignore_island_styles() {
+        let rectangle = |flags, lo, hi| {
+            format!("92\n{flags}\n72\n0\n73\n1\n93\n4\n10\n{lo}\n20\n{lo}\n10\n{hi}\n20\n{lo}\n10\n{hi}\n20\n{hi}\n10\n{lo}\n20\n{hi}\n97\n0\n")
+        };
+        let exterior = rectangle(3, 0, 10);
+        let hole = rectangle(18, 2, 8);
+        let island = rectangle(2, 4, 6);
+        for (style, area, regions) in [(0, 68.0, 2), (1, 64.0, 1), (2, 100.0, 1)] {
+            let input = drawing(4, &format!(
+                "0\nHATCH\n8\nFloors\n10\n0\n20\n0\n30\n3\n2\nSOLID\n70\n1\n91\n3\n{island}{exterior}{hole}75\n{style}\n76\n1\n98\n0\n"
+            ));
+            let drawing = read_ascii(input.as_bytes()).unwrap();
+            assert_eq!(drawing.skipped, 0);
+            let DxfGeometry::SolidHatch(fills) = &drawing.entities[0].geometry else {
+                panic!("expected a solid hatch");
+            };
+            assert_eq!(fills.len(), regions);
+            assert!((fills.iter().map(Mesh::area).sum::<f64>() - area).abs() < 1e-9);
+            assert!(fills
+                .iter()
+                .flat_map(|mesh| &mesh.positions)
+                .all(|point| point.z == 3.0));
+        }
+
+        let no_relevant_paths = drawing(4, &format!(
+            "0\nHATCH\n8\nFloors\n10\n0\n20\n0\n30\n3\n2\nSOLID\n70\n1\n91\n1\n{island}75\n2\n76\n1\n98\n0\n0\nPOINT\n10\n0\n20\n0\n"
+        ));
+        let drawing = read_ascii(no_relevant_paths.as_bytes()).unwrap();
+        assert_eq!(drawing.skipped, 1);
+        assert!(matches!(
+            drawing.entities.as_slice(),
+            [DxfEntity {
+                geometry: DxfGeometry::Point(_),
+                ..
+            }]
+        ));
+    }
+
+    #[test]
+    fn solid_hatch_imports_mixed_edges_and_a_clockwise_circular_hole() {
+        // A clockwise semicircle 180° to 0° has on-disk angles 180° to 360°.
+        let input = drawing(4, concat!(
+            "0\nHATCH\n8\nArched\n10\n0\n20\n0\n30\n2\n210\n0\n220\n1\n230\n0\n2\nSOLID\n70\n1\n91\n2\n",
+            "92\n1\n93\n2\n72\n2\n10\n0\n20\n0\n40\n6\n50\n180\n51\n360\n73\n0\n",
+            "72\n1\n10\n6\n20\n0\n11\n-6\n21\n0\n97\n0\n",
+            "92\n0\n93\n1\n72\n2\n10\n0\n20\n2\n40\n1\n50\n0\n51\n360\n73\n0\n97\n0\n",
+            "75\n0\n76\n1\n98\n0\n0\nPOINT\n10\n0\n20\n0\n",
+        ));
+        let drawing = read_ascii(input.as_bytes()).unwrap();
+        assert_eq!(drawing.skipped, 0);
+        let entity = &drawing.entities[0];
+        assert_eq!(entity.layer, "Arched");
+        let DxfGeometry::SolidHatch(fills) = &entity.geometry else {
+            panic!("expected an arched solid fill");
+        };
+        let [mesh] = fills.as_slice() else {
+            panic!("expected a filled region with a circular hole");
+        };
+        let expected = 17.0 * std::f64::consts::PI;
+        assert!((mesh.area() - expected).abs() < 0.1, "{}", mesh.area());
+        assert!(mesh
+            .positions
+            .iter()
+            .all(|point| (point.y - 2.0).abs() < 1e-9 && point.z >= -1e-9));
+
+        let wrong_count = input.replacen("93\n2", "93\n1", 1);
+        assert!(
+            matches!(read_ascii(wrong_count.as_bytes()), Err(error) if error.contains("edge count"))
+        );
+        let open_loop = input.replacen("11\n-6", "11\n-5", 1);
+        assert!(
+            matches!(read_ascii(open_loop.as_bytes()), Err(error) if error.contains("closed loop"))
+        );
+        let unsupported = input.replacen("72\n2", "72\n3", 1);
+        let drawing = read_ascii(unsupported.as_bytes()).unwrap();
+        assert_eq!(drawing.skipped, 1);
+        assert!(matches!(
+            drawing.entities.as_slice(),
+            [DxfEntity {
+                geometry: DxfGeometry::Point(_),
+                ..
+            }]
+        ));
+    }
+
+    #[test]
     fn dxf_converts_inches_and_resolves_world_and_object_coordinates() {
         let entities = "0\nPOINT\n8\nPins\n10\n1\n20\n2\n30\n3\n\
             0\nLINE\n10\n0\n20\n0\n11\n2\n21\n0\n\
@@ -823,6 +1618,198 @@ mod tests {
             drawing(4, "0\nLWPOLYLINE\n90\n5\n10\n0\n20\n0\n10\n2\n20\n0\n").as_bytes()
         )
         .is_err());
+    }
+
+    #[test]
+    fn dxf_imports_aligned_and_rotated_dimensions_at_declared_scale() {
+        let entities = concat!(
+            "0\nDIMENSION\n8\nMeasures\n70\n33\n10\n-4\n20\n3\n13\n0\n23\n0\n14\n3\n24\n4\n",
+            "0\nDIMENSION\n8\nMeasures\n70\n32\n10\n2\n20\n-2\n30\n2\n13\n2\n23\n0\n14\n2\n24\n3\n34\n4\n",
+            "210\n1\n220\n0\n230\n0\n50\n90\n1\n<>\n",
+            "0\nDIMENSION\n70\n34\n",
+            "0\nDIMENSION\n70\n32\n1\nCustom label\n",
+            "0\nDIMENSION\n70\n32\n52\n30\n",
+        );
+        let drawing = read_ascii(drawing(1, entities).as_bytes()).unwrap();
+        assert_eq!(drawing.skipped, 3);
+        assert_eq!(drawing.entities.len(), 2);
+        assert!(drawing
+            .entities
+            .iter()
+            .all(|entity| entity.layer == "Measures"));
+        let DxfGeometry::LinearDimension(aligned) = &drawing.entities[0].geometry else {
+            panic!("expected an aligned dimension");
+        };
+        assert!(aligned.plane.is_none());
+        assert!((aligned.start.distance(aligned.end) - 127.0).abs() < 1e-9);
+        let DxfGeometry::LinearDimension(rotated) = &drawing.entities[1].geometry else {
+            panic!("expected a rotated dimension");
+        };
+        let plane = rotated.plane.unwrap();
+        assert!(plane.origin.distance(Vec3::new(50.8, -50.8, 50.8)) < 1e-9);
+        assert!(plane.x_axis.distance(Vec3::Z) < 1e-9);
+        assert!(plane.normal().distance(Vec3::X) < 1e-9);
+        assert!(((rotated.end - rotated.start).dot(plane.x_axis) - 101.6).abs() < 1e-9);
+    }
+
+    #[test]
+    fn dxf_imports_attached_leaders_in_either_record_order() {
+        let file = "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n1\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n\
+            0\nMTEXT\n5\nAB\n8\nInternal label\n71\n4\n1\n검토\n\
+            0\nLEADER\n8\nReview\n73\n0\n340\nab\n10\n1\n20\n2\n30\n3\n10\n4\n20\n6\n30\n7\n10\n5\n20\n6\n30\n7\n\
+            0\nLEADER\n8\nReview\n73\n0\n340\nC2\n10\n0\n20\n0\n10\n0\n20\n2\n\
+            0\nMTEXT\n5\nC2\n71\n6\n1\n좌측\n\
+            0\nMTEXT\n5\nCD\n8\nIndependent\n10\n0\n20\n0\n40\n1\n1\nStandalone label\n\
+            0\nLEADER\n340\nD0\n10\n0\n20\n0\n10\n2\n20\n2\n\
+            0\nMTEXT\n5\nD0\n67\n1\n71\n4\n1\nPaper-space label\n\
+            0\nLEADER\n72\n1\n340\nCD\n10\n0\n20\n0\n10\n1\n20\n1\n\
+            0\nENDSEC\n0\nEOF\n";
+        let drawing = read_ascii(file.as_bytes()).unwrap();
+        assert_eq!(drawing.skipped, 3);
+        assert_eq!(drawing.entities.len(), 3);
+        let DxfGeometry::Leader(first) = &drawing.entities[0].geometry else {
+            panic!("expected first editable leader");
+        };
+        assert_eq!(drawing.entities[0].layer, "Review");
+        assert_eq!(first.text, "검토");
+        assert_eq!(first.points.len(), 3);
+        assert!(first.points[0].distance(Vec3::new(25.4, 50.8, 76.2)) < 1e-9);
+        assert!(first.points[2].distance(Vec3::new(127.0, 152.4, 177.8)) < 1e-9);
+        let DxfGeometry::Leader(second) = &drawing.entities[1].geometry else {
+            panic!("expected second editable leader");
+        };
+        assert_eq!(second.text, "좌측");
+        assert_eq!(second.points, [Vec3::ZERO, Vec3::new(0.0, 50.8, 0.0)]);
+        let DxfGeometry::MultilineText(standalone) = &drawing.entities[2].geometry else {
+            panic!("expected independent text");
+        };
+        assert_eq!(drawing.entities[2].layer, "Independent");
+        assert_eq!(standalone.text, "Standalone label");
+    }
+
+    #[test]
+    fn dxf_imports_signed_ordinates_from_world_and_tilted_datums() {
+        let file = "0\nSECTION\n2\nENTITIES\n\
+            0\nDIMENSION\n8\nDatums\n70\n102\n10\n1\n20\n2\n13\n-3\n23\n4\n14\n-1\n24\n9\n\
+            0\nDIMENSION\n8\nDatums\n70\n102\n10\n4\n20\n7\n30\n7\n13\n4\n23\n7.122142527110503\n33\n2.5295323283720013\n14\n4\n24\n12.734151821589151\n34\n1.2901278572970538\n51\n-115\n210\n-1\n220\n0\n230\n0\n\
+            0\nDIMENSION\n8\nDatums\n70\n38\n10\n2\n20\n6\n13\n5\n23\n4\n14\n9\n24\n5\n\
+            0\nDIMENSION\n70\n38\n\
+            0\nENDSEC\n0\nEOF\n";
+        let drawing = read_ascii(file.as_bytes()).unwrap();
+        assert_eq!(drawing.skipped, 1);
+        assert_eq!(drawing.entities.len(), 3);
+        for (index, (vertical, coordinate, normal)) in [
+            (false, -4.0, Vec3::Z),
+            (false, -4.0, -Vec3::X),
+            (true, -2.0, Vec3::Z),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let entity = &drawing.entities[index];
+            assert_eq!(entity.layer, "Datums");
+            let DxfGeometry::OrdinateDimension(dimension) = &entity.geometry else {
+                panic!("expected native ordinate");
+            };
+            assert_eq!(dimension.vertical, vertical);
+            assert!(dimension.plane.normal().distance(normal) < 1e-9);
+            let value = (dimension.feature - dimension.plane.origin).dot(dimension.axes().0);
+            assert!((value - coordinate).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn dxf_imports_two_line_sectors_and_tilted_arc_placement() {
+        let file = "0\nSECTION\n2\nENTITIES\n\
+            0\nDIMENSION\n8\nDraft\n70\n34\n13\n2\n23\n0\n14\n5\n24\n0\n15\n2\n25\n2\n10\n4\n20\n4\n16\n3\n26\n1\n\
+            0\nDIMENSION\n8\nDraft\n70\n34\n13\n10\n23\n20\n33\n32\n14\n10\n24\n20\n34\n35\n15\n10\n25\n22\n35\n32\n10\n10\n20\n24\n30\n34\n16\n-21\n26\n27\n36\n-10\n210\n-1\n220\n0\n230\n0\n\
+            0\nDIMENSION\n8\nDraft\n70\n34\n13\n10\n23\n20\n33\n32\n14\n10\n24\n20\n34\n35\n15\n10\n25\n22\n35\n32\n10\n10\n20\n24\n30\n34\n16\n10\n26\n21\n36\n27\n210\n-1\n220\n0\n230\n0\n\
+            0\nDIMENSION\n70\n34\n13\n2\n23\n0\n14\n5\n24\n0\n15\n2\n25\n2\n10\n5\n20\n2\n16\n3\n26\n1\n\
+            0\nENDSEC\n0\nEOF\n";
+        let drawing = read_ascii(file.as_bytes()).unwrap();
+        assert_eq!(drawing.skipped, 1);
+        assert_eq!(drawing.entities.len(), 3);
+        for (entity, angle, apex) in [
+            (0, 45.0, Vec3::ZERO),
+            (1, 135.0, Vec3::new(10.0, 20.0, 30.0)),
+            (2, 135.0, Vec3::new(10.0, 20.0, 30.0)),
+        ] {
+            let entity = &drawing.entities[entity];
+            assert_eq!(entity.layer, "Draft");
+            let DxfGeometry::AngularDimension(dimension) = &entity.geometry else {
+                panic!("expected selected dimension sector");
+            };
+            let Some(Curve::Arc {
+                end_angle, radius, ..
+            }) = dimension.arc()
+            else {
+                panic!("expected angle geometry");
+            };
+            assert!(dimension.apex.distance(apex) < 1e-9);
+            assert!((end_angle.to_degrees() - angle).abs() < 1e-9);
+            assert!((radius - 10.0_f64.sqrt()).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn dxf_imports_ordered_angular_legs_with_tilt_and_reflex_sweep() {
+        let file = "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n1\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n\
+            0\nDIMENSION\n8\nAngles\n70\n37\n10\n10\n20\n24\n30\n34\n13\n10\n23\n20\n33\n33\n14\n10\n24\n23\n34\n30\n15\n10\n25\n20\n35\n30\n210\n-1\n220\n0\n230\n0\n\
+            0\nDIMENSION\n8\nAngles\n70\n37\n10\n2\n20\n2\n13\n0\n23\n3\n14\n3\n24\n0\n15\n0\n25\n0\n\
+            0\nDIMENSION\n70\n165\n0\nENDSEC\n0\nEOF\n";
+        let drawing = read_ascii(file.as_bytes()).unwrap();
+        assert_eq!(drawing.skipped, 1);
+        assert_eq!(drawing.entities.len(), 2);
+        for (entity, degrees) in drawing.entities.iter().zip([90.0, 270.0]) {
+            assert_eq!(entity.layer, "Angles");
+            let DxfGeometry::AngularDimension(dimension) = &entity.geometry else {
+                panic!("expected a three-point angle");
+            };
+            let Some(Curve::Arc {
+                radius, end_angle, ..
+            }) = dimension.arc()
+            else {
+                panic!("expected an angular dimension arc");
+            };
+            assert!((end_angle.to_degrees() - degrees).abs() < 1e-9);
+            assert!((radius - dimension.apex.distance(dimension.placement)).abs() < 1e-9);
+        }
+        let DxfGeometry::AngularDimension(tilted) = &drawing.entities[0].geometry else {
+            unreachable!();
+        };
+        assert_eq!(tilted.normal, -Vec3::X);
+        assert!(tilted.apex.distance(Vec3::new(254.0, 508.0, 762.0)) < 1e-9);
+        assert!(tilted.placement.distance(Vec3::new(254.0, 609.6, 863.6)) < 1e-9);
+        let DxfGeometry::AngularDimension(reflex) = &drawing.entities[1].geometry else {
+            unreachable!();
+        };
+        assert!(reflex.placement.distance(Vec3::new(-50.8, -50.8, 0.0)) < 1e-9);
+    }
+
+    #[test]
+    fn dxf_imports_radial_and_diameter_dimensions_with_an_object_space_label() {
+        let entities = concat!(
+            "0\nDIMENSION\n8\nCircles\n70\n36\n10\n1\n20\n2\n30\n3\n15\n1\n25\n5\n35\n7\n",
+            "210\n1\n220\n0\n230\n0\n11\n5\n21\n2\n31\n1\n",
+            "0\nDIMENSION\n8\nCircles\n70\n163\n10\n1\n20\n-1\n30\n-1\n15\n1\n25\n5\n35\n7\n",
+            "210\n1\n220\n0\n230\n0\n11\n6\n21\n4\n31\n1\n",
+        );
+        let drawing = read_ascii(drawing(1, entities).as_bytes()).unwrap();
+        assert_eq!(drawing.skipped, 0);
+        assert_eq!(drawing.entities.len(), 2);
+        for (entity, diameter, label) in [
+            (&drawing.entities[0], false, Vec3::new(25.4, 127.0, 50.8)),
+            (&drawing.entities[1], true, Vec3::new(25.4, 152.4, 101.6)),
+        ] {
+            assert_eq!(entity.layer, "Circles");
+            let DxfGeometry::RadialDimension(dimension) = &entity.geometry else {
+                panic!("expected radial dimension");
+            };
+            assert_eq!(dimension.diameter, diameter);
+            assert!(dimension.center.distance(Vec3::new(25.4, 50.8, 76.2)) < 1e-9);
+            assert!((dimension.center.distance(dimension.rim) - 127.0).abs() < 1e-9);
+            assert!(dimension.label.distance(label) < 1e-9);
+        }
     }
 
     #[test]

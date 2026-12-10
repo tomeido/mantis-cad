@@ -139,8 +139,13 @@ impl Mesh {
     /// against the origin); meaningful for closed meshes, positive when
     /// triangles are CCW seen from outside.
     pub fn volume(&self) -> f64 {
+        self.signed_volume_about(Vec3::ZERO)
+    }
+
+    /// Signed tetrahedral sum relative to the given reference point.
+    pub fn signed_volume_about(&self, reference: Vec3) -> f64 {
         let n = self.positions.len();
-        let mut reference = None;
+        let mut anchor = None;
         let mut area_vector = Vec3::ZERO;
         let mut acc = 0.0;
         for tri in &self.indices {
@@ -149,14 +154,14 @@ impl Mesh {
                 continue;
             }
             let (a, b, c) = (self.positions[ia], self.positions[ib], self.positions[ic]);
-            let origin = *reference.get_or_insert(a);
+            let origin = *anchor.get_or_insert(a);
             let twice_area = (b - a).cross(c - a);
             acc += (a - origin).dot(twice_area) / 6.0;
             area_vector = area_vector + twice_area;
         }
-        // A closed shell's oriented face areas cancel. For open meshes,
-        // restore the contribution of measuring tetrahedra from the world origin.
-        acc + reference.unwrap_or(Vec3::ZERO).dot(area_vector) / 6.0
+        // Accumulate near the mesh and shift the reference once. The oriented
+        // face areas of a closed shell cancel, so only open meshes need this shift.
+        acc + anchor.map_or(0.0, |origin| (origin - reference).dot(area_vector) / 6.0)
     }
 
     /// Wavefront OBJ export: one `v` line per position, one `vn` line per
@@ -429,6 +434,7 @@ mod tests {
         let make_box = |origin| Mesh::box_mesh(&Plane::from_normal(origin, Vec3::Z), 2., 3., 4.);
         let mut mesh = make_box(origin);
         assert!((mesh.volume() - 24.).abs() < 1e-9, "{}", mesh.volume());
+        assert!((mesh.signed_volume_about(-origin) - 24.).abs() < 1e-9);
         mesh.append(&make_box(-origin));
         assert!((mesh.volume() - 48.).abs() < 1e-9, "{}", mesh.volume());
         for triangle in &mut mesh.indices {
@@ -452,6 +458,8 @@ mod tests {
         };
         // The valid triangle's oriented double-area vector is (1, -2, 6).
         assert_eq!(mesh.volume(), 5e9 / 6.);
+        assert_eq!(mesh.signed_volume_about(a), 0.);
+        assert_eq!(mesh.signed_volume_about(Vec3::Z * 1e9), -1e9 / 6.);
     }
 
     #[test]

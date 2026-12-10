@@ -14,6 +14,22 @@ fn pnum(params: &BTreeMap<String, ParamValue>, key: &str, default: f64) -> f64 {
         .unwrap_or(default)
 }
 
+fn measurement_text(inputs: &[Value], label: &str) -> Result<Vec<Value>, String> {
+    let origin = util::vector(inputs, 1, "origin")?;
+    let right = util::vector(inputs, 2, "right")?;
+    let up = util::vector(inputs, 3, "up")?;
+    Ok(vec![Value::PlanarText(crate::PlanarText::new(
+        origin, right, up, label,
+    )?)])
+}
+
+fn measurement_leader(inputs: &[Value], label: &str) -> Result<Vec<Value>, String> {
+    let points = util::vectors(inputs, 1, "points")?;
+    Ok(vec![Value::LeaderAnnotation(crate::LeaderAnnotation::new(
+        points, label,
+    )?)])
+}
+
 pub(crate) fn all() -> Vec<Arc<dyn Component>> {
     vec![
         // Params: min(0), max(10), step(0 = continuous), value(5), label.
@@ -211,6 +227,45 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         Arc::new(FnComponent {
+            type_name: "ordinate_dimension",
+            label: "Ordinate Dimension",
+            category: "Params",
+            inputs: || {
+                vec![
+                    PortSpec::item("feature", ValueKind::Vector),
+                    PortSpec::item("placement", ValueKind::Vector),
+                    PortSpec::item_default(
+                        "plane",
+                        ValueKind::Plane,
+                        Value::Plane(mantis_kernel::Plane::world_xy()),
+                    ),
+                ]
+            },
+            outputs: || vec![PortSpec::item("dimension", ValueKind::OrdinateDimension)],
+            eval: |inputs, params| {
+                let feature = util::vector(inputs, 0, "feature")?;
+                let placement = util::vector(inputs, 1, "placement")?;
+                let plane = util::plane(inputs, 2, "plane")?;
+                let axis = if params
+                    .get("vertical")
+                    .and_then(ParamValue::as_bool)
+                    .unwrap_or(false)
+                {
+                    crate::DimensionAxis::Vertical
+                } else {
+                    crate::DimensionAxis::Horizontal
+                };
+                let absolute = params
+                    .get("absolute")
+                    .and_then(ParamValue::as_bool)
+                    .unwrap_or(false);
+                Ok(vec![Value::OrdinateDimension(
+                    crate::OrdinateDimension::new(plane, axis, feature, placement)?
+                        .with_absolute_label(absolute),
+                )])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "angular_dimension",
             label: "Angular Dimension",
             category: "Params",
@@ -330,6 +385,108 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
                 Ok(vec![Value::PlanarText(crate::PlanarText::new(
                     origin, right, up, label,
                 )?)])
+            },
+        }),
+        Arc::new(FnComponent {
+            type_name: "annotation_area_dimension",
+            label: "Area Dimension",
+            category: "Params",
+            inputs: || {
+                vec![
+                    PortSpec::item("area", ValueKind::Number),
+                    PortSpec::item("origin", ValueKind::Vector),
+                    PortSpec::item("right", ValueKind::Vector),
+                    PortSpec::item("up", ValueKind::Vector),
+                ]
+            },
+            outputs: || vec![PortSpec::item("annotation", ValueKind::PlanarText)],
+            eval: |inputs, _| {
+                let area = util::num(inputs, 0, "area")?;
+                measurement_text(inputs, &crate::area_annotation_label(area)?)
+            },
+        }),
+        Arc::new(FnComponent {
+            type_name: "annotation_area_leader",
+            label: "Area Dimension Leader",
+            category: "Params",
+            inputs: || {
+                vec![
+                    PortSpec::item("area", ValueKind::Number),
+                    PortSpec::list("points", ValueKind::Vector),
+                ]
+            },
+            outputs: || vec![PortSpec::item("annotation", ValueKind::LeaderAnnotation)],
+            eval: |inputs, _| {
+                let area = util::num(inputs, 0, "area")?;
+                measurement_leader(inputs, &crate::area_annotation_label(area)?)
+            },
+        }),
+        Arc::new(FnComponent {
+            type_name: "annotation_curve_length_dimension",
+            label: "Curve Length Dimension",
+            category: "Params",
+            inputs: || {
+                vec![
+                    PortSpec::item("length", ValueKind::Number),
+                    PortSpec::item("origin", ValueKind::Vector),
+                    PortSpec::item("right", ValueKind::Vector),
+                    PortSpec::item("up", ValueKind::Vector),
+                ]
+            },
+            outputs: || vec![PortSpec::item("annotation", ValueKind::PlanarText)],
+            eval: |inputs, _| {
+                let length = util::num(inputs, 0, "length")?;
+                measurement_text(inputs, &crate::curve_length_annotation_label(length)?)
+            },
+        }),
+        Arc::new(FnComponent {
+            type_name: "annotation_curve_length_leader",
+            label: "Curve Length Dimension Leader",
+            category: "Params",
+            inputs: || {
+                vec![
+                    PortSpec::item("length", ValueKind::Number),
+                    PortSpec::list("points", ValueKind::Vector),
+                ]
+            },
+            outputs: || vec![PortSpec::item("annotation", ValueKind::LeaderAnnotation)],
+            eval: |inputs, _| {
+                let length = util::num(inputs, 0, "length")?;
+                measurement_leader(inputs, &crate::curve_length_annotation_label(length)?)
+            },
+        }),
+        Arc::new(FnComponent {
+            type_name: "annotation_volume_dimension",
+            label: "Volume Dimension",
+            category: "Params",
+            inputs: || {
+                vec![
+                    PortSpec::item("volume", ValueKind::Number),
+                    PortSpec::item("origin", ValueKind::Vector),
+                    PortSpec::item("right", ValueKind::Vector),
+                    PortSpec::item("up", ValueKind::Vector),
+                ]
+            },
+            outputs: || vec![PortSpec::item("annotation", ValueKind::PlanarText)],
+            eval: |inputs, _| {
+                let volume = util::num(inputs, 0, "volume")?;
+                measurement_text(inputs, &crate::volume_annotation_label(volume)?)
+            },
+        }),
+        Arc::new(FnComponent {
+            type_name: "annotation_volume_leader",
+            label: "Volume Dimension Leader",
+            category: "Params",
+            inputs: || {
+                vec![
+                    PortSpec::item("volume", ValueKind::Number),
+                    PortSpec::list("points", ValueKind::Vector),
+                ]
+            },
+            outputs: || vec![PortSpec::item("annotation", ValueKind::LeaderAnnotation)],
+            eval: |inputs, _| {
+                let volume = util::num(inputs, 0, "volume")?;
+                measurement_leader(inputs, &crate::volume_annotation_label(volume)?)
             },
         }),
         Arc::new(FnComponent {

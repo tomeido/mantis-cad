@@ -33,7 +33,7 @@ mod rebuild;
 mod reduce_polyline;
 #[path = "curve_trim.rs"]
 mod trim;
-pub use intersection::{curve_intersections, CurveIntersection};
+pub use intersection::{curve_intersections, CurveIntersection, IntersectingLines};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Curve {
@@ -1153,9 +1153,22 @@ impl Curve {
                 radius: x_radius,
             };
         }
-        let circle = arc_to_nurbs(plane, 1.0, 0.0, std::f64::consts::TAU);
-        let transform = Mat4::scaling_in_plane(plane, Vec3::new(x_radius, y_radius, 1.0));
-        Curve::Nurbs(transform_nurbs(&circle, &transform))
+        Self::elliptic_arc(plane, x_radius, y_radius, 0.0, std::f64::consts::TAU)
+    }
+
+    /// Construct an exact rational ellipse span for the given oriented angles.
+    pub(crate) fn elliptic_arc(
+        plane: &Plane,
+        x_radius: f64,
+        y_radius: f64,
+        start: f64,
+        end: f64,
+    ) -> Curve {
+        let mut span = arc_to_nurbs(&Plane::world_xy(), 1.0, start, end);
+        for point in &mut span.control_points {
+            *point = plane.point_at(x_radius * point.x, y_radius * point.y);
+        }
+        Curve::Nurbs(span)
     }
 
     /// Transform the curve. Defining points are transformed directly.

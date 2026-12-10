@@ -304,6 +304,11 @@ fn geometry_coverage(
             .filter_map(|segment| projected_segment(projection, segment))
             .map(|segment| boundary.segment(segment))
             .reduce(Coverage::combine),
+        SceneGeom::OrdinateDimension(dimension) => dimension
+            .segments()
+            .filter_map(|segment| projected_segment(projection, segment))
+            .map(|segment| boundary.segment(segment))
+            .reduce(Coverage::combine),
         SceneGeom::AngularDimension(dimension) => dimension
             .segments()
             .filter_map(|segment| projected_segment(projection, segment))

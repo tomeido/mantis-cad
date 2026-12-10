@@ -1,10 +1,12 @@
-//! Triangulation of planar profiles with holes and nested islands.
+//! Planar profiles, region triangulation, and hatch clipping.
 
 use super::profile_points;
 use crate::{Curve, Mesh, Plane, Vec3};
 
 const MAX_BOUNDARIES: usize = 32;
 const MAX_VERTICES: usize = 8192;
+const MAX_HATCH_ROWS: usize = 2048;
+const MAX_HATCH_STROKES: usize = 8192;
 
 type Point = [f64; 2];
 
@@ -73,7 +75,7 @@ fn bounds(points: &[Point]) -> [Point; 2] {
 }
 
 impl Ring {
-    fn new(points: &[Vec3], plane: &Plane, scale: f64) -> Result<Self, String> {
+    fn new(points: &[Vec3], plane: &Plane, scale: f64, command: &str) -> Result<Self, String> {
         let mut uv: Vec<Point> = points
             .iter()
             .map(|&point| {
@@ -86,9 +88,9 @@ impl Ring {
             uv.pop();
         }
         if uv.len() < 3 || uv.iter().flatten().any(|n| !n.is_finite()) {
-            return Err(
-                "PlanarSrf needs at least three distinct finite vertices per boundary.".into(),
-            );
+            return Err(format!(
+                "{command} needs at least three distinct finite vertices per boundary."
+            ));
         }
         let base = uv[0];
         let normalized: Vec<_> = uv
@@ -96,11 +98,13 @@ impl Ring {
             .map(|p| [(p[0] - base[0]) / scale, (p[1] - base[1]) / scale])
             .collect();
         if crate::area::boundary_crosses(&normalized) {
-            return Err("PlanarSrf requires simple boundaries with no self intersections.".into());
+            return Err(format!(
+                "{command} requires simple boundaries with no self intersections."
+            ));
         }
         let area = edges(&uv).map(|(a, b)| cross(base, a, b)).sum::<f64>() * 0.5;
         if !area.is_finite() || area.abs() <= scale * scale * 1e-12 {
-            return Err("PlanarSrf found a boundary with zero area.".into());
+            return Err(format!("{command} found a boundary with zero area."));
         }
         let points = uv.iter().map(|&[x, y]| plane.point_at(x, y)).collect();
         Ok(Self {
@@ -139,7 +143,7 @@ fn contact(a: &Ring, b: &Ring) -> bool {
     })
 }
 
-fn mesh_region(outer: &Ring, holes: &[&Ring]) -> Result<Mesh, String> {
+fn mesh_region(outer: &Ring, holes: &[&Ring], command: &str) -> Result<Mesh, String> {
     let mut mesh = Mesh::new();
     let mut vertices = Vec::new();
     let mut hole_indices = Vec::new();
@@ -159,10 +163,12 @@ fn mesh_region(outer: &Ring, holes: &[&Ring]) -> Result<Mesh, String> {
         );
     }
     let triangles = earcutr::earcut(&vertices, &hole_indices, 2)
-        .map_err(|_| "PlanarSrf could not triangulate the region.")?;
+        .map_err(|_| format!("{command} could not triangulate the region."))?;
     let deviation = earcutr::deviation(&vertices, &hole_indices, 2, &triangles);
     if triangles.is_empty() || !deviation.is_finite() || deviation > 1e-8 {
-        return Err("PlanarSrf triangulation did not cover the expected area.".into());
+        return Err(format!(
+            "{command} triangulation did not cover the expected area."
+        ));
     }
     let point = |i: usize| [vertices[2 * i], vertices[2 * i + 1]];
     for triangle in triangles.chunks_exact(3) {
@@ -179,7 +185,7 @@ fn mesh_region(outer: &Ring, holes: &[&Ring]) -> Result<Mesh, String> {
     Ok(mesh)
 }
 
-fn group_regions(rings: &[Ring]) -> Result<Vec<Mesh>, String> {
+fn boundary_contacts(rings: &[Ring]) -> Vec<Vec<bool>> {
     let count = rings.len();
     let mut contacts = vec![vec![false; count]; count];
     for i in 0..count {
@@ -189,6 +195,15 @@ fn group_regions(rings: &[Ring]) -> Result<Vec<Mesh>, String> {
             contacts[j][i] = crosses;
         }
     }
+    contacts
+}
+
+fn group_regions(
+    rings: &[Ring],
+    contacts: &[Vec<bool>],
+    command: &str,
+) -> Result<Vec<Mesh>, String> {
+    let count = rings.len();
     let parents: Vec<_> = rings
         .iter()
         .enumerate()
@@ -216,20 +231,26 @@ fn group_regions(rings: &[Ring]) -> Result<Vec<Mesh>, String> {
         let holes: Vec<_> = (0..count).filter(|&j| parents[j] == Some(i)).collect();
         for (index, &a) in holes.iter().enumerate() {
             if holes[..index].iter().any(|&b| contacts[a][b]) {
-                return Err("PlanarSrf found intersecting holes inside one region.".into());
+                return Err(format!(
+                    "{command} found intersecting holes inside one region."
+                ));
             }
         }
         let holes: Vec<_> = holes.iter().map(|&j| &rings[j]).collect();
-        output.push(mesh_region(outer, &holes)?);
+        output.push(mesh_region(outer, &holes, command)?);
     }
     Ok(output)
 }
 
-/// Triangulate closed planar rings. A wholly contained ring cuts a hole and
-/// a ring inside a hole produces an island. Separate planes remain separate.
-pub fn planar_regions(boundaries: &[Curve], segments: usize) -> Result<Vec<Mesh>, String> {
+fn boundary_groups(
+    boundaries: &[Curve],
+    segments: usize,
+    command: &str,
+) -> Result<Vec<(Plane, Vec<Ring>)>, String> {
     if !(1..=MAX_BOUNDARIES).contains(&boundaries.len()) || !(3..=2048).contains(&segments) {
-        return Err("PlanarSrf needs 1 to 32 boundaries and 3 to 2048 segments.".into());
+        return Err(format!(
+            "{command} needs 1 to 32 boundaries and 3 to 2048 segments."
+        ));
     }
     let mut groups: Vec<(Plane, Vec<Ring>)> = Vec::new();
     let mut vertex_count = 0;
@@ -241,27 +262,230 @@ pub fn planar_regions(boundaries: &[Curve], segments: usize) -> Result<Vec<Mesh>
             || vertex_count > MAX_VERTICES
             || points.iter().any(|p| !p.is_finite())
         {
-            return Err("PlanarSrf needs closed finite boundaries with at least three points and at most 8192 sampled vertices total.".into());
+            return Err(format!("{command} needs closed finite boundaries with at least three points and at most 8192 sampled vertices total."));
         }
-        let (plane, scale) =
-            profile_plane(&points).ok_or("PlanarSrf requires nondegenerate planar boundaries.")?;
+        let (plane, scale) = profile_plane(&points)
+            .ok_or_else(|| format!("{command} requires nondegenerate planar boundaries."))?;
         if !on_plane(&points, &plane, scale) {
-            return Err("PlanarSrf requires planar boundaries.".into());
+            return Err(format!("{command} requires planar boundaries."));
         }
         if let Some((plane, rings)) = groups
             .iter_mut()
             .find(|(plane, _)| on_plane(&points, plane, scale))
         {
-            rings.push(Ring::new(&points, plane, scale)?);
+            rings.push(Ring::new(&points, plane, scale, command)?);
         } else {
-            groups.push((plane, vec![Ring::new(&points, &plane, scale)?]));
+            groups.push((plane, vec![Ring::new(&points, &plane, scale, command)?]));
         }
     }
+    Ok(groups)
+}
+
+/// Triangulate closed planar rings. A wholly contained ring cuts a hole and
+/// a ring inside a hole produces an island. Separate planes remain separate.
+pub fn planar_regions(boundaries: &[Curve], segments: usize) -> Result<Vec<Mesh>, String> {
     let mut output = Vec::new();
-    for (_, rings) in groups {
-        output.extend(group_regions(&rings)?);
+    for (_, rings) in boundary_groups(boundaries, segments, "PlanarSrf")? {
+        output.extend(group_regions(
+            &rings,
+            &boundary_contacts(&rings),
+            "PlanarSrf",
+        )?);
     }
     Ok(output)
+}
+
+/// Fill closed planar hatch regions, preserving holes and nested islands.
+pub fn planar_hatch_solid(boundaries: &[Curve], segments: usize) -> Result<Vec<Mesh>, String> {
+    let mut output = Vec::new();
+    for (_, rings) in boundary_groups(boundaries, segments, "Hatch")? {
+        let contacts = boundary_contacts(&rings);
+        if contacts.iter().flatten().any(|contact| *contact) {
+            return Err("Hatch boundaries on one plane cannot cross or touch.".into());
+        }
+        output.extend(group_regions(&rings, &contacts, "Hatch")?);
+    }
+    Ok(output)
+}
+
+fn hatch_frame(plane: Plane, reference: Plane, angle: f64) -> Plane {
+    let mut normal = plane.normal();
+    for axis in [reference.normal(), reference.x_axis, reference.y_axis] {
+        let alignment = normal.dot(axis);
+        if alignment.abs() > 1e-8 {
+            if alignment < 0.0 {
+                normal = -normal;
+            }
+            break;
+        }
+    }
+    let mut x_axis = reference.x_axis - normal * reference.x_axis.dot(normal);
+    if x_axis.length() <= 1e-8 {
+        x_axis = reference.y_axis - normal * reference.y_axis.dot(normal);
+    }
+    let x_axis = x_axis.normalized();
+    let (sin, cos) = angle.sin_cos();
+    let x_axis = x_axis * cos + normal.cross(x_axis) * sin;
+    Plane {
+        origin: plane.origin,
+        x_axis,
+        y_axis: normal.cross(x_axis),
+    }
+}
+
+fn hatch_intersections(
+    profiles: &[Vec<Point>],
+    offset: f64,
+    tolerance: f64,
+    intersections: &mut Vec<f64>,
+) {
+    intersections.clear();
+    for points in profiles {
+        for (a, b) in edges(points) {
+            // Use a half-open crossing rule, counting a vertex on the row as
+            // below the ray so neighboring edges agree after projection.
+            if (a[1] - offset > tolerance) != (b[1] - offset > tolerance) {
+                let ratio = ((offset - a[1]) / (b[1] - a[1])).clamp(0.0, 1.0);
+                intersections.push(a[0] + (b[0] - a[0]) * ratio);
+            }
+        }
+    }
+    intersections.sort_unstable_by(f64::total_cmp);
+}
+
+/// Clip regularly spaced planar strokes to closed regions with holes and islands.
+pub fn planar_hatch_lines(
+    boundaries: &[Curve],
+    spacing: f64,
+    angle: f64,
+    reference: Plane,
+    segments: usize,
+) -> Result<Vec<Curve>, String> {
+    planar_hatch_strokes(boundaries, spacing, &[angle], reference, segments)
+}
+
+/// Clip two perpendicular stroke families to the same planar boundaries.
+pub fn planar_cross_hatch_lines(
+    boundaries: &[Curve],
+    spacing: f64,
+    angle: f64,
+    reference: Plane,
+    segments: usize,
+) -> Result<Vec<Curve>, String> {
+    let angle = angle.rem_euclid(std::f64::consts::TAU);
+    planar_hatch_strokes(
+        boundaries,
+        spacing,
+        &[angle, angle + std::f64::consts::FRAC_PI_2],
+        reference,
+        segments,
+    )
+}
+
+fn planar_hatch_strokes(
+    boundaries: &[Curve],
+    spacing: f64,
+    angles: &[f64],
+    reference: Plane,
+    segments: usize,
+) -> Result<Vec<Curve>, String> {
+    if !spacing.is_finite() || spacing <= 0.0 || angles.iter().any(|angle| !angle.is_finite()) {
+        return Err("Hatch needs a finite positive spacing and a finite angle.".into());
+    }
+    if !reference.origin.is_finite() || reference.normal() == Vec3::ZERO {
+        return Err("Hatch needs a valid reference plane.".into());
+    }
+    let mut output = Vec::new();
+    let mut remaining_rows = MAX_HATCH_ROWS;
+    for (plane, rings) in boundary_groups(boundaries, segments, "Hatch")? {
+        for (index, ring) in rings.iter().enumerate() {
+            if rings[..index].iter().any(|other| contact(ring, other)) {
+                return Err("Hatch boundaries on one plane cannot cross or touch.".into());
+            }
+        }
+        for &angle in angles {
+            clip_hatch_rows(
+                &rings,
+                hatch_frame(plane, reference, angle),
+                reference.origin,
+                spacing,
+                &mut remaining_rows,
+                &mut output,
+            )?;
+        }
+    }
+    if output.is_empty() {
+        return Err(
+            "No hatch lines fit inside the selected boundaries at this spacing and angle.".into(),
+        );
+    }
+    Ok(output)
+}
+
+fn clip_hatch_rows(
+    rings: &[Ring],
+    frame: Plane,
+    base: Vec3,
+    spacing: f64,
+    remaining_rows: &mut usize,
+    output: &mut Vec<Curve>,
+) -> Result<(), String> {
+    if !frame.x_axis.is_finite() || frame.x_axis == Vec3::ZERO {
+        return Err("Hatch needs a valid reference plane.".into());
+    }
+    let profiles: Vec<Vec<Point>> = rings
+        .iter()
+        .map(|ring| {
+            ring.points
+                .iter()
+                .map(|point| {
+                    let local = *point - frame.origin;
+                    [local.dot(frame.x_axis), local.dot(frame.y_axis)]
+                })
+                .collect()
+        })
+        .collect();
+    let (min, max) = profiles
+        .iter()
+        .flatten()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(min, max), point| {
+            (min.min(point[1]), max.max(point[1]))
+        });
+    let phase = (base - frame.origin).dot(frame.y_axis).rem_euclid(spacing);
+    let tolerance = ((max - min) * 1e-12).max(1e-12);
+    let first = ((min + tolerance - phase) / spacing).floor() + 1.0;
+    let last = ((max - tolerance - phase) / spacing).ceil() - 1.0;
+    let rows = (last - first + 1.0).max(0.0);
+    if !first.is_finite() || !last.is_finite() || rows > *remaining_rows as f64 {
+        return Err(format!(
+            "Hatch exceeds {MAX_HATCH_ROWS} pattern rows. Increase the spacing."
+        ));
+    }
+    let rows = rows as usize;
+    *remaining_rows -= rows;
+    let mut intersections = Vec::new();
+    for row in 0..rows {
+        let offset = (first + row as f64) * spacing + phase;
+        if offset <= min + tolerance || offset >= max - tolerance {
+            continue;
+        }
+        hatch_intersections(&profiles, offset, tolerance, &mut intersections);
+        for pair in intersections.chunks_exact(2) {
+            if pair[1] - pair[0] <= tolerance {
+                continue;
+            }
+            if output.len() == MAX_HATCH_STROKES {
+                return Err(format!(
+                    "Hatch exceeds {MAX_HATCH_STROKES} line segments. Increase the spacing."
+                ));
+            }
+            output.push(Curve::Line {
+                a: frame.point_at(pair[0], offset),
+                b: frame.point_at(pair[1], offset),
+            });
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -280,6 +504,82 @@ mod tests {
             .to_vec(),
             closed: true,
         }
+    }
+
+    #[test]
+    fn cross_hatch_clips_perpendicular_strokes_to_the_same_hole() {
+        let plane = Plane::world_xy();
+        let outer = rectangle(&plane, 0.0, 0.0, 10.0, 8.0);
+        let hole = rectangle(&plane, 3.0, 2.0, 4.0, 4.0);
+        let lines = planar_cross_hatch_lines(&[outer, hole], 1.0, 0.0, plane, 32).unwrap();
+        let central: Vec<_> = lines
+            .iter()
+            .filter_map(|line| {
+                let Curve::Line { a, b } = line else {
+                    panic!("expected hatch strokes");
+                };
+                let horizontal = (a.y - 4.0).abs() < 1e-10 && (b.y - 4.0).abs() < 1e-10;
+                let vertical = (a.x - 5.0).abs() < 1e-10 && (b.x - 5.0).abs() < 1e-10;
+                (horizontal || vertical).then_some((horizontal, line.length()))
+            })
+            .collect();
+        assert_eq!(central.len(), 4);
+        assert!(central.iter().all(|(horizontal, length)| {
+            (length - if *horizontal { 3.0 } else { 2.0 }).abs() < 1e-10
+        }));
+    }
+
+    #[test]
+    fn solid_hatch_fills_planar_regions_around_holes_and_islands() {
+        let plane = Plane::from_normal(Vec3::new(40.0, 20.0, 8.0), Vec3::new(1.0, -2.0, 3.0));
+        let outer = rectangle(&plane, 0.0, 0.0, 10.0, 8.0);
+        let hole = rectangle(&plane, 3.0, 2.0, 4.0, 4.0);
+        let island = rectangle(&plane, 4.0, 3.0, 2.0, 2.0);
+        let fills = planar_hatch_solid(&[outer.clone(), hole, island], 32).unwrap();
+        assert_eq!(fills.len(), 2);
+        assert!((fills[0].area() - 64.0).abs() < 1e-9);
+        assert!((fills[1].area() - 4.0).abs() < 1e-9);
+        let touching = rectangle(&plane, 10.0, 0.0, 3.0, 3.0);
+        assert!(planar_hatch_solid(&[outer, touching], 32).is_err());
+    }
+
+    #[test]
+    fn hatch_clips_and_keeps_nested_islands() {
+        let plane = Plane::world_xy();
+        let outer = rectangle(&plane, 0.0, 0.0, 10.0, 8.0);
+        let hole = rectangle(&plane, 3.0, 2.0, 4.0, 4.0).reversed().unwrap();
+        let island = rectangle(&plane, 4.0, 3.0, 2.0, 2.0);
+        let lines = planar_hatch_lines(&[hole.clone(), island, outer.clone()], 1.0, 0.0, plane, 32)
+            .unwrap();
+        let intervals: Vec<_> = lines
+            .iter()
+            .filter_map(|line| {
+                let Curve::Line { a, b } = line else {
+                    panic!("expected hatch lines")
+                };
+                assert!((a.y - b.y).abs() < 1e-12 && a.y > 0.0 && a.y < 8.0);
+                ((a.y - 4.0).abs() < 1e-12).then_some((a.x, b.x))
+            })
+            .collect();
+        assert_eq!(intervals.len(), 3);
+        for ((x, y), (expected_x, expected_y)) in
+            intervals
+                .into_iter()
+                .zip([(0.0, 3.0), (4.0, 6.0), (7.0, 10.0)])
+        {
+            assert!((x - expected_x).abs() < 1e-10 && (y - expected_y).abs() < 1e-10);
+        }
+
+        let crossing = rectangle(&plane, 8.0, 0.0, 3.0, 3.0);
+        assert!(planar_hatch_lines(&[outer.clone(), crossing], 1.0, 0.0, plane, 32).is_err());
+        assert!(planar_hatch_lines(&[outer], 1e-9, 0.0, plane, 32).is_err());
+        let tilted = Plane::from_normal(Vec3::new(40.0, 20.0, 8.0), Vec3::new(1.0, -2.0, 3.0));
+        let ring = rectangle(&tilted, 0.0, 0.0, 10.0, 8.0);
+        let lines = planar_hatch_lines(&[ring], 1.0, 0.0, tilted, 32).unwrap();
+        assert_eq!(lines.len(), 7);
+        assert!(lines
+            .iter()
+            .all(|line| (line.length() - 10.0).abs() < 1e-10));
     }
 
     #[test]

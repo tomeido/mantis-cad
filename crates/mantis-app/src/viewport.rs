@@ -25,6 +25,7 @@ pub(crate) mod object_locks;
 mod snapping;
 mod transform_handles;
 
+use crate::commands::{MeasurementDimension, RevisionCloudPointOptions};
 use crate::state::Document;
 pub use construction_plane::{ConstructionPlanes, NamedConstructionPlanes};
 use curvature_graph::CurvatureGraph;
@@ -280,6 +281,11 @@ pub struct Camera {
     pub pitch: f64,
 }
 
+pub(crate) enum DrawingView {
+    Parallel(Plane),
+    Perspective(mantis_kernel::solid::DrawingPerspective),
+}
+
 impl Default for Camera {
     fn default() -> Self {
         Camera {
@@ -343,6 +349,26 @@ impl Camera {
 
     pub fn up(&self) -> Vec3 {
         self.right().cross(self.forward()).normalized()
+    }
+
+    pub(crate) fn drawing_view(&self) -> DrawingView {
+        let basis = Plane {
+            origin: Vec3::ZERO,
+            x_axis: self.right(),
+            y_axis: self.up(),
+        };
+        if self.view.is_perspective() {
+            DrawingView::Perspective(mantis_kernel::solid::DrawingPerspective {
+                frame: Plane {
+                    origin: self.eye(),
+                    ..basis
+                },
+                focus: self.distance,
+                near: ZNEAR,
+            })
+        } else {
+            DrawingView::Parallel(basis)
+        }
     }
 
     fn half_height(&self) -> f64 {
@@ -435,6 +461,7 @@ pub enum SceneGeom {
     AlignedDimension(mantis_graph::AlignedDimension),
     RadialDimension(mantis_graph::RadialDimension),
     AngularDimension(mantis_graph::AngularDimension),
+    OrdinateDimension(mantis_graph::OrdinateDimension),
     LeaderAnnotation(mantis_graph::LeaderAnnotation),
     PlanarText(mantis_graph::PlanarText),
 }
@@ -449,6 +476,7 @@ impl SceneGeom {
             Self::AlignedDimension(dimension) => dimension.bounds(),
             Self::RadialDimension(dimension) => dimension.bounds(),
             Self::AngularDimension(dimension) => dimension.bounds(),
+            Self::OrdinateDimension(dimension) => dimension.bounds(),
             Self::LeaderAnnotation(leader) => leader.bounds(),
             Self::PlanarText(text) => text.bounds(),
         }
@@ -612,6 +640,7 @@ pub fn pick_scene(
             | SceneGeom::AlignedDimension(_)
             | SceneGeom::RadialDimension(_)
             | SceneGeom::AngularDimension(_)
+            | SceneGeom::OrdinateDimension(_)
             | SceneGeom::LeaderAnnotation(_)
             | SceneGeom::PlanarText(_) => {}
             SceneGeom::Curve(curve) => {
@@ -828,6 +857,11 @@ fn collect_value(node: NodeId, locked: bool, v: &Value, items: &mut Vec<SceneIte
             geom: SceneGeom::RadialDimension(*dimension),
             locked,
         }),
+        Value::OrdinateDimension(dimension) => items.push(SceneItem {
+            node,
+            geom: SceneGeom::OrdinateDimension(*dimension),
+            locked,
+        }),
         Value::AngularDimension(dimension) => items.push(SceneItem {
             node,
             geom: SceneGeom::AngularDimension(*dimension),
@@ -870,6 +904,7 @@ pub fn scene_byte_size(items: &[SceneItem]) -> usize {
             SceneGeom::AlignedDimension(_) => 72,
             SceneGeom::RadialDimension(_) => 73,
             SceneGeom::AngularDimension(_) => 96,
+            SceneGeom::OrdinateDimension(_) => 121,
             SceneGeom::LeaderAnnotation(leader) => 24 * leader.points().len() + leader.text.len(),
             SceneGeom::PlanarText(text) => 72 + text.text.len(),
         })
@@ -1109,6 +1144,9 @@ fn build_batches(
                 stats.bbox = stats.bbox.union(dimension.bounds())
             }
             SceneGeom::AngularDimension(dimension) => {
+                stats.bbox = stats.bbox.union(dimension.bounds())
+            }
+            SceneGeom::OrdinateDimension(dimension) => {
                 stats.bbox = stats.bbox.union(dimension.bounds())
             }
             SceneGeom::LeaderAnnotation(leader) => stats.bbox = stats.bbox.union(leader.bounds()),
@@ -1884,6 +1922,7 @@ impl ViewportPanel {
                 SceneGeom::AnnotationDot(dot) => !dot.anchor.is_finite(),
                 SceneGeom::RadialDimension(dimension) => !dimension.is_valid(),
                 SceneGeom::AngularDimension(dimension) => !dimension.arc().has_valid_structure(),
+                SceneGeom::OrdinateDimension(dimension) => !dimension.is_valid(),
                 SceneGeom::LeaderAnnotation(leader) => {
                     leader.points().iter().any(|point| !point.is_finite())
                 }
@@ -2750,17 +2789,50 @@ impl ViewportPanel {
         Ok("Pick the first point to dimension.".into())
     }
 
-    pub(crate) fn start_linear_dimension(
+    pub(crate) fn start_ordinate_dimension(
         &mut self,
         editable: bool,
         axis: Option<mantis_graph::DimensionAxis>,
+        absolute: bool,
     ) -> Result<String, String> {
         if !editable {
             return Err("History is read-only; return to the latest block first.".into());
         }
         self.cancel_drawing();
-        self.drawing.prepare_linear_dimension(axis);
+        self.drawing.prepare_ordinate_dimension(axis, absolute);
+        Ok("Pick the point whose coordinate you want to dimension.".into())
+    }
+
+    pub(crate) fn start_linear_dimension(
+        &mut self,
+        editable: bool,
+        axis: Option<mantis_graph::DimensionAxis>,
+        sequence: Option<crate::dimension_series::DimensionSequence>,
+    ) -> Result<String, String> {
+        if !editable {
+            return Err("History is read-only; return to the latest block first.".into());
+        }
+        self.cancel_drawing();
+        self.drawing.prepare_linear_dimension(axis, sequence);
         Ok("Pick the first point to dimension.".into())
+    }
+
+    pub(crate) fn start_rotated_dimension(
+        &mut self,
+        editable: bool,
+        degrees: Option<f64>,
+    ) -> Result<String, String> {
+        if !editable {
+            return Err("History is read-only; return to the latest block first.".into());
+        }
+        self.cancel_drawing();
+        self.drawing.prepare_rotated_dimension(degrees);
+        let prompt = if degrees.is_some() {
+            "Pick the first point to dimension."
+        } else {
+            "Pick two points for the dimension direction."
+        };
+        Ok(prompt.into())
     }
 
     pub(crate) fn start_radial_dimension(
@@ -2802,6 +2874,52 @@ impl ViewportPanel {
         self.cancel_drawing();
         self.drawing.prepare_planar_text(height, text, output);
         Ok("Pick the text origin.".into())
+    }
+
+    pub(crate) fn start_measurement_dimension(
+        &mut self,
+        source: NodeId,
+        height: f64,
+        label: &str,
+        measurement: MeasurementDimension,
+    ) -> Result<String, String> {
+        let text = mantis_graph::PlanarText::validate_text(label)?;
+        self.cancel_drawing();
+        self.drawing
+            .prepare_measurement_dimension(source, height, text, measurement);
+        Ok(format!(
+            "Pick the {} annotation origin.",
+            measurement.noun()
+        ))
+    }
+
+    pub(crate) fn start_measurement_leader(
+        &mut self,
+        source: NodeId,
+        label: &str,
+        measurement: MeasurementDimension,
+    ) -> Result<String, String> {
+        let text = mantis_graph::LeaderAnnotation::validate_text(label)?;
+        self.cancel_drawing();
+        self.drawing
+            .prepare_measurement_leader(source, text, measurement);
+        Ok(format!(
+            "Pick the {} dimension leader arrow point.",
+            measurement.noun()
+        ))
+    }
+
+    pub(crate) fn start_revision_cloud(
+        &mut self,
+        editable: bool,
+        options: RevisionCloudPointOptions,
+    ) -> Result<String, String> {
+        if !editable {
+            return Err("History is read-only; return to the latest block first.".into());
+        }
+        self.cancel_drawing();
+        self.drawing.prepare_revision_cloud(options);
+        Ok("Pick the first revision cloud point.".into())
     }
 
     pub(crate) fn start_leader(&mut self, editable: bool, text: &str) -> Result<String, String> {

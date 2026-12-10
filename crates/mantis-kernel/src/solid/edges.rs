@@ -87,26 +87,39 @@ pub fn mesh_wireframe(mesh: &Mesh, all_edges: bool, tolerance: f64) -> Result<Ve
         .collect())
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum EdgeObserver {
+    Direction(Vec3),
+    Eye(Vec3),
+}
+
 pub(super) fn feature_segments(
     mesh: &Mesh,
     all_edges: bool,
-    direction: Option<Vec3>,
+    observer: Option<EdgeObserver>,
 ) -> Vec<[Vec3; 2]> {
     let smooth_dot = 1.0_f64.to_radians().cos();
     index_edges(mesh)
         .into_iter()
-        .filter(|(_, uses)| {
+        .filter_map(|((a, b), uses)| {
+            let segment = [mesh.positions[a as usize], mesh.positions[b as usize]];
             let dot = uses.first_normal.dot(uses.second_normal);
-            all_edges
+            let feature = all_edges
                 || uses.faces != 2
                 || dot.abs() < smooth_dot
-                || direction.is_some_and(|direction| {
+                || observer.is_some_and(|observer| {
+                    let direction = match observer {
+                        EdgeObserver::Direction(direction) => direction,
+                        EdgeObserver::Eye(eye) => {
+                            (eye - segment[0].lerp(segment[1], 0.5)).normalized()
+                        }
+                    };
                     let first = uses.first_normal.dot(direction);
                     let second = uses.second_normal.dot(direction) * dot.signum();
                     first * second < -1e-20
-                })
+                });
+            feature.then_some(segment)
         })
-        .map(|((a, b), _)| [mesh.positions[a as usize], mesh.positions[b as usize]])
         .collect()
 }
 

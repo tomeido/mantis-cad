@@ -305,6 +305,15 @@ pub struct Plane {
 }
 
 impl Plane {
+    pub fn rotated_about(&self, origin: Vec3, axis: Vec3, angle: f64) -> Self {
+        let rotation = Mat4::rotation_axis(origin, axis, angle);
+        Self {
+            origin: rotation.transform_point(self.origin),
+            x_axis: rotation.transform_vector(self.x_axis),
+            y_axis: rotation.transform_vector(self.y_axis),
+        }
+    }
+
     /// World XY plane at `origin`.
     pub fn world_xy_at(origin: Vec3) -> Plane {
         Plane {

@@ -417,12 +417,7 @@ fn rotated_plane(options: &[&str], current: Plane) -> Result<Plane, String> {
         _ => return Err(USAGE.into()),
     };
     let angle = coordinate(degrees)?.rem_euclid(360.0).to_radians();
-    let rotation = Mat4::rotation_axis(origin, direction, angle);
-    Ok(Plane {
-        origin: rotation.transform_point(current.origin),
-        x_axis: rotation.transform_vector(current.x_axis),
-        y_axis: rotation.transform_vector(current.y_axis),
-    })
+    Ok(current.rotated_about(origin, direction, angle))
 }
 
 pub(super) fn from_command(
