@@ -361,7 +361,12 @@ pub fn planar_hatch_lines(
     reference: Plane,
     segments: usize,
 ) -> Result<Vec<Curve>, String> {
-    planar_hatch_strokes(boundaries, spacing, &[angle], reference, segments)
+    let family = HatchFamily {
+        spacing,
+        angle,
+        reference,
+    };
+    required_hatch_strokes(boundaries, &[family], segments)
 }
 
 /// Clip two perpendicular stroke families to the same planar boundaries.
@@ -373,27 +378,57 @@ pub fn planar_cross_hatch_lines(
     segments: usize,
 ) -> Result<Vec<Curve>, String> {
     let angle = angle.rem_euclid(std::f64::consts::TAU);
-    planar_hatch_strokes(
-        boundaries,
+    let family = HatchFamily {
         spacing,
-        &[angle, angle + std::f64::consts::FRAC_PI_2],
+        angle,
         reference,
+    };
+    required_hatch_strokes(
+        boundaries,
+        &[
+            family,
+            HatchFamily {
+                angle: angle + std::f64::consts::FRAC_PI_2,
+                ..family
+            },
+        ],
         segments,
     )
 }
 
-fn planar_hatch_strokes(
+#[derive(Clone, Copy)]
+pub(crate) struct HatchFamily {
+    pub(crate) spacing: f64,
+    pub(crate) angle: f64,
+    pub(crate) reference: Plane,
+}
+
+fn required_hatch_strokes(
     boundaries: &[Curve],
-    spacing: f64,
-    angles: &[f64],
-    reference: Plane,
+    families: &[HatchFamily],
     segments: usize,
 ) -> Result<Vec<Curve>, String> {
-    if !spacing.is_finite() || spacing <= 0.0 || angles.iter().any(|angle| !angle.is_finite()) {
-        return Err("Hatch needs a finite positive spacing and a finite angle.".into());
+    let output = planar_hatch_families(boundaries, families, segments)?;
+    if output.is_empty() {
+        return Err(
+            "No hatch lines fit inside the selected boundaries at this spacing and angle.".into(),
+        );
     }
-    if !reference.origin.is_finite() || reference.normal() == Vec3::ZERO {
-        return Err("Hatch needs a valid reference plane.".into());
+    Ok(output.into_iter().map(|(_, curve)| curve).collect())
+}
+
+pub(crate) fn planar_hatch_families(
+    boundaries: &[Curve],
+    families: &[HatchFamily],
+    segments: usize,
+) -> Result<Vec<(usize, Curve)>, String> {
+    for family in families {
+        if !family.spacing.is_finite() || family.spacing <= 0.0 || !family.angle.is_finite() {
+            return Err("Hatch needs a finite positive spacing and a finite angle.".into());
+        }
+        if !family.reference.origin.is_finite() || family.reference.normal() == Vec3::ZERO {
+            return Err("Hatch needs a valid reference plane.".into());
+        }
     }
     let mut output = Vec::new();
     let mut remaining_rows = MAX_HATCH_ROWS;
@@ -403,21 +438,32 @@ fn planar_hatch_strokes(
                 return Err("Hatch boundaries on one plane cannot cross or touch.".into());
             }
         }
-        for &angle in angles {
+        for (
+            index,
+            &HatchFamily {
+                spacing,
+                angle,
+                reference,
+            },
+        ) in families.iter().enumerate()
+        {
             clip_hatch_rows(
                 &rings,
                 hatch_frame(plane, reference, angle),
                 reference.origin,
                 spacing,
                 &mut remaining_rows,
-                &mut output,
+                |curve| {
+                    if output.len() == MAX_HATCH_STROKES {
+                        return Err(format!(
+                            "Hatch exceeds {MAX_HATCH_STROKES} line segments. Increase the spacing."
+                        ));
+                    }
+                    output.push((index, curve));
+                    Ok(())
+                },
             )?;
         }
-    }
-    if output.is_empty() {
-        return Err(
-            "No hatch lines fit inside the selected boundaries at this spacing and angle.".into(),
-        );
     }
     Ok(output)
 }
@@ -428,7 +474,7 @@ fn clip_hatch_rows(
     base: Vec3,
     spacing: f64,
     remaining_rows: &mut usize,
-    output: &mut Vec<Curve>,
+    mut emit: impl FnMut(Curve) -> Result<(), String>,
 ) -> Result<(), String> {
     if !frame.x_axis.is_finite() || frame.x_axis == Vec3::ZERO {
         return Err("Hatch needs a valid reference plane.".into());
@@ -474,15 +520,10 @@ fn clip_hatch_rows(
             if pair[1] - pair[0] <= tolerance {
                 continue;
             }
-            if output.len() == MAX_HATCH_STROKES {
-                return Err(format!(
-                    "Hatch exceeds {MAX_HATCH_STROKES} line segments. Increase the spacing."
-                ));
-            }
-            output.push(Curve::Line {
+            emit(Curve::Line {
                 a: frame.point_at(pair[0], offset),
                 b: frame.point_at(pair[1], offset),
-            });
+            })?;
         }
     }
     Ok(())

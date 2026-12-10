@@ -5,7 +5,7 @@ mod dimension;
 use dimension::{BlockRecord, DimensionPicture};
 
 use super::{
-    object_plane, DxfEntity, DxfGeometry, DxfLeader, DxfText, HATCH_LOOP_EXTERNAL,
+    object_plane, DxfEntity, DxfGeometry, DxfLayerStyle, DxfLeader, DxfText, HATCH_LOOP_EXTERNAL,
     HATCH_LOOP_OUTERMOST, HATCH_LOOP_POLYLINE, MAX_DXF_BYTES, MAX_ENTITIES,
 };
 use crate::{ops, solid, Curve, Mesh, Vec3};
@@ -105,10 +105,29 @@ fn solid_hatch_region(part: &Mesh) -> Result<SolidHatchRegion, String> {
 
 /// Write model-space drawing geometry and annotations in millimeters.
 pub fn write_ascii(entities: &[DxfEntity]) -> Result<String, String> {
+    write_ascii_with_layer_styles(entities, &BTreeMap::new())
+}
+
+/// Write DXF with layer styles keyed by lowercase source layer name.
+pub fn write_ascii_with_layer_styles(
+    entities: &[DxfEntity],
+    layer_styles: &BTreeMap<String, DxfLayerStyle>,
+) -> Result<String, String> {
     if entities.is_empty() || entities.len() > MAX_ENTITIES {
         return Err("DXF export needs between 1 and 10,000 drawing objects.".into());
     }
     let layers = layer_names(entities);
+    let exported_styles: BTreeMap<_, _> = layers
+        .iter()
+        .filter_map(|(source, target)| {
+            let key = if target == "0" {
+                "0".into()
+            } else {
+                source.to_lowercase()
+            };
+            layer_styles.get(&key).map(|style| (target.as_str(), style))
+        })
+        .collect();
     let dimensions = entities
         .iter()
         .filter_map(|entity| match &entity.geometry {
@@ -146,6 +165,7 @@ pub fn write_ascii(entities: &[DxfEntity]) -> Result<String, String> {
         .collect::<BTreeSet<_>>();
     writer.group(70, unique.len());
     for (i, layer) in unique.into_iter().enumerate() {
+        let style = exported_styles.get(layer);
         writer.group(0, "LAYER");
         writer.group(5, format_args!("{:X}", 0x11 + i));
         writer.group(330, "10");
@@ -153,7 +173,17 @@ pub fn write_ascii(entities: &[DxfEntity]) -> Result<String, String> {
         writer.group(100, "AcDbLayerTableRecord");
         writer.group(2, layer);
         writer.group(70, 0);
-        writer.group(62, 7);
+        writer.group(
+            62,
+            if style.is_none_or(|style| style.visible) {
+                7
+            } else {
+                -7
+            },
+        );
+        if let Some([r, g, b]) = style.and_then(|style| style.color) {
+            writer.group(420, u32::from_be_bytes([0, r, g, b]));
+        }
         writer.group(6, "Continuous");
     }
     writer.group(0, "ENDTAB");
@@ -181,6 +211,17 @@ pub fn write_ascii(entities: &[DxfEntity]) -> Result<String, String> {
                 writer.point(10, *point)?;
             }
             DxfGeometry::Curve(curve) => writer.curve(layer, curve)?,
+            DxfGeometry::PatternHatch(marks) => {
+                for mark in marks {
+                    match mark {
+                        super::DxfHatchMark::Stroke(line) => writer.curve(layer, line)?,
+                        super::DxfHatchMark::Dot(point) => {
+                            writer.entity("POINT", layer, "AcDbPoint");
+                            writer.point(10, *point)?;
+                        }
+                    }
+                }
+            }
             DxfGeometry::MultilineText(text) => writer.multiline_text(layer, text, 1)?,
             DxfGeometry::Leader(leader) => writer.leader(layer, leader)?,
             DxfGeometry::SolidHatch(meshes) => {
