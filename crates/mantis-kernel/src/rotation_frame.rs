@@ -30,6 +30,17 @@ impl Frame {
         self.normal * v.x + self.binormal * v.y + self.tangent * v.z
     }
 
+    pub(crate) fn transform_to(&self, to: &Self, source: Vec3, target: Vec3) -> Mat4 {
+        let mut transform = Mat4::identity();
+        for (index, axis) in [Vec3::X, Vec3::Y, Vec3::Z].into_iter().enumerate() {
+            let column = to.world(self.local(axis));
+            transform.0[index] = [column.x, column.y, column.z, 0.0];
+        }
+        let offset = target - transform.transform_vector(source);
+        transform.0[3] = [offset.x, offset.y, offset.z, 1.0];
+        transform
+    }
+
     pub fn transported_to(&self, tangent: Vec3) -> Option<Self> {
         let axis = self.tangent.cross(tangent);
         let sine = axis.length();

@@ -744,6 +744,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "selected geometry: count, optional sweep degrees about world Z",
     },
     CommandSpec {
+        name: "OrientOnSrf",
+        component: "orient_on_surface",
+        example: "OrientOnSrf 0 0 0 3 1 1",
+        help: "Orient selected objects on the nearest face of a target mesh. Enter base and target world XYZ points. Add Flip, Rotate degrees, Scale factor, or Copy.",
+    },
+    CommandSpec {
         name: "OrientOnCrv",
         component: "orient_on_curve",
         example: "OrientOnCrv 0 0 0 0.5",
@@ -1221,6 +1227,7 @@ impl CommandPalette {
                     "Match" => Some((false, "Curve to edit. The other curve provides the reference endpoint.")),
                     "ArrayCrv" => Some((false, "Path curve. The other selected nodes are copied along it.")),
                     "OrientOnCrv" => Some((false, "Guide curve. The other selected objects are oriented along it.")),
+                    "OrientOnSrf" => Some((false, "Target surface mesh. The other selected objects are placed on it.")),
                     _ => None,
                 });
                 if let Some((two_rails, primary_label)) = primary_label.filter(|(two, _)| selection.len() >= 2 + usize::from(*two)) {
@@ -4789,6 +4796,7 @@ fn execute_with_context(
             | "Shear"
             | "Stretch"
             | "OrientOnCrv"
+            | "OrientOnSrf"
             | "Mirror"
             | "Scale"
             | "SetPt"
@@ -4906,9 +4914,10 @@ fn execute_with_context(
     } else {
         None
     };
-    let mut curve_perpendicular = false;
-    let mut curve_flip = false;
-    let mut curve_rotation = None;
+    let mut guide_perpendicular = false;
+    let mut guide_flip = false;
+    let mut guide_rotation = None;
+    let mut surface_scale = None;
     let mut stretch_rigid = false;
     let mut stretch_length = false;
     let mut shear_rigid = false;
@@ -4922,34 +4931,47 @@ fn execute_with_context(
     let mut distribution_options = None;
     let numeric_args = match spec.name {
         "Match" | "ArrayCrv" => &[],
-        "OrientOnCrv" => {
-            if args.len() < 4 {
-                return Err(
-                    "OrientOnCrv needs base XYZ coordinates and an arc-length fraction.".into(),
-                );
+        "OrientOnCrv" | "OrientOnSrf" => {
+            let curve_guide = spec.name == "OrientOnCrv";
+            let coordinate_count = if curve_guide { 4 } else { 6 };
+            if args.len() < coordinate_count {
+                return Err(format!("Use {}. {}", spec.example, spec.help));
             }
-            let mut options = &args[4..];
+            let mut options = &args[coordinate_count..];
             while let Some((option, rest)) = options.split_first() {
                 options = match option.to_ascii_lowercase().as_str() {
-                    "perpendicular" if !curve_perpendicular => {
-                        curve_perpendicular = true;
+                    "perpendicular" if curve_guide && !guide_perpendicular => {
+                        guide_perpendicular = true;
                         rest
                     }
-                    "flip" if !curve_flip => {
-                        curve_flip = true;
+                    "flip" if !guide_flip => {
+                        guide_flip = true;
                         rest
                     }
-                    "rotate" if curve_rotation.is_none() => {
-                        let (degrees, rest) = rest.split_first().ok_or("OrientOnCrv Rotate needs degrees.")?;
-                        let degrees = degrees.parse::<f64>().ok().filter(|value| value.is_finite())
-                            .ok_or("OrientOnCrv rotation must be finite.")?;
-                        curve_rotation = Some(degrees.to_radians());
+                    "rotate" if guide_rotation.is_none() => {
+                        let (degrees, rest) = rest.split_first().ok_or("Rotate needs degrees.")?;
+                        let degrees = degrees
+                            .parse::<f64>()
+                            .ok()
+                            .filter(|value| value.is_finite())
+                            .ok_or("Rotation must be finite.")?;
+                        guide_rotation = Some(degrees.to_radians());
                         rest
                     }
-                    _ => return Err("Use OrientOnCrv with optional Perpendicular, Flip, Rotate degrees, and a final Copy.".into()),
+                    "scale" if !curve_guide && surface_scale.is_none() => {
+                        let (factor, rest) = rest.split_first().ok_or("Scale needs a factor.")?;
+                        let factor = factor
+                            .parse::<f64>()
+                            .ok()
+                            .filter(|value| value.is_finite() && *value > 0.0)
+                            .ok_or("Scale must be finite and positive.")?;
+                        surface_scale = Some(factor);
+                        rest
+                    }
+                    _ => return Err(format!("Use {}. {}", spec.example, spec.help)),
                 };
             }
-            &args[..4]
+            &args[..coordinate_count]
         }
         "Stretch" => {
             arity(&[7, 8, 9])?;
@@ -5228,7 +5250,7 @@ fn execute_with_context(
         "Offset" | "Extend" | "Section" | "Contour" | "Scale1D" | "Scale2D" | "SetPt" => {}
         "ScaleNU" => arity(&[3, 6])?,
         "Rotate3D" | "Twist" => arity(&[7])?,
-        "Shear" | "Stretch" | "OrientOnCrv" => {}
+        "Shear" | "Stretch" | "OrientOnCrv" | "OrientOnSrf" => {}
         "Taper" => arity(&[8])?,
         "Bend" => arity(&[10])?,
         "SubCrv" => arity(&[2])?,
@@ -5573,9 +5595,12 @@ fn execute_with_context(
             return Err("Samples must be a whole number from 3 to 2048.".into());
         }
     }
-    let orient_on_curve = spec.name == "OrientOnCrv";
-    if orient_on_curve && !(2..=33).contains(&selected.len()) {
-        return Err("Select a guide curve and 1 to 32 objects for OrientOnCrv.".into());
+    let orient_on_guide = matches!(spec.name, "OrientOnCrv" | "OrientOnSrf");
+    if orient_on_guide && !(2..=33).contains(&selected.len()) {
+        return Err(format!(
+            "Select a guide and 1 to 32 objects for {}.",
+            spec.name
+        ));
     }
     let curve_array = curve_array_options.is_some();
     if curve_array && !(2..=33).contains(&selected.len()) {
@@ -5588,7 +5613,7 @@ fn execute_with_context(
         || curve_array
         || boolean_split
         || flow
-        || orient_on_curve
+        || orient_on_guide
     {
         Some(
             target
@@ -5670,7 +5695,7 @@ fn execute_with_context(
             .filter(|&id| Some(id) != target && Some(id) != second_rail)
             .map(Some)
             .collect()
-    } else if orient_on_curve {
+    } else if orient_on_guide {
         selected
             .iter()
             .copied()
@@ -5724,6 +5749,7 @@ fn execute_with_context(
             | "Shear"
             | "Stretch"
             | "OrientOnCrv"
+            | "OrientOnSrf"
             | "Scale"
             | "Scale1D"
             | "Scale2D"
@@ -6465,9 +6491,16 @@ fn execute_with_context(
                 recipe.number(id, 2, nums[0], "count");
                 recipe.vector(id, 1, &nums[1..], "step");
             }
-            "OrientOnCrv" => {
+            "OrientOnCrv" | "OrientOnSrf" => {
                 recipe.wire(target.unwrap(), id, 1);
-                recipe.number(id, 2, nums[3], "arc-length fraction");
+                if spec.name == "OrientOnCrv" {
+                    recipe.number(id, 2, nums[3], "arc-length fraction");
+                } else {
+                    recipe.vector(id, 2, &nums[3..6], "surface target");
+                    if let Some(scale) = surface_scale {
+                        recipe.number(id, 4, scale, "uniform scale");
+                    }
+                }
                 let plane = mantis_kernel::Plane {
                     origin: Vec3::new(nums[0], nums[1], nums[2]),
                     ..construction_plane.unwrap_or_else(mantis_kernel::Plane::world_xy)
@@ -6477,14 +6510,14 @@ fn execute_with_context(
                     ["base point", "base X direction", "base Y direction"],
                 );
                 recipe.wire(frame, id, 3);
-                for (port, active) in [(4, curve_perpendicular), (5, curve_flip)] {
+                for (port, active) in [(4, guide_perpendicular), (5, guide_flip)] {
                     if active {
                         let toggle = recipe.add("bool_toggle");
                         recipe.param(toggle, "value", ParamValue::Bool(true));
                         recipe.wire(toggle, id, port);
                     }
                 }
-                if let Some(rotation) = curve_rotation {
+                if let Some(rotation) = guide_rotation {
                     recipe.number(id, 6, rotation, "rotation radians");
                 }
                 if !keep_input_visible {
@@ -10659,6 +10692,11 @@ BLOCK_RECORD
                     let target = run(&mut d, &profile, "PlanarSrf");
                     let source = run(&mut d, &BTreeSet::new(), "Line 1 1 2 3 1 2");
                     target.union(&source).copied().collect()
+                }
+                "OrientOnSrf" => {
+                    let surface = run(&mut d, &BTreeSet::new(), "Box 2 2 2");
+                    let source = run(&mut d, &BTreeSet::new(), "Line 0 0 0 0 0 1");
+                    surface.union(&source).copied().collect()
                 }
                 "OrientOnCrv" => {
                     let path = run(&mut d, &BTreeSet::new(), "Arc 4 0 90");
