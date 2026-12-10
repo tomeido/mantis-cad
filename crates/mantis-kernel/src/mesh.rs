@@ -142,20 +142,26 @@ impl Mesh {
         self.signed_volume_about(Vec3::ZERO)
     }
 
-    /// Integrate signed tetrahedra from a reference point near a closed mesh.
-    /// A local reference reduces cancellation on models far from the origin.
+    /// Signed tetrahedral sum relative to the given reference point.
     pub fn signed_volume_about(&self, reference: Vec3) -> f64 {
         let n = self.positions.len();
+        let mut anchor = None;
+        let mut area_vector = Vec3::ZERO;
         let mut acc = 0.0;
         for tri in &self.indices {
             let (ia, ib, ic) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
             if ia >= n || ib >= n || ic >= n {
                 continue;
             }
-            let [a, b, c] = [ia, ib, ic].map(|id| self.positions[id] - reference);
-            acc += a.dot(b.cross(c)) / 6.0;
+            let (a, b, c) = (self.positions[ia], self.positions[ib], self.positions[ic]);
+            let origin = *anchor.get_or_insert(a);
+            let twice_area = (b - a).cross(c - a);
+            acc += (a - origin).dot(twice_area) / 6.0;
+            area_vector = area_vector + twice_area;
         }
-        acc
+        // Accumulate near the mesh and shift the reference once. The oriented
+        // face areas of a closed shell cancel, so only open meshes need this shift.
+        acc + anchor.map_or(0.0, |origin| (origin - reference).dot(area_vector) / 6.0)
     }
 
     /// Wavefront OBJ export: one `v` line per position, one `vn` line per
@@ -420,6 +426,40 @@ mod tests {
         let area = 2.0 * (2.0 * 3.0 + 3.0 * 4.0 + 2.0 * 4.0);
         assert!((m.area() - area).abs() < 1e-9);
         assert_closed_outward(&m);
+    }
+
+    #[test]
+    fn translated_boxes_preserve_signed_volume() {
+        let origin = Vec3::new(1e9, 1e9, 1e9);
+        let make_box = |origin| Mesh::box_mesh(&Plane::from_normal(origin, Vec3::Z), 2., 3., 4.);
+        let mut mesh = make_box(origin);
+        assert!((mesh.volume() - 24.).abs() < 1e-9, "{}", mesh.volume());
+        assert!((mesh.signed_volume_about(-origin) - 24.).abs() < 1e-9);
+        mesh.append(&make_box(-origin));
+        assert!((mesh.volume() - 48.).abs() < 1e-9, "{}", mesh.volume());
+        for triangle in &mut mesh.indices {
+            triangle.swap(1, 2);
+        }
+        assert!((mesh.volume() + 48.).abs() < 1e-9, "{}", mesh.volume());
+    }
+
+    #[test]
+    fn open_triangle_preserves_its_signed_tetrahedron_against_the_origin() {
+        let a = Vec3::new(1e9, 1e9, 1e9);
+        let mesh = Mesh {
+            positions: vec![
+                Vec3::new(f64::NAN, 0., 0.),
+                a,
+                a + Vec3::new(2., 1., 0.),
+                a + Vec3::new(0., 3., 1.),
+            ],
+            indices: vec![[0, 1, 9], [1, 2, 3]],
+            ..Mesh::default()
+        };
+        // The valid triangle's oriented double-area vector is (1, -2, 6).
+        assert_eq!(mesh.volume(), 5e9 / 6.);
+        assert_eq!(mesh.signed_volume_about(a), 0.);
+        assert_eq!(mesh.signed_volume_about(Vec3::Z * 1e9), -1e9 / 6.);
     }
 
     #[test]
