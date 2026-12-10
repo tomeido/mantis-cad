@@ -708,6 +708,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Project selected geometry onto the active construction plane or specify world xy, xz, or yz.",
     },
     CommandSpec {
+        name: "Stretch",
+        component: "stretch_mesh",
+        example: "Stretch 0 0 1 0 0 3 2",
+        help: "Stretch a region of selected meshes between two XYZ axis points by a factor. Add Length to enter the new interval length, Rigid to move objects without resizing, or Copy to keep the originals.",
+    },
+    CommandSpec {
         name: "Shear",
         component: "shear_geometry",
         example: "Shear 0 0 0 1 0 0 30",
@@ -4774,6 +4780,7 @@ fn execute_with_context(
             | "Bend"
             | "Flow"
             | "Shear"
+            | "Stretch"
             | "Mirror"
             | "Scale"
             | "SetPt"
@@ -4891,6 +4898,8 @@ fn execute_with_context(
     } else {
         None
     };
+    let mut stretch_rigid = false;
+    let mut stretch_length = false;
     let mut shear_rigid = false;
     let mut shear_world = false;
     let mut flow_stretch = false;
@@ -4902,6 +4911,21 @@ fn execute_with_context(
     let mut distribution_options = None;
     let numeric_args = match spec.name {
         "Match" | "ArrayCrv" => &[],
+        "Stretch" => {
+            arity(&[7, 8, 9])?;
+            for option in &args[7..] {
+                match option.to_ascii_lowercase().as_str() {
+                    "rigid" if !stretch_rigid => stretch_rigid = true,
+                    "length" if !stretch_length => stretch_length = true,
+                    _ => {
+                        return Err(
+                            "Use Stretch with optional Length, Rigid, and a final Copy.".into()
+                        )
+                    }
+                }
+            }
+            &args[..7]
+        }
         "Shear" => {
             arity(&[7, 8, 9])?;
             for option in &args[7..] {
@@ -5164,7 +5188,7 @@ fn execute_with_context(
         "Offset" | "Extend" | "Section" | "Contour" | "Scale1D" | "Scale2D" | "SetPt" => {}
         "ScaleNU" => arity(&[3, 6])?,
         "Rotate3D" | "Twist" => arity(&[7])?,
-        "Shear" => {}
+        "Shear" | "Stretch" => {}
         "Taper" => arity(&[8])?,
         "Bend" => arity(&[10])?,
         "SubCrv" => arity(&[2])?,
@@ -5646,6 +5670,7 @@ fn execute_with_context(
             | "Bend"
             | "Flow"
             | "Shear"
+            | "Stretch"
             | "Scale"
             | "Scale1D"
             | "Scale2D"
@@ -6288,6 +6313,27 @@ fn execute_with_context(
                 recipe.vector(id, 3, &nums[6..9], "bend side");
                 recipe.number(id, 4, nums[9].to_radians(), "angle radians");
             }
+            "Stretch" => {
+                recipe.vector(id, 1, &nums[..3], "stretch start");
+                recipe.vector(id, 2, &nums[3..6], "stretch end");
+                recipe.number(
+                    id,
+                    3,
+                    nums[6],
+                    if stretch_length {
+                        "new length"
+                    } else {
+                        "stretch factor"
+                    },
+                );
+                for (port, active) in [(4, stretch_length), (5, stretch_rigid)] {
+                    if active {
+                        let toggle = recipe.add("bool_toggle");
+                        recipe.param(toggle, "value", ParamValue::Bool(true));
+                        recipe.wire(toggle, id, port);
+                    }
+                }
+            }
             "Shear" => {
                 recipe.vector(id, 1, &nums[..3], "shear origin");
                 recipe.vector(id, 2, &nums[3..6], "shear reference point");
@@ -6457,6 +6503,7 @@ fn execute_with_context(
         "Taper",
         "Bend",
         "Shear",
+        "Stretch",
         "Scale",
         "Scale1D",
         "Scale2D",
@@ -10514,6 +10561,7 @@ BLOCK_RECORD
                 | "Twist"
                 | "Taper"
                 | "Bend"
+                | "Stretch"
                 | "Smooth" => run(&mut d, &BTreeSet::new(), "Box 10 10 10"),
                 "ReduceMesh" => run(&mut d, &BTreeSet::new(), "Sphere 5"),
                 "Area" | "DimArea" | "DimVolume" | "Volume" | "Section" | "Contour"

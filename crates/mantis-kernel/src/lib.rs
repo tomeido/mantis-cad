@@ -27,6 +27,7 @@ pub mod orient;
 pub mod polycurve;
 mod rotation_frame;
 pub mod solid;
+pub mod stretch;
 pub mod sweep;
 pub mod taper;
 pub mod twist;

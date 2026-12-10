@@ -478,6 +478,40 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             eval: |inputs, _| evaluate_flow(inputs),
         }),
         Arc::new(FnComponent {
+            type_name: "stretch_mesh",
+            label: "Stretch",
+            category: "Transform",
+            inputs: || {
+                vec![
+                    PortSpec::item("mesh", ValueKind::Mesh),
+                    PortSpec::item("start", ValueKind::Vector),
+                    PortSpec::item("end", ValueKind::Vector),
+                    PortSpec::item("amount", ValueKind::Number),
+                    PortSpec::item_default("absolute length", ValueKind::Bool, Value::Bool(false)),
+                    PortSpec::item_default("rigid", ValueKind::Bool, Value::Bool(false)),
+                ]
+            },
+            outputs: || vec![PortSpec::item("mesh", ValueKind::Mesh)],
+            eval: |inputs, _| {
+                let mesh = util::mesh(inputs, 0, "mesh")?;
+                let start = util::vector(inputs, 1, "start")?;
+                let end = util::vector(inputs, 2, "end")?;
+                let amount = util::finite(inputs, 3, "amount")?;
+                let absolute_length = util::boolean(inputs, 4, "absolute length")?;
+                let rigid = util::boolean(inputs, 5, "rigid")?;
+                Ok(vec![Value::Mesh(Arc::new(
+                    mantis_kernel::stretch::stretch_mesh(
+                        &mesh,
+                        start,
+                        end,
+                        amount,
+                        absolute_length,
+                        rigid,
+                    )?,
+                ))])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "shear_geometry",
             label: "Shear",
             category: "Transform",
