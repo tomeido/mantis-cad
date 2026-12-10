@@ -708,6 +708,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Project selected geometry onto the active construction plane or specify world xy, xz, or yz.",
     },
     CommandSpec {
+        name: "CageEdit",
+        component: "cage_edit_mesh",
+        example: "CageEdit 8 0 0 1",
+        help: "Create an editable eight-point box cage around selected meshes. Optionally enter a corner number from 1 to 8 and an initial XYZ offset. Add Copy to keep the originals.",
+    },
+    CommandSpec {
         name: "Stretch",
         component: "stretch_geometry",
         example: "Stretch 0 0 1 0 0 3 2",
@@ -4795,6 +4801,7 @@ fn execute_with_context(
             | "Flow"
             | "Shear"
             | "Stretch"
+            | "CageEdit"
             | "OrientOnCrv"
             | "OrientOnSrf"
             | "Mirror"
@@ -5256,6 +5263,15 @@ fn execute_with_context(
         "ScaleNU" => arity(&[3, 6])?,
         "Rotate3D" | "Twist" => arity(&[7])?,
         "Shear" | "Stretch" | "OrientOnCrv" | "OrientOnSrf" => {}
+        "CageEdit" => {
+            arity(&[0, 4])?;
+            if nums
+                .first()
+                .is_some_and(|corner| !(1.0..=8.0).contains(corner) || corner.fract() != 0.0)
+            {
+                return Err("CageEdit corner must be a whole number from 1 to 8.".into());
+            }
+        }
         "Taper" => arity(&[8])?,
         "Bend" => arity(&[10])?,
         "SubCrv" => arity(&[2])?,
@@ -5641,7 +5657,8 @@ fn execute_with_context(
     let duplicate_faces = spec.name == "ExtractDuplicateMeshFaces";
     let mesh_face_extraction = duplicate_faces || extracting_nonmanifold;
     let mesh_parts = mesh_split || boolean_split || mesh_face_extraction;
-    if joining || mesh_parts {
+    let cage_edit = spec.name == "CageEdit";
+    if joining || mesh_parts || cage_edit {
         doc.evaluate();
     }
     let first_output = |node| {
@@ -5649,6 +5666,46 @@ fn execute_with_context(
             .outputs
             .get(&node)
             .and_then(|ports| ports.first())
+    };
+    let cage = if cage_edit {
+        use mantis_kernel::{
+            cage::{cage_bounds, cage_corners, CAGE_CORNERS},
+            BBox, Vec3,
+        };
+        let bounds = selected.iter().try_fold(BBox::EMPTY, |bounds, &node| {
+            let geometry = first_output(node).ok_or("Select meshes for CageEdit.")?;
+            geometry
+                .geometry_bounds(None)
+                .map(|object| bounds.union(object))
+        })?;
+        let bounds = cage_bounds(bounds)?;
+        let mut points = cage_corners(bounds);
+        if let [corner, x, y, z] = nums.as_slice() {
+            let index = *corner as usize - 1;
+            points[index] = points[index] + Vec3::new(*x, *y, *z);
+        }
+        let min = [bounds.min.x, bounds.min.y, bounds.min.z];
+        let max = [bounds.max.x, bounds.max.y, bounds.max.z];
+        let minimum = recipe.vector_node(&min, "cage rest minimum");
+        let maximum = recipe.vector_node(&max, "cage rest maximum");
+        let handles: [NodeId; 8] = std::array::from_fn(|index| {
+            let point = recipe.add("point_xyz");
+            let corner = format!("Cage corner {}", CAGE_CORNERS[index]);
+            recipe.param(point, "label", ParamValue::Text(corner));
+            recipe.param(point, "__preview", ParamValue::Bool(false));
+            let Vec3 { x, y, z } = points[index];
+            for (port, (value, label)) in [x, y, z]
+                .into_iter()
+                .zip(["cage X", "cage Y", "cage Z"])
+                .enumerate()
+            {
+                recipe.number(point, port as u16, value, label);
+            }
+            point
+        });
+        Some((minimum, maximum, handles))
+    } else {
+        None
     };
     let mesh_join = joining
         && selected.iter().all(|&node| match first_output(node) {
@@ -5753,6 +5810,7 @@ fn execute_with_context(
             | "Flow"
             | "Shear"
             | "Stretch"
+            | "CageEdit"
             | "OrientOnCrv"
             | "OrientOnSrf"
             | "Scale"
@@ -6397,6 +6455,14 @@ fn execute_with_context(
                 recipe.vector(id, 3, &nums[6..9], "bend side");
                 recipe.number(id, 4, nums[9].to_radians(), "angle radians");
             }
+            "CageEdit" => {
+                let (minimum, maximum, handles) = cage.as_ref().unwrap();
+                recipe.wire(*minimum, id, 1);
+                recipe.wire(*maximum, id, 2);
+                for (i, &handle) in handles.iter().enumerate() {
+                    recipe.wire(handle, id, i as u16 + 3);
+                }
+            }
             "Stretch" => {
                 recipe.vector(id, 1, &nums[..3], "stretch start");
                 recipe.vector(id, 2, &nums[3..6], "stretch end");
@@ -6625,6 +6691,7 @@ fn execute_with_context(
         "Bend",
         "Shear",
         "Stretch",
+        "CageEdit",
         "Scale",
         "Scale1D",
         "Scale2D",
@@ -10683,6 +10750,7 @@ BLOCK_RECORD
                 | "Taper"
                 | "Bend"
                 | "Stretch"
+                | "CageEdit"
                 | "Smooth" => run(&mut d, &BTreeSet::new(), "Box 10 10 10"),
                 "ReduceMesh" => run(&mut d, &BTreeSet::new(), "Sphere 5"),
                 "Area" | "DimArea" | "DimVolume" | "Volume" | "Section" | "Contour"

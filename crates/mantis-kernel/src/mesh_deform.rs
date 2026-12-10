@@ -1,5 +1,5 @@
 use crate::{Mesh, Vec3};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const MAX_VERTICES: usize = 500_000;
 pub(crate) const MAX_FACES: usize = 1_000_000;
@@ -32,6 +32,26 @@ pub(crate) fn deform_mesh(
     needs_split: impl Fn(Vec3, Vec3, f64, f64) -> bool,
     transform: impl Fn(Vec3, f64) -> Result<Vec3, String>,
 ) -> Result<Mesh, String> {
+    deform_mesh_with_faces(
+        mesh,
+        name,
+        size_error,
+        sample,
+        needs_split,
+        None::<fn([Vec3; 3], [f64; 3]) -> bool>,
+        transform,
+    )
+}
+
+pub(crate) fn deform_mesh_with_faces(
+    mesh: &Mesh,
+    name: &str,
+    size_error: &str,
+    sample: impl Fn(Vec3) -> Result<f64, String>,
+    needs_split: impl Fn(Vec3, Vec3, f64, f64) -> bool,
+    split_face: Option<impl Fn([Vec3; 3], [f64; 3]) -> bool>,
+    transform: impl Fn(Vec3, f64) -> Result<Vec3, String>,
+) -> Result<Mesh, String> {
     validate_mesh(mesh, name, size_error)?;
     let mut positions = mesh.positions.clone();
     let mut values = positions
@@ -43,6 +63,21 @@ pub(crate) fn deform_mesh(
     for _ in 0..32 {
         let mut midpoints = BTreeMap::new();
         let mut faces = Vec::with_capacity(indices.len());
+        let mut face_edges = BTreeSet::new();
+        if let Some(split_face) = &split_face {
+            for &[a, b, c] in &indices {
+                let triangle = [a, b, c];
+                if split_face(
+                    triangle.map(|index| positions[index as usize]),
+                    triangle.map(|index| values[index as usize]),
+                ) {
+                    for (u, v) in [(a, b), (b, c), (c, a)] {
+                        face_edges
+                            .insert(geometric_edge(positions[u as usize], positions[v as usize]));
+                    }
+                }
+            }
+        }
         for [a, b, c] in indices {
             let mut mids = [None; 3];
             for (slot, (left, right)) in mids.iter_mut().zip([(a, b), (b, c), (c, a)]) {
@@ -50,8 +85,10 @@ pub(crate) fn deform_mesh(
                 let to = values[right as usize];
                 let a = positions[left as usize];
                 let b = positions[right as usize];
-                if needs_split(a, b, from, to) {
-                    let key = (left.min(right), left.max(right));
+                let key = (left.min(right), left.max(right));
+                if (!face_edges.is_empty() && face_edges.contains(&geometric_edge(a, b)))
+                    || needs_split(a, b, from, to)
+                {
                     let midpoint = if let Some(&index) = midpoints.get(&key) {
                         index
                     } else {
@@ -90,6 +127,16 @@ pub(crate) fn deform_mesh(
         indices = faces;
     }
     Err(size_error.into())
+}
+
+// Faces with split normals can have separate indices for the same edge.
+fn geometric_edge(a: Vec3, b: Vec3) -> ([u64; 3], [u64; 3]) {
+    let key = |point: Vec3| {
+        [point.x, point.y, point.z].map(|coord| if coord == 0.0 { 0 } else { coord.to_bits() })
+    };
+    let a = key(a);
+    let b = key(b);
+    (a.min(b), a.max(b))
 }
 
 fn split_triangle(mut vertices: [u32; 3], mut mids: [Option<u32>; 3], faces: &mut Vec<[u32; 3]>) {

@@ -5,6 +5,7 @@
 
 mod area;
 pub mod bend;
+pub mod cage;
 pub mod curve;
 pub mod curve_corner;
 mod curve_deform;
