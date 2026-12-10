@@ -227,6 +227,7 @@ const FROZEN_TYPE_NAMES: &[&str] = &[
     "array_linear",
     "array_polar",
     "array_curve",
+    "orient_on_curve",
     // Analysis
     "extract_points",
     "bbox",

@@ -739,6 +739,35 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         Arc::new(FnComponent {
+            type_name: "orient_on_curve",
+            label: "Orient on Curve",
+            category: "Transform",
+            inputs: || {
+                vec![
+                    geo_in(),
+                    PortSpec::item("path", ValueKind::Curve),
+                    PortSpec::item("arc length fraction", ValueKind::Number),
+                    plane_in(),
+                    PortSpec::item_default("perpendicular", ValueKind::Bool, Value::Bool(false)),
+                    PortSpec::item_default("flip", ValueKind::Bool, Value::Bool(false)),
+                    PortSpec::item_default("rotation", ValueKind::Number, Value::Number(0.0)),
+                ]
+            },
+            outputs: geo_out,
+            eval: |inputs, _| {
+                let geometry = util::any(inputs, 0, "geometry")?;
+                let path = util::curve(inputs, 1, "path")?;
+                let fraction = util::finite(inputs, 2, "arc length fraction")?;
+                let plane = util::plane(inputs, 3, "plane")?;
+                let perpendicular = util::boolean(inputs, 4, "perpendicular")?;
+                let flip = util::boolean(inputs, 5, "flip")?;
+                let rotation = util::finite(inputs, 6, "rotation")?;
+                let transform =
+                    path.orient_on_curve(fraction, &plane, perpendicular, flip, rotation)?;
+                checked_transform(geometry, &transform, "OrientOnCrv")
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "array_curve",
             label: "Array Along Curve",
             category: "Transform",
