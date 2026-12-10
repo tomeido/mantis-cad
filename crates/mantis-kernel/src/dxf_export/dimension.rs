@@ -1,5 +1,14 @@
 use super::{object_plane, DxfText, Writer, MAX_DXF_BYTES};
-use crate::{dxf::DxfLinearDimension, Curve, Plane, Vec3};
+use crate::{
+    dxf::{DxfLinearDimension, DxfRadialDimension},
+    Curve, Plane, Vec3,
+};
+
+#[derive(Clone, Copy)]
+pub(super) enum DimensionPicture<'a> {
+    Linear(&'a DxfLinearDimension),
+    Radial(&'a DxfRadialDimension),
+}
 
 pub(super) struct BlockRecord {
     name: String,
@@ -56,16 +65,64 @@ impl DimensionGraphic {
             length,
         })
     }
+}
 
-    fn label(&self) -> String {
-        if self.length < 0.001 {
-            format!("{:.3e}", self.length)
-        } else {
-            format!("{:.3}", self.length)
-                .trim_end_matches('0')
-                .trim_end_matches('.')
-                .to_string()
+fn measurement_label(length: f64) -> String {
+    if length < 0.001 {
+        format!("{length:.3e}")
+    } else {
+        format!("{length:.3}")
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_string()
+    }
+}
+
+struct RadialGraphic {
+    frame: Plane,
+    radius: f64,
+    measured: f64,
+    opposite: Vec3,
+}
+
+impl RadialGraphic {
+    fn new(dimension: &DxfRadialDimension) -> Result<Self, String> {
+        let radius = dimension.center.distance(dimension.rim);
+        if !radius.is_finite() || radius <= 1e-9 || !dimension.label.is_finite() {
+            return Err(
+                "A DXF radial dimension needs a positive radius and a finite label position."
+                    .into(),
+            );
         }
+        let x_axis = (dimension.rim - dimension.center) / radius;
+        let toward_label = dimension.label - dimension.center;
+        let side = toward_label - x_axis * toward_label.dot(x_axis);
+        let y_axis = if side.length() > 1e-9 {
+            side.normalized()
+        } else {
+            Plane::from_normal(Vec3::ZERO, x_axis).x_axis
+        };
+        let frame = Plane {
+            origin: dimension.center,
+            x_axis,
+            y_axis,
+        };
+        let measured = if dimension.diameter {
+            radius * 2.0
+        } else {
+            radius
+        };
+        let opposite = if dimension.diameter {
+            dimension.center + (dimension.center - dimension.rim)
+        } else {
+            dimension.center
+        };
+        Ok(Self {
+            frame,
+            radius,
+            measured,
+            opposite,
+        })
     }
 }
 
@@ -117,7 +174,7 @@ impl Writer {
     pub(super) fn write_blocks(
         &mut self,
         blocks: &[BlockRecord],
-        dimensions: &[&DxfLinearDimension],
+        dimensions: &[DimensionPicture<'_>],
     ) -> Result<(), String> {
         self.group(0, "SECTION");
         self.group(2, "BLOCKS");
@@ -129,8 +186,11 @@ impl Writer {
             self.point(10, Vec3::ZERO)?;
             self.group(3, &block.name);
             self.group(1, "");
-            if let Some(dimension) = i.checked_sub(2).and_then(|index| dimensions.get(index)) {
-                self.dimension_picture(dimension)?;
+            if let Some(picture) = i.checked_sub(2).and_then(|index| dimensions.get(index)) {
+                match picture {
+                    DimensionPicture::Linear(dimension) => self.dimension_picture(dimension)?,
+                    DimensionPicture::Radial(dimension) => self.radial_picture(dimension)?,
+                }
             }
             self.entity("ENDBLK", "0", "AcDbBlockEnd");
             if self.text.len() > MAX_DXF_BYTES {
@@ -150,28 +210,12 @@ impl Writer {
         let direction = (second - first) / graphic.length;
         let arrow_size = graphic.height.min(graphic.length * 0.2);
         let arrow_offset = graphic.plane.y_axis * (arrow_size * 0.3);
-        let line = |writer: &mut Self, from, to| {
-            if from == to {
-                return Ok(());
-            }
-            writer.curve(
-                "0",
-                &Curve::Line {
-                    a: local(from),
-                    b: local(to),
-                },
-            )
-        };
-        line(self, dimension.start, first)?;
-        line(self, dimension.end, second)?;
-        line(self, first, second)?;
-        for (tip, toward) in [(first, direction), (second, -direction)] {
-            let base = tip + toward * arrow_size;
-            for offset in [arrow_offset, -arrow_offset] {
-                line(self, tip, base + offset)?;
-            }
-        }
-        let label = graphic.label();
+        self.picture_line(ocs, dimension.start, first)?;
+        self.picture_line(ocs, dimension.end, second)?;
+        self.picture_line(ocs, first, second)?;
+        self.picture_arrow(ocs, first, direction * arrow_size, arrow_offset)?;
+        self.picture_arrow(ocs, second, -direction * arrow_size, arrow_offset)?;
+        let label = measurement_label(graphic.length);
         let baseline = graphic.center
             - graphic.plane.x_axis * (label.chars().count() as f64 * graphic.height * 0.3)
             - graphic.plane.y_axis * (graphic.height * 0.5);
@@ -184,6 +228,97 @@ impl Writer {
                 text: label,
             },
         )
+    }
+
+    fn picture_line(&mut self, frame: Plane, from: Vec3, to: Vec3) -> Result<(), String> {
+        if from == to {
+            return Ok(());
+        }
+        self.curve(
+            "0",
+            &Curve::Line {
+                a: from_world(frame, from),
+                b: from_world(frame, to),
+            },
+        )
+    }
+
+    fn picture_arrow(
+        &mut self,
+        frame: Plane,
+        tip: Vec3,
+        inward: Vec3,
+        side: Vec3,
+    ) -> Result<(), String> {
+        let base = tip + inward;
+        self.picture_line(frame, tip, base + side)?;
+        self.picture_line(frame, tip, base - side)
+    }
+
+    fn radial_picture(&mut self, dimension: &DxfRadialDimension) -> Result<(), String> {
+        let graphic = RadialGraphic::new(dimension)?;
+        let frame = graphic.frame;
+        let ocs = object_plane(frame.normal())?;
+        let height = (graphic.measured * 0.07).clamp(1e-8, 5.0);
+        let arrow_size = height.min(graphic.radius * 0.2);
+        let arrow_offset = frame.y_axis * (arrow_size * 0.3);
+        self.picture_line(ocs, graphic.opposite, dimension.rim)?;
+        self.picture_line(ocs, dimension.rim, dimension.label)?;
+        self.picture_arrow(ocs, dimension.rim, -frame.x_axis * arrow_size, arrow_offset)?;
+        if dimension.diameter {
+            self.picture_arrow(
+                ocs,
+                graphic.opposite,
+                frame.x_axis * arrow_size,
+                arrow_offset,
+            )?;
+        }
+        let prefix = if dimension.diameter { "Ø" } else { "R" };
+        let label = format!("{prefix}{}", measurement_label(graphic.measured));
+        let baseline = dimension.label
+            - frame.x_axis * (label.chars().count() as f64 * height * 0.3)
+            - frame.y_axis * (height * 0.5);
+        self.single_line_text(
+            "0",
+            &DxfText {
+                origin: from_world(ocs, baseline),
+                right: from_world(ocs, frame.x_axis) * height,
+                up: from_world(ocs, frame.y_axis) * height,
+                text: label,
+            },
+        )
+    }
+
+    pub(super) fn radial_dimension(
+        &mut self,
+        layer: &str,
+        dimension: &DxfRadialDimension,
+        block: &BlockRecord,
+    ) -> Result<(), String> {
+        let graphic = RadialGraphic::new(dimension)?;
+        let normal = graphic.frame.normal();
+        let ocs = object_plane(normal)?;
+        self.entity("DIMENSION", layer, "AcDbDimension");
+        self.group(2, &block.name);
+        self.point(10, graphic.opposite)?;
+        self.point(11, from_world(ocs, dimension.label))?;
+        // Bit 32 marks the anonymous picture; bit 128 preserves the explicit label position.
+        let kind = if dimension.diameter { 3 } else { 4 };
+        self.group(70, kind | 32 | 128);
+        self.group(3, "Standard");
+        self.group(42, graphic.measured);
+        self.point(210, normal)?;
+        self.group(
+            100,
+            if dimension.diameter {
+                "AcDbDiametricDimension"
+            } else {
+                "AcDbRadialDimension"
+            },
+        );
+        self.point(15, dimension.rim)?;
+        self.group(40, (dimension.label - dimension.rim).length());
+        Ok(())
     }
 
     pub(super) fn linear_dimension(

@@ -1807,7 +1807,9 @@ fn collect_geometry_records(
             let record = GeometryRecord::from_json(data)?;
             match record.geometry {
                 // The native exchange bridge has no writer for these DXF annotations.
-                GeometryData::PlanarText { .. } | GeometryData::LinearDimension { .. } => {}
+                GeometryData::PlanarText { .. }
+                | GeometryData::LinearDimension { .. }
+                | GeometryData::RadialDimension { .. } => {}
                 GeometryData::AnnotationDot { .. } if !include_annotations => {}
                 _ => objects.push(record),
             }

@@ -1831,9 +1831,16 @@ pub fn visible_dxf(
                 };
                 DxfGeometry::LinearDimension(annotation)
             }
+            SceneGeom::RadialDimension(dimension) => {
+                DxfGeometry::RadialDimension(dxf::DxfRadialDimension {
+                    center: dimension.center,
+                    rim: dimension.rim,
+                    label: dimension.label,
+                    diameter: dimension.diameter,
+                })
+            }
             SceneGeom::Mesh(_)
             | SceneGeom::AnnotationDot(_)
-            | SceneGeom::RadialDimension(_)
             | SceneGeom::AngularDimension(_)
             | SceneGeom::LeaderAnnotation(_) => {
                 omitted += 1;
@@ -1974,6 +1981,12 @@ pub fn import_geometry_file(
                         end: dimension.end,
                         placement: dimension.placement,
                         plane: dimension.plane,
+                    },
+                    DxfGeometry::RadialDimension(dimension) => GeometryData::RadialDimension {
+                        center: dimension.center,
+                        rim: dimension.rim,
+                        label: dimension.label,
+                        diameter: dimension.diameter,
                     },
                     DxfGeometry::SingleLineText(text) => GeometryData::PlanarText {
                         origin: text.origin,
@@ -6540,6 +6553,33 @@ BLOCK_RECORD
         assert_eq!(d.graph, original);
         d.undo_pending().unwrap();
         assert!(d.graph.nodes.is_empty());
+    }
+
+    #[test]
+    fn radial_dxf_measurements_remain_editable_when_reexported_after_moving() {
+        let mut d = doc();
+        let source = b"0\nSECTION\n2\nENTITIES\n0\nDIMENSION\n8\nCircles\n70\n36\n10\n1\n20\n2\n15\n4\n25\n6\n11\n7\n21\n7\n0\nENDSEC\n0\nEOF\n";
+        let radius = import_geometry_file(&mut d, GeometryImportFormat::Dxf, "Rings.dxf", source)
+            .unwrap()
+            .selection;
+        let moved = run(&mut d, &radius, "Move 10 0 0");
+        let Value::RadialDimension(dimension) = first(&mut d, &moved) else {
+            panic!("expected an editable radius");
+        };
+        assert_eq!(dimension.length(), 5.0);
+        assert_eq!(dimension.center, Vec3::new(11.0, 2.0, 0.0));
+        let viewport = crate::viewport::ViewportPanel::new();
+        let (dxf, omitted) = visible_dxf(&mut d, &viewport.object_visibility).unwrap();
+        assert_eq!(omitted, 0);
+        let drawing = mantis_kernel::dxf::read_ascii(dxf.as_bytes()).unwrap();
+        assert_eq!(drawing.entities[0].layer, "Circles");
+        let mantis_kernel::dxf::DxfGeometry::RadialDimension(exported) =
+            &drawing.entities[0].geometry
+        else {
+            panic!("expected an exported radius");
+        };
+        assert_eq!(exported.center, dimension.center);
+        assert!(exported.label.distance(dimension.label) < 1e-9);
     }
 
     #[test]

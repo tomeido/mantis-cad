@@ -1,7 +1,9 @@
 //! Baked interchange geometry. Only validated, self-contained data enters
 //! evaluation; importing and CAD engine execution happen outside the graph.
 
-use crate::{AlignedDimension, AnnotationDot, AnnotationDotStyle, DimensionAxis, Value};
+use crate::{
+    AlignedDimension, AnnotationDot, AnnotationDotStyle, DimensionAxis, RadialDimension, Value,
+};
 use mantis_kernel::{Curve, Mesh, Plane, Vec3};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -55,6 +57,12 @@ pub enum GeometryData {
         placement: Vec3,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         plane: Option<Plane>,
+    },
+    RadialDimension {
+        center: Vec3,
+        rim: Vec3,
+        label: Vec3,
+        diameter: bool,
     },
     Plane {
         plane: Plane,
@@ -175,6 +183,26 @@ impl GeometryData {
                 linear_dimension(*start, *end, *placement, *plane).map_err(str::to_string)?;
                 Ok(())
             }
+            Self::RadialDimension {
+                center,
+                rim,
+                label,
+                diameter,
+            } => {
+                valid_point(*center)?;
+                valid_point(*rim)?;
+                valid_point(*label)?;
+                let dimension = RadialDimension {
+                    center: *center,
+                    rim: *rim,
+                    label: *label,
+                    diameter: *diameter,
+                };
+                if !dimension.is_valid() {
+                    return Err("Geometry radial dimension must have a nonzero radius.".into());
+                }
+                Ok(())
+            }
             Self::Plane { plane } => valid_plane(plane),
             Self::Curve { curve } => valid_curve(curve),
             Self::Mesh { mesh } => {
@@ -242,6 +270,17 @@ impl GeometryData {
             } => linear_dimension(start, end, placement, plane)
                 .map(Value::AlignedDimension)
                 .unwrap_or(Value::Null),
+            Self::RadialDimension {
+                center,
+                rim,
+                label,
+                diameter,
+            } => Value::RadialDimension(RadialDimension {
+                center,
+                rim,
+                label,
+                diameter,
+            }),
             Self::Plane { plane } => Value::Plane(plane),
             Self::Curve { curve } => Value::Curve(Arc::new(curve)),
             Self::Mesh { mut mesh } => {

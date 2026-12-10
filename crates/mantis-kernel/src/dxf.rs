@@ -28,6 +28,14 @@ pub enum DxfGeometry {
     MultilineText(DxfText),
     SingleLineText(DxfText),
     LinearDimension(DxfLinearDimension),
+    RadialDimension(DxfRadialDimension),
+}
+
+pub struct DxfRadialDimension {
+    pub center: Vec3,
+    pub rim: Vec3,
+    pub label: Vec3,
+    pub diameter: bool,
 }
 
 pub struct DxfLinearDimension {
@@ -89,7 +97,7 @@ impl Group<'_> {
     }
 }
 
-/// Read editable model-space points, curves, plain text, and linear dimensions.
+/// Read editable model-space points, curves, plain text, and dimensions.
 /// Drawing units convert to millimeters when the header declares them.
 pub fn read_ascii(bytes: &[u8]) -> Result<DxfDrawing, String> {
     if bytes.len() > MAX_DXF_BYTES {
@@ -478,17 +486,51 @@ fn decode_mtext(encoded: &str) -> Option<String> {
     Some(text)
 }
 
-fn parse_linear_dimension(fields: Fields<'_>, scale: f64) -> Result<Option<DxfGeometry>, String> {
+fn parse_dimension(fields: Fields<'_>, scale: f64) -> Result<Option<DxfGeometry>, String> {
     let flags = fields.flags(70)?;
     let kind = flags & 31;
-    if !matches!(kind, 0 | 1) || flags & !63 != 0 {
+    if flags & !(31 | 32 | 128) != 0 || fields.get(1).is_some_and(|text| !matches!(text, "" | "<>"))
+    {
         return Ok(None);
     }
-    // Group 1 can override or suppress the computed measurement. Group 52
-    // can skew extension lines. Preserve the document by skipping them.
-    if fields.get(1).is_some_and(|text| !matches!(text, "" | "<>"))
-        || fields.number(52, Some(0.0))? != 0.0
-    {
+    match kind {
+        0 | 1 if flags & 128 == 0 => parse_linear_dimension(fields, scale, kind == 0),
+        3 | 4 => parse_radial_dimension(fields, scale, kind == 3),
+        _ => Ok(None),
+    }
+}
+
+fn parse_radial_dimension(
+    fields: Fields<'_>,
+    scale: f64,
+    diameter: bool,
+) -> Result<Option<DxfGeometry>, String> {
+    let reference = fields.point(10, scale)?;
+    let rim = fields.point(15, scale)?;
+    let center = if diameter {
+        reference.lerp(rim, 0.5)
+    } else {
+        reference
+    };
+    let text = fields.point(11, scale)?;
+    let label = fields.ocs()?.point_at_3(text.x, text.y, text.z);
+    if center.distance(rim) <= 1e-9 || [label.x, label.y, label.z].iter().any(|c| c.abs() > 1e12) {
+        return Ok(None);
+    }
+    Ok(Some(DxfGeometry::RadialDimension(DxfRadialDimension {
+        center,
+        rim,
+        label,
+        diameter,
+    })))
+}
+
+fn parse_linear_dimension(
+    fields: Fields<'_>,
+    scale: f64,
+    rotated: bool,
+) -> Result<Option<DxfGeometry>, String> {
+    if fields.number(52, Some(0.0))? != 0.0 {
         return Ok(None);
     }
     let start = fields.point(13, scale)?;
@@ -496,7 +538,7 @@ fn parse_linear_dimension(fields: Fields<'_>, scale: f64) -> Result<Option<DxfGe
     let placement = fields.point(10, scale)?;
     let span = end - start;
     let relative = placement - start;
-    let plane = if kind == 0 {
+    let plane = if rotated {
         let ocs = fields.ocs()?;
         let radians = fields.number(50, Some(0.0))?.to_radians();
         let (sin, cos) = radians.sin_cos();
@@ -538,7 +580,7 @@ fn parse_entity(name: &str, fields: Fields<'_>, scale: f64) -> Result<Option<Dxf
         "POINT" => return Ok(Some(DxfGeometry::Point(fields.point(10, scale)?))),
         "MTEXT" => return parse_mtext(fields, scale),
         "TEXT" => return parse_single_line_text(fields, scale),
-        "DIMENSION" => return parse_linear_dimension(fields, scale),
+        "DIMENSION" => return parse_dimension(fields, scale),
         "LINE" => {
             let a = fields.point(10, scale)?;
             let b = fields.point(11, scale)?;
@@ -918,6 +960,32 @@ mod tests {
         assert!(plane.x_axis.distance(Vec3::Z) < 1e-9);
         assert!(plane.normal().distance(Vec3::X) < 1e-9);
         assert!(((rotated.end - rotated.start).dot(plane.x_axis) - 101.6).abs() < 1e-9);
+    }
+
+    #[test]
+    fn dxf_imports_radial_and_diameter_dimensions_with_an_object_space_label() {
+        let entities = concat!(
+            "0\nDIMENSION\n8\nCircles\n70\n36\n10\n1\n20\n2\n30\n3\n15\n1\n25\n5\n35\n7\n",
+            "210\n1\n220\n0\n230\n0\n11\n5\n21\n2\n31\n1\n",
+            "0\nDIMENSION\n8\nCircles\n70\n163\n10\n1\n20\n-1\n30\n-1\n15\n1\n25\n5\n35\n7\n",
+            "210\n1\n220\n0\n230\n0\n11\n6\n21\n4\n31\n1\n",
+        );
+        let drawing = read_ascii(drawing(1, entities).as_bytes()).unwrap();
+        assert_eq!(drawing.skipped, 0);
+        assert_eq!(drawing.entities.len(), 2);
+        for (entity, diameter, label) in [
+            (&drawing.entities[0], false, Vec3::new(25.4, 127.0, 50.8)),
+            (&drawing.entities[1], true, Vec3::new(25.4, 152.4, 101.6)),
+        ] {
+            assert_eq!(entity.layer, "Circles");
+            let DxfGeometry::RadialDimension(dimension) = &entity.geometry else {
+                panic!("expected radial dimension");
+            };
+            assert_eq!(dimension.diameter, diameter);
+            assert!(dimension.center.distance(Vec3::new(25.4, 50.8, 76.2)) < 1e-9);
+            assert!((dimension.center.distance(dimension.rim) - 127.0).abs() < 1e-9);
+            assert!(dimension.label.distance(label) < 1e-9);
+        }
     }
 
     #[test]
