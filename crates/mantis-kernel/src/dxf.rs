@@ -30,6 +30,24 @@ pub enum DxfGeometry {
     LinearDimension(DxfLinearDimension),
     RadialDimension(DxfRadialDimension),
     AngularDimension(DxfAngularDimension),
+    Leader(DxfLeader),
+}
+
+pub struct DxfLeader {
+    pub points: Vec<Vec3>,
+    pub text: String,
+}
+
+impl DxfLeader {
+    pub(super) fn valid_annotation(&self) -> bool {
+        (2..=MAX_POLYLINE_VERTICES).contains(&self.points.len())
+            && self
+                .points
+                .windows(2)
+                .all(|pair| pair[0].distance(pair[1]) > 1e-9)
+            && valid_plain_text(&self.text)
+            && !self.text.contains('\n')
+    }
 }
 
 pub struct DxfAngularDimension {
