@@ -25,7 +25,7 @@ pub enum ArrayCurveOrientation {
 
 type LengthTable = Vec<(f64, Vec3, f64)>;
 
-pub(super) struct ArcLengthMap<'a> {
+pub(crate) struct ArcLengthMap<'a> {
     path: &'a Curve,
     pieces: &'a [Curve],
     ends: Vec<f64>,

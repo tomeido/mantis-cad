@@ -161,7 +161,7 @@ pub fn taper_mesh(
             // The taper scale and radial position both vary linearly along an edge.
             (to - from).abs() * radial.length() * 0.25 > tolerance
         },
-        |point, scale| taper.point(point, scale),
+        |point, scale| Ok(taper.point(point, scale)),
     )
 }
 

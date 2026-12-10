@@ -434,6 +434,31 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             eval: |inputs, _| evaluate_bend(inputs),
         }),
         Arc::new(FnComponent {
+            type_name: "flow_mesh",
+            label: "Flow",
+            category: "Transform",
+            inputs: || {
+                vec![
+                    PortSpec::item("mesh", ValueKind::Mesh),
+                    PortSpec::item("base line", ValueKind::Curve),
+                    PortSpec::item("target curve", ValueKind::Curve),
+                    PortSpec::item_default("stretch", ValueKind::Bool, Value::Bool(false)),
+                    PortSpec::item_default("rigid", ValueKind::Bool, Value::Bool(false)),
+                ]
+            },
+            outputs: || vec![PortSpec::item("mesh", ValueKind::Mesh)],
+            eval: |inputs, _| {
+                let mesh = util::mesh(inputs, 0, "mesh")?;
+                let base = util::curve(inputs, 1, "base line")?;
+                let target = util::curve(inputs, 2, "target curve")?;
+                let stretch = util::boolean(inputs, 3, "stretch")?;
+                let rigid = util::boolean(inputs, 4, "rigid")?;
+                Ok(vec![Value::Mesh(Arc::new(mantis_kernel::flow::flow_mesh(
+                    &mesh, &base, &target, stretch, rigid,
+                )?))])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "scale",
             label: "Scale",
             category: "Transform",

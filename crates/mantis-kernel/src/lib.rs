@@ -14,6 +14,7 @@ pub mod curve_projection;
 pub mod curve_quality;
 pub mod dxf;
 pub mod edge_surface;
+pub mod flow;
 pub mod math;
 pub mod mesh;
 mod mesh_deform;

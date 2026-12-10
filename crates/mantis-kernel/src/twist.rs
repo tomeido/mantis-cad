@@ -97,7 +97,7 @@ pub fn twist_mesh(mesh: &Mesh, start: Vec3, end: Vec3, angle: f64) -> Result<Mes
             }
         },
         |_, _, from, to| (from - to).abs() > MAX_TWIST_STEP,
-        |point, rotation| axis.rotate(point, rotation),
+        |point, rotation| Ok(axis.rotate(point, rotation)),
     )
 }
 
