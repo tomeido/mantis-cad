@@ -8,6 +8,7 @@ mod explode_block;
 mod replace_block;
 
 use crate::state::Document;
+use crate::text_outline::TextOutput;
 use crate::util::new_node_id;
 use mantis_graph::{Evaluator, GraphOp, NodeId, ParamValue, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -72,7 +73,7 @@ const COMMANDS: &[CommandSpec] = &[
         name: "TextObject",
         component: "imported_geometry",
         example: "TextObject 2 0 0 0 | 한글 A",
-        help: "Create closed text outline curves on the construction plane. Supply a height and | followed by the text. Pick the outline origin or enter XYZ after the height.",
+        help: "Create text outline curves or add Surface before the height to fill the contours. Follow the height with optional XYZ, | and the text.",
     },
     CommandSpec {
         name: "SetText",
@@ -1197,35 +1198,36 @@ impl CommandPalette {
         }
         if run && self.open {
             let result = match parse(&self.input) {
-                Ok((spec, _)) if matches!(spec.name, "Text" | "TextObject") => {
-                    let outline = spec.name == "TextObject";
-                    parse_planar_text(&self.input, spec.name).and_then(|(height, origin, text)| {
-                        if !doc.editable() {
-                            return Err(
-                                "History is read-only; return to the latest block first.".into()
-                            );
-                        }
-                        if let Some(origin) = origin {
-                            let layer = viewport.active_layer(&doc.graph);
-                            place_text(
-                                doc,
-                                height,
-                                origin,
-                                text,
-                                viewport.construction_plane(),
-                                layer,
-                                outline,
-                            )
-                        } else {
-                            viewport
-                                .start_planar_text(height, text, outline)
-                                .map(|message| CommandResult {
-                                    selection: selection.clone(),
-                                    message,
-                                })
-                        }
-                    })
-                }
+                Ok((spec, _)) if matches!(spec.name, "Text" | "TextObject") => parse_planar_text(
+                    &self.input,
+                    spec.name,
+                )
+                .and_then(|(output, height, origin, text)| {
+                    if !doc.editable() {
+                        return Err(
+                            "History is read-only; return to the latest block first.".into()
+                        );
+                    }
+                    if let Some(origin) = origin {
+                        let layer = viewport.active_layer(&doc.graph);
+                        place_text(
+                            doc,
+                            height,
+                            origin,
+                            text,
+                            viewport.construction_plane(),
+                            layer,
+                            output,
+                        )
+                    } else {
+                        viewport
+                            .start_planar_text(height, text, output)
+                            .map(|message| CommandResult {
+                                selection: selection.clone(),
+                                message,
+                            })
+                    }
+                }),
                 Ok((spec, _)) if spec.name == "Leader" && !leader_uses_coordinates(&self.input) => {
                     let text = annotation_arguments(&self.input).unwrap_or("Note");
                     let text = text.trim_start().strip_prefix('|').unwrap_or(text);
@@ -2771,13 +2773,26 @@ fn execute_leader(
 fn parse_planar_text<'a>(
     input: &'a str,
     command: &str,
-) -> Result<(f64, Option<mantis_kernel::Vec3>, &'a str), String> {
+) -> Result<(TextOutput, f64, Option<mantis_kernel::Vec3>, &'a str), String> {
     let (position, text) = annotation_arguments(input)
         .and_then(|arguments| arguments.split_once('|'))
         .ok_or_else(|| format!("Use {command} height [X Y Z] | your text."))?;
-    let values = position
+    let mut fields = position
         .split(|ch: char| ch.is_whitespace() || ch == ',')
         .filter(|token| !token.is_empty())
+        .peekable();
+    let output = if command == "Text" {
+        TextOutput::Annotation
+    } else if fields
+        .next_if(|field| field.eq_ignore_ascii_case("surface"))
+        .is_some()
+    {
+        TextOutput::Surface
+    } else {
+        fields.next_if(|field| field.eq_ignore_ascii_case("curves"));
+        TextOutput::Curves
+    };
+    let values = fields
         .map(|token| {
             token
                 .parse::<f64>()
@@ -2794,7 +2809,7 @@ fn parse_planar_text<'a>(
     if height <= 1e-9 {
         return Err("Text height must be greater than 1e-9 model units.".into());
     }
-    Ok((height, origin, text))
+    Ok((output, height, origin, text))
 }
 
 fn place_text(
@@ -2804,10 +2819,10 @@ fn place_text(
     text: &str,
     plane: mantis_kernel::Plane,
     layer: Option<NodeId>,
-    outline: bool,
+    output: TextOutput,
 ) -> Result<CommandResult, String> {
-    if outline {
-        return place_text_curves(doc, origin, height, text, plane, layer);
+    if output != TextOutput::Annotation {
+        return place_text_objects(doc, origin, height, text, plane, layer, output);
     }
     let right = plane.x_axis * height;
     let up = plane.y_axis * height;
@@ -2837,43 +2852,78 @@ fn place_text(
     })
 }
 
-fn place_text_curves(
+fn place_text_objects(
     doc: &mut Document,
     origin: mantis_kernel::Vec3,
     height: f64,
     text: &str,
     plane: mantis_kernel::Plane,
     layer: Option<NodeId>,
+    output: TextOutput,
 ) -> Result<CommandResult, String> {
     use mantis_graph::geometry::{GeometryData, GeometryRecord};
 
-    let curves = crate::text_outline::text_curves(text, origin, height, plane)?;
+    const SURFACE_SEGMENTS: usize = 64;
+    let fill = output == TextOutput::Surface;
+    let glyphs = crate::text_outline::glyph_curves(text, origin, height, plane)?;
+    if fill {
+        for curves in &glyphs {
+            mantis_kernel::ops::planar_regions(curves, SURFACE_SEGMENTS)
+                .map_err(|error| format!("TextObject Surface: {error}"))?;
+        }
+    }
     let mut recipe = Recipe::default();
     let mut selection = BTreeSet::new();
-    for (index, curve) in curves.into_iter().enumerate() {
-        let record = GeometryRecord {
-            name: format!("Text outline {}", index + 1),
-            layer: String::new(),
-            geometry: GeometryData::Curve { curve },
-            source: None,
-        };
-        let id = recipe.add("imported_geometry");
-        recipe.param(id, "data", ParamValue::Text(record.to_json()?));
-        if let Some(layer) = layer {
-            recipe.param(
-                id,
-                crate::viewport::layers::LAYER_MEMBERSHIP,
-                ParamValue::Text(layer.to_hex()),
-            );
+    let mut index = 1;
+    for glyph in glyphs {
+        let mut outlines = Vec::with_capacity(glyph.len());
+        for curve in glyph {
+            let record = GeometryRecord {
+                name: format!("Text outline {index}"),
+                layer: String::new(),
+                geometry: GeometryData::Curve { curve },
+                source: None,
+            };
+            let id = recipe.add("imported_geometry");
+            recipe.param(id, "data", ParamValue::Text(record.to_json()?));
+            if let Some(layer) = layer {
+                recipe.param(
+                    id,
+                    crate::viewport::layers::LAYER_MEMBERSHIP,
+                    ParamValue::Text(layer.to_hex()),
+                );
+            }
+            if fill {
+                recipe.param(id, "__preview", ParamValue::Bool(false));
+            }
+            outlines.push(id);
+            index += 1;
         }
-        selection.insert(id);
+        if fill {
+            let boundaries = recipe.merge(&outlines);
+            let id = recipe.add("planar_srf_regions");
+            recipe.wire(boundaries, id, 0);
+            recipe.number(id, 1, SURFACE_SEGMENTS as f64, "Text outline samples");
+            if let Some(layer) = layer {
+                recipe.param(
+                    id,
+                    crate::viewport::layers::LAYER_MEMBERSHIP,
+                    ParamValue::Text(layer.to_hex()),
+                );
+            }
+            selection.insert(id);
+        } else {
+            selection.extend(outlines);
+        }
     }
     recipe.layout(doc);
     doc.apply_ops(recipe.ops)?;
-    Ok(CommandResult {
-        message: format!("Created {} closed text outline curves.", selection.len()),
-        selection,
-    })
+    let message = if fill {
+        format!("Filled {} text glyphs.", selection.len())
+    } else {
+        format!("Created {} closed text outline curves.", selection.len())
+    };
+    Ok(CommandResult { message, selection })
 }
 
 fn execute_annotation_dot(
@@ -3218,7 +3268,7 @@ fn execute_with_context(
         return execute_leader(doc, input, layer);
     }
     if matches!(spec.name, "Text" | "TextObject") {
-        let (height, origin, text) = parse_planar_text(input, spec.name)?;
+        let (output, height, origin, text) = parse_planar_text(input, spec.name)?;
         let origin = origin.ok_or("Enter the text origin or place it in the viewport.")?;
         return place_text(
             doc,
@@ -3227,7 +3277,7 @@ fn execute_with_context(
             text,
             construction_plane.unwrap_or_else(mantis_kernel::Plane::world_xy),
             layer,
-            spec.name == "TextObject",
+            output,
         );
     }
     let annotation_kind = match spec.name {
@@ -5193,6 +5243,50 @@ mod tests {
             first(&mut document, &edited),
             expected(moved_anchor, "Only the copy")
         );
+    }
+
+    #[test]
+    fn text_object_surface_keeps_the_hole_and_its_editable_boundaries() {
+        let mut document = doc();
+        let empty = BTreeSet::new();
+        let original = document.graph.clone();
+        let result = run(&mut document, &empty, "TextObject Surface 2 0 0 0 | O");
+        assert_eq!(result.len(), 1);
+        let node = &document.graph.nodes[result.first().unwrap()];
+        assert_eq!(node.type_name, "planar_srf_regions");
+        let Value::List(parts) = first(&mut document, &result) else {
+            panic!("expected a filled planar glyph");
+        };
+        let [Value::Mesh(fill)] = parts.as_slice() else {
+            panic!("expected one ring mesh");
+        };
+        let glyph = crate::text_outline::glyph_curves(
+            "O",
+            Vec3::ZERO,
+            2.0,
+            mantis_kernel::Plane::world_xy(),
+        )
+        .unwrap();
+        let outer_area = glyph[0]
+            .iter()
+            .map(|curve| {
+                mantis_kernel::ops::planar_surface(curve, 64)
+                    .unwrap()
+                    .area()
+            })
+            .fold(0.0_f64, f64::max);
+        assert!(fill.area() > 0.0 && fill.area() < outer_area * 0.9);
+        assert_eq!(
+            document
+                .graph
+                .nodes
+                .values()
+                .filter(|node| { node.type_name == "imported_geometry" && !node.preview() })
+                .count(),
+            2
+        );
+        document.undo_pending().unwrap();
+        assert_eq!(document.graph, original);
     }
 
     #[test]
