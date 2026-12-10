@@ -81,6 +81,7 @@ pub(super) enum Tool {
     AngularDimension,
     Leader,
     PlanarText,
+    TextObject,
     Move,
     Copy,
     Rotate,
@@ -135,6 +136,7 @@ pub enum Draw {
         origin: Vec3,
         height: f64,
         text: Arc<str>,
+        outline: bool,
     },
     CurveAngle {
         sources: BTreeSet<NodeId>,
@@ -254,7 +256,11 @@ impl Draw {
                 origin: Vec3 { x, y, z },
                 height,
                 text,
-            } => format!("Text {height} {x} {y} {z} | {text}"),
+                outline,
+            } => {
+                let command = if outline { "TextObject" } else { "Text" };
+                format!("{command} {height} {x} {y} {z} | {text}")
+            }
             Self::Leader { points, text } => {
                 let mut command = String::from("Leader");
                 for Vec3 { x, y, z } in points {
@@ -443,8 +449,12 @@ pub(super) enum SnapPreview {
 }
 
 impl Drawing {
-    pub(super) fn prepare_planar_text(&mut self, height: f64, text: Arc<str>) {
-        self.tool = Tool::PlanarText;
+    pub(super) fn prepare_planar_text(&mut self, height: f64, text: Arc<str>, outline: bool) {
+        self.tool = if outline {
+            Tool::TextObject
+        } else {
+            Tool::PlanarText
+        };
         self.planar_text = Some((height, text));
     }
 
@@ -496,6 +506,7 @@ impl Drawing {
                         | Tool::AngularDimension
                         | Tool::Leader
                         | Tool::PlanarText
+                        | Tool::TextObject
                 ))
         {
             self.cancel();
@@ -525,6 +536,7 @@ impl Drawing {
             Tool::AngularDimension => "DimAngle",
             Tool::Leader => "Leader",
             Tool::PlanarText => "Text",
+            Tool::TextObject => "TextObject",
             Tool::Move => "Move",
             Tool::Copy => "Copy",
             Tool::Rotate => "Rotate",
@@ -752,7 +764,7 @@ impl Drawing {
         match (self.tool, self.points.is_empty()) {
             (Tool::Point, _) => "Click a point · Esc cancel",
             (Tool::Leader, true) => "Click the leader arrow point · Esc cancel",
-            (Tool::PlanarText, _) => "Click the text origin · Esc cancel",
+            (Tool::PlanarText | Tool::TextObject, _) => "Click the text origin · Esc cancel",
             (Tool::Leader, false) => "Click leader vertices · Enter finish · Esc cancel",
             (Tool::Line, true) => "Click the line start · Esc cancel",
             (Tool::Line, false) => "Click the line end · Esc cancel",
@@ -907,7 +919,7 @@ impl Drawing {
                 }
             }
             (Tool::Point, _) => Draw::Point(point),
-            (Tool::PlanarText, _) => {
+            (Tool::PlanarText | Tool::TextObject, _) => {
                 let (height, text) = self
                     .planar_text
                     .as_ref()
@@ -916,6 +928,7 @@ impl Drawing {
                     origin: point,
                     height: *height,
                     text: Arc::clone(text),
+                    outline: self.tool == Tool::TextObject,
                 }
             }
             (Tool::SetPoint, _) => Draw::SetCoordinates {

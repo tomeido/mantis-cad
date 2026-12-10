@@ -2792,10 +2792,15 @@ impl ViewportPanel {
         Ok(message.into())
     }
 
-    pub(crate) fn start_planar_text(&mut self, height: f64, text: &str) -> Result<String, String> {
+    pub(crate) fn start_planar_text(
+        &mut self,
+        height: f64,
+        text: &str,
+        outline: bool,
+    ) -> Result<String, String> {
         let text = mantis_graph::PlanarText::validate_text(text)?;
         self.cancel_drawing();
-        self.drawing.prepare_planar_text(height, text);
+        self.drawing.prepare_planar_text(height, text, outline);
         Ok("Pick the text origin.".into())
     }
 

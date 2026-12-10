@@ -154,9 +154,9 @@ fn install_text_fonts(context: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert(
         KOREAN_FALLBACK.into(),
-        std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
-            "../assets/NanumGothic-Regular.ttf"
-        ))),
+        std::sync::Arc::new(egui::FontData::from_static(
+            crate::text_outline::OUTLINE_FONT,
+        )),
     );
     for fallback_order in fonts.families.values_mut() {
         fallback_order.push(KOREAN_FALLBACK.into());
