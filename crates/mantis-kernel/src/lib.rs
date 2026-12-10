@@ -7,6 +7,7 @@ mod area;
 pub mod bend;
 pub mod curve;
 pub mod curve_corner;
+mod curve_deform;
 pub mod curve_extend;
 pub mod curve_offset;
 pub mod curve_projection;

@@ -145,15 +145,10 @@ fn evaluate_bend(inputs: &[Value]) -> Result<Vec<Value>, String> {
         Value::Mesh(mesh) => Value::Mesh(Arc::new(mantis_kernel::bend::bend_mesh(
             mesh, start, end, side, angle,
         )?)),
-        Value::Curve(curve) => {
-            let mantis_kernel::Curve::Line { a, b } = curve.as_ref() else {
-                return Err("Bend needs a straight line or a mesh.".into());
-            };
-            Value::Curve(Arc::new(mantis_kernel::bend::bend_line(
-                *a, *b, start, end, side, angle,
-            )?))
-        }
-        _ => return Err("Bend needs a straight line or a mesh.".into()),
+        Value::Curve(curve) => Value::Curve(Arc::new(mantis_kernel::bend::bend_curve(
+            curve, start, end, side, angle,
+        )?)),
+        _ => return Err("Bend needs a curve or a mesh.".into()),
     };
     Ok(vec![output])
 }
