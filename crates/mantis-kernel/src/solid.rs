@@ -21,7 +21,7 @@ mod mesh_smooth;
 mod mesh_weld;
 mod offset;
 mod sections;
-pub use drawing::{mesh_make_2d, mesh_make_2d_hidden};
+pub use drawing::{mesh_make_2d, mesh_make_2d_hidden, mesh_make_2d_layout, DrawingLayout};
 pub use edges::{mesh_border, mesh_edge_segments, mesh_wireframe, MeshEdgeKind};
 pub use mesh_check::{check_mesh, check_mesh_topology, MeshCheck};
 pub use mesh_normals::{flip_mesh, rebuild_mesh_normals, unify_mesh_normals};

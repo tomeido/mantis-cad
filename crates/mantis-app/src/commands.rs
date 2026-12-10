@@ -506,7 +506,7 @@ const COMMANDS: &[CommandSpec] = &[
         name: "Make2D",
         component: "mesh_make_2d",
         example: "Make2D 10 0 World",
-        help: "Draw selected meshes as orthographic curves on world XY. Use Hidden for occluded edges and View for the active parallel viewport. World and CPlane are also available. An X Y offset places the drawing.",
+        help: "Draw selected meshes on world XY. Use View for the active parallel viewport, World or CPlane for a plan view, or FirstAngle or ThirdAngle for a four-view layout. Hidden draws occluded edges; X Y places the drawing.",
     },
     CommandSpec {
         name: "Section",
@@ -3353,7 +3353,17 @@ fn execute_make_2d(
     planes: CommandPlanes,
     layer: Option<NodeId>,
 ) -> Result<CommandResult, String> {
+    use mantis_kernel::solid::DrawingLayout;
+    let mut layout = None;
     let (args, plane) = match args.split_last() {
+        Some((mode, rest)) if mode.eq_ignore_ascii_case("firstangle") => {
+            layout = Some(DrawingLayout::FirstAngle);
+            (rest, Plane::world_xy())
+        }
+        Some((mode, rest)) if mode.eq_ignore_ascii_case("thirdangle") => {
+            layout = Some(DrawingLayout::ThirdAngle);
+            (rest, Plane::world_xy())
+        }
         Some((view, rest)) if view.eq_ignore_ascii_case("view") => {
             let plane = planes
                 .orthographic_view
@@ -3388,7 +3398,7 @@ fn execute_make_2d(
         }
         _ => {
             return Err(
-                "Make2D accepts Hidden, an optional XY offset, and a World, CPlane, or View orientation.".into(),
+                "Make2D accepts Hidden, an optional XY offset, and World, CPlane, View, FirstAngle, or ThirdAngle.".into(),
             )
         }
     };
@@ -3398,7 +3408,14 @@ fn execute_make_2d(
     }
     let mut recipe = Recipe::default();
     let source = recipe.merge(&selected);
-    let id = recipe.add("mesh_make_2d");
+    let id = recipe.add(if layout.is_some() {
+        "mesh_make_2d_layout"
+    } else {
+        "mesh_make_2d"
+    });
+    if layout == Some(DrawingLayout::FirstAngle) {
+        recipe.param(id, "first_angle", ParamValue::Bool(true));
+    }
     if hidden {
         recipe.param(id, "hidden", ParamValue::Bool(true));
     }
@@ -3415,7 +3432,8 @@ fn execute_make_2d(
         recipe.wire(frame, id, 1);
     }
     if let Some(offset) = offset {
-        recipe.vector(id, 2, &offset, "drawing offset");
+        let port = if layout.is_some() { 1 } else { 2 };
+        recipe.vector(id, port, &offset, "drawing offset");
     }
     if let Some(layer) = layer {
         recipe.param(
@@ -3425,15 +3443,24 @@ fn execute_make_2d(
         );
     }
     let (_, evaluated) = recipe.evaluate(doc, "Make2D")?;
-    let Some(Value::List(curves)) = evaluated.outputs.get(&id).and_then(|ports| ports.first())
-    else {
-        return Err("Make2D did not return a drawing.".into());
-    };
+    let count = evaluated
+        .outputs
+        .get(&id)
+        .and_then(|ports| {
+            ports
+                .iter()
+                .map(|value| match value {
+                    Value::List(curves) => Some(curves.len()),
+                    _ => None,
+                })
+                .sum::<Option<usize>>()
+        })
+        .ok_or("Make2D did not return a drawing.")?;
     let visibility = if hidden { "hidden" } else { "visible" };
-    if curves.is_empty() {
+    if count == 0 {
         return Err(format!("No {visibility} mesh edges in this view."));
     }
-    let message = format!("Drew {} {visibility} Make2D curves.", curves.len());
+    let message = format!("Drew {count} {visibility} Make2D curves.");
     recipe.layout(doc);
     doc.end_gesture();
     doc.apply_ops(recipe.ops)?;
@@ -7075,6 +7102,31 @@ mod tests {
         assert!(sources.iter().all(|id| d.graph.nodes[id].preview()));
         d.undo_pending().unwrap();
         assert_eq!(d.graph, before);
+    }
+
+    #[test]
+    fn make_2d_layout_creates_four_sourced_views_in_one_graph_edit() {
+        let mut d = doc();
+        let source = run(&mut d, &BTreeSet::new(), "Box 2 3 5");
+        let original = d.graph.clone();
+        let drawing = run(&mut d, &source, "Make2D 10 20 ThirdAngle");
+        let Some(id) = drawing.first() else {
+            panic!("expected layout node");
+        };
+        assert_eq!(d.graph.nodes[id].type_name, "mesh_make_2d_layout");
+        assert!(d
+            .graph
+            .edges
+            .iter()
+            .any(|edge| source.contains(&edge.from.0) && edge.to.0 == *id));
+        d.evaluate();
+        let ports = &d.last_eval.outputs[id];
+        assert_eq!(ports.len(), 4);
+        assert!(ports
+            .iter()
+            .all(|value| matches!(value, Value::List(curves) if !curves.is_empty())));
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, original);
     }
 
     #[test]

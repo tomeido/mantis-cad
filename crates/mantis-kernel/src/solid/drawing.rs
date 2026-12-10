@@ -213,6 +213,81 @@ pub fn mesh_make_2d_hidden(
     mesh_drawing(meshes, plane, offset, tolerance, true)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DrawingLayout {
+    FirstAngle,
+    ThirdAngle,
+}
+
+/// Lay out front, top, side, and parallel isometric views in that order.
+/// Align the principal views at model scale and leave a common drawing gap.
+pub fn mesh_make_2d_layout(
+    meshes: &[&Mesh],
+    origin: Vec3,
+    layout: DrawingLayout,
+    hidden: bool,
+    tolerance: f64,
+) -> Result<[Vec<Curve>; 4], String> {
+    let bounds = meshes
+        .iter()
+        .fold(BBox::EMPTY, |bounds, mesh| bounds.union(mesh.bbox()));
+    if bounds.is_empty() {
+        return Err("Make2D layout needs mesh geometry".into());
+    }
+    let Vec3 {
+        x: width,
+        y: depth,
+        z: height,
+    } = bounds.max - bounds.min;
+    let gap = (0.1 * width.max(depth).max(height)).max(4.0 * tolerance);
+    let third = layout == DrawingLayout::ThirdAngle;
+    let frame = |x_axis, y_axis| Plane {
+        origin: Vec3::ZERO,
+        x_axis,
+        y_axis,
+    };
+    let front = frame(Vec3::X, Vec3::Z);
+    let top = Plane::world_xy();
+    let side = frame(if third { Vec3::Y } else { -Vec3::Y }, Vec3::Z);
+    let iso_x = Vec3::new(1.0, 1.0, 0.0).normalized();
+    let iso_y = Vec3::new(-1.0, 1.0, 2.0).normalized();
+    let iso = frame(iso_x, iso_y);
+    // The extrema of a projection of a box occur at its corners.
+    let mut iso_bounds = BBox::EMPTY;
+    for x in [bounds.min.x, bounds.max.x] {
+        for y in [bounds.min.y, bounds.max.y] {
+            for z in [bounds.min.z, bounds.max.z] {
+                let corner = Vec3::new(x, y, z);
+                iso_bounds.include(Vec3::new(corner.dot(iso_x), corner.dot(iso_y), 0.0));
+            }
+        }
+    }
+    let side_x = width + gap;
+    let upper_row = height + gap;
+    let top_y = if third {
+        upper_row - bounds.min.y
+    } else {
+        -depth - gap - bounds.min.y
+    };
+    let iso_row = if third {
+        upper_row - iso_bounds.min.y
+    } else {
+        -gap - iso_bounds.max.y
+    };
+    let side_x_min = if third { bounds.min.y } else { -bounds.max.y };
+    let placements = [
+        (front, Vec3::new(-bounds.min.x, -bounds.min.z, 0.0)),
+        (top, Vec3::new(-bounds.min.x, top_y, 0.0)),
+        (side, Vec3::new(side_x - side_x_min, -bounds.min.z, 0.0)),
+        (iso, Vec3::new(side_x - iso_bounds.min.x, iso_row, 0.0)),
+    ];
+    let mut result = std::array::from_fn(|_| Vec::new());
+    for ((plane, offset), lines) in placements.into_iter().zip(&mut result) {
+        *lines = mesh_drawing(meshes, plane, origin + offset, tolerance, hidden)?;
+    }
+    Ok(result)
+}
+
 fn mesh_drawing(
     meshes: &[&Mesh],
     plane: Plane,
@@ -369,6 +444,36 @@ mod tests {
         };
         assert_eq!(line.bbox().min, Vec3::new(12.0, 0.0, 0.0));
         assert_eq!(line.bbox().max, Vec3::new(14.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn first_and_third_angle_layouts_align_principal_views_and_fit_an_isometric_view() {
+        let cube_plane = Plane::world_xy_at(Vec3::new(4.0, 8.0, 16.0));
+        let mesh = Mesh::box_mesh(&cube_plane, 2.0, 3.0, 5.0);
+        let origin = Vec3::new(10.0, 20.0, 0.0);
+        let sheet = |convention| {
+            mesh_make_2d_layout(&[&mesh], origin, convention, false, 1e-7)
+                .unwrap()
+                .map(|view| {
+                    view.iter()
+                        .fold(BBox::EMPTY, |bounds, curve| bounds.union(curve.bbox()))
+                })
+        };
+        let [front, top, side, iso] = sheet(DrawingLayout::ThirdAngle);
+        assert_eq!(front.min, origin);
+        assert_eq!(front.max, Vec3::new(12.0, 25.0, 0.0));
+        assert_eq!(top.min, Vec3::new(10.0, 25.5, 0.0));
+        assert_eq!(top.max, Vec3::new(12.0, 28.5, 0.0));
+        assert_eq!(side.min, Vec3::new(12.5, 20.0, 0.0));
+        assert_eq!(side.max, Vec3::new(15.5, 25.0, 0.0));
+        assert!((iso.min.x - 12.5).abs() < 1e-10 && (iso.min.y - 25.5).abs() < 1e-10);
+
+        let [first_front, lower_top, left, lower_iso] = sheet(DrawingLayout::FirstAngle);
+        assert_eq!(first_front, front);
+        assert_eq!(left, side);
+        assert_eq!(lower_top.min, Vec3::new(10.0, 16.5, 0.0));
+        assert_eq!(lower_top.max, Vec3::new(12.0, 19.5, 0.0));
+        assert!((lower_iso.min.x - 12.5).abs() < 1e-10 && (lower_iso.max.y - 19.5).abs() < 1e-10);
     }
 
     #[test]
