@@ -211,7 +211,7 @@ impl ContractHash {
                 self.vector(dimension.placement);
             }
             Value::PlanarText(text) => {
-                self.tag(15);
+                self.tag(if text.baseline { 17 } else { 15 });
                 self.vector(text.origin);
                 self.vector(text.right);
                 self.vector(text.up);

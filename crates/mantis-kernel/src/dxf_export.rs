@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
 use std::fmt::{Display, Write as _};
 
-/// Write points, curves, and plain multiline text in millimeters with their model layers.
+/// Write points, curves, and plain text in millimeters with their model layers.
 pub fn write_ascii(entities: &[DxfEntity]) -> Result<String, String> {
     if entities.is_empty() || entities.len() > MAX_ENTITIES {
         return Err("DXF export needs between 1 and 10,000 drawing objects.".into());
@@ -59,6 +59,7 @@ pub fn write_ascii(entities: &[DxfEntity]) -> Result<String, String> {
             }
             DxfGeometry::Curve(curve) => writer.curve(layer, curve)?,
             DxfGeometry::MultilineText(text) => writer.multiline_text(layer, text)?,
+            DxfGeometry::SingleLineText(text) => writer.single_line_text(layer, text)?,
         }
         if writer.text.len() > MAX_DXF_BYTES {
             return Err("DXF file exceeds 32 MiB.".into());
@@ -134,8 +135,47 @@ impl Writer {
         self.group(100, subclass);
     }
 
+    fn single_line_text(&mut self, layer: &str, annotation: &DxfText) -> Result<(), String> {
+        if !annotation.can_export_single_line() {
+            return Err(
+                "DXF single-line text needs perpendicular axes and one line of content.".into(),
+            );
+        }
+        let direction = annotation.right.normalized();
+        let normal = direction.cross(annotation.up.normalized());
+        let ocs = object_plane(normal)?;
+        let origin = annotation.origin;
+        let ocs_point = Vec3::new(
+            origin.dot(ocs.x_axis),
+            origin.dot(ocs.y_axis),
+            origin.dot(normal),
+        );
+        let angle = direction
+            .dot(ocs.y_axis)
+            .atan2(direction.dot(ocs.x_axis))
+            .to_degrees();
+        let mut encoded = String::new();
+        for ch in annotation.text.chars() {
+            match ch {
+                '%' => encoded.push_str("\\U+0025"),
+                '\\' => encoded.push_str("\\U+005C"),
+                plain => encoded.push(plain),
+            }
+        }
+        self.entity("TEXT", layer, "AcDbText");
+        self.point(10, ocs_point)?;
+        self.group(40, annotation.up.length());
+        self.group(41, annotation.right.length() / annotation.up.length());
+        self.group(50, angle);
+        self.group(1, encoded);
+        self.point(210, normal)?;
+        self.group(100, "AcDbText");
+        self.group(73, 0);
+        Ok(())
+    }
+
     fn multiline_text(&mut self, layer: &str, annotation: &DxfText) -> Result<(), String> {
-        if !annotation.can_export() {
+        if !annotation.can_export_multiline() {
             return Err(
                 "DXF multiline text needs perpendicular axes at the same model scale.".into(),
             );

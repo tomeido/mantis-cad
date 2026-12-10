@@ -155,10 +155,13 @@ fn planar_text_point(
     text: &PlanarText,
     projection: &ViewportProjection,
     position: egui::Pos2,
+    baseline: f32,
 ) -> Option<egui::Pos2> {
     let em = f64::from(PLANAR_TEXT_FONT_SIZE);
-    let screen =
-        projection.point(text.point(f64::from(position.x) / em, f64::from(position.y) / em))?;
+    let screen = projection.point(text.point(
+        f64::from(position.x) / em,
+        f64::from(position.y - baseline) / em,
+    ))?;
     screen.is_finite().then_some(screen)
 }
 
@@ -166,12 +169,17 @@ fn planar_text_layout(
     text: &PlanarText,
     projection: &ViewportProjection,
     painter: &egui::Painter,
-) -> Option<(Arc<egui::Galley>, [egui::Pos2; 4])> {
+) -> Option<(Arc<egui::Galley>, [egui::Pos2; 4], f32)> {
     let galley = painter.layout_no_wrap(
         text.text.to_string(),
         egui::FontId::proportional(PLANAR_TEXT_FONT_SIZE),
         TEXT_COLOR,
     );
+    let baseline = if text.baseline {
+        galley.rows.first()?.glyphs.first()?.pos.y
+    } else {
+        0.0
+    };
     let bounds = galley.mesh_bounds;
     let [Some(a), Some(b), Some(c), Some(d)] = [
         bounds.left_top(),
@@ -179,13 +187,13 @@ fn planar_text_layout(
         bounds.right_bottom(),
         bounds.left_bottom(),
     ]
-    .map(|local| planar_text_point(text, projection, local)) else {
+    .map(|local| planar_text_point(text, projection, local, baseline)) else {
         return None;
     };
     let edge = b - a;
     let rise = d - a;
     let area = (edge.x * rise.y - edge.y * rise.x).abs();
-    (area > 2.0).then_some((galley, [a, b, c, d]))
+    (area > 2.0).then_some((galley, [a, b, c, d], baseline))
 }
 
 pub(super) fn paint_planar_text(
@@ -194,7 +202,7 @@ pub(super) fn paint_planar_text(
     painter: &egui::Painter,
     color: egui::Color32,
 ) {
-    let Some((galley, quad)) = planar_text_layout(text, projection, painter) else {
+    let Some((galley, quad, baseline)) = planar_text_layout(text, projection, painter) else {
         return;
     };
     if !projection.rect.intersects(egui::Rect::from_points(&quad)) {
@@ -206,7 +214,7 @@ pub(super) fn paint_planar_text(
         let row_mesh = &row.visuals.mesh;
         let offset = mesh.vertices.len() as u32;
         for vertex in &row_mesh.vertices {
-            let Some(pos) = planar_text_point(text, projection, vertex.pos) else {
+            let Some(pos) = planar_text_point(text, projection, vertex.pos, baseline) else {
                 return;
             };
             mesh.vertices.push(egui::epaint::Vertex {
@@ -227,7 +235,7 @@ fn hit_planar_text(
     painter: &egui::Painter,
     pointer: egui::Pos2,
 ) -> bool {
-    let Some((_, quad)) = planar_text_layout(text, projection, painter) else {
+    let Some((_, quad, _)) = planar_text_layout(text, projection, painter) else {
         return false;
     };
     let sides = (0..quad.len()).map(|index| {
@@ -420,6 +428,34 @@ mod tests {
     }
 
     #[test]
+    fn baseline_text_places_the_font_baseline_on_the_model_anchor() {
+        let text = PlanarText::new(Vec3::ZERO, Vec3::X * 3.0, Vec3::Y * 2.0, "Hgp")
+            .unwrap()
+            .with_baseline(true)
+            .unwrap();
+        let camera = Camera {
+            view: CameraView::Top,
+            ..Camera::default()
+        };
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let projection = ViewportProjection::new(&camera, rect);
+        let context = egui::Context::default();
+        let _ = context.run(egui::RawInput::default(), |context| {
+            let painter = context.layer_painter(egui::LayerId::background());
+            let (layout, quad, baseline) =
+                planar_text_layout(&text, &projection, &painter).unwrap();
+            let glyph = &layout.rows[0].glyphs[0];
+            let anchor = projection.point(text.origin).unwrap();
+            assert!(baseline > 0.0);
+            assert_eq!(
+                planar_text_point(&text, &projection, glyph.pos, baseline),
+                Some(anchor)
+            );
+            assert!(quad[0].y < anchor.y && quad[2].y > anchor.y);
+        });
+    }
+
+    #[test]
     fn planar_text_projects_its_glyphs_and_picks_the_rotated_label() {
         let text = PlanarText::new(Vec3::ZERO, Vec3::Y * 2.0, -Vec3::X * 2.0, "Review").unwrap();
         let mut camera = Camera {
@@ -431,7 +467,7 @@ mod tests {
         let output = context.run(egui::RawInput::default(), |context| {
             let painter = context.layer_painter(egui::LayerId::background());
             let projection = ViewportProjection::new(&camera, rect);
-            let (_, quad) = planar_text_layout(&text, &projection, &painter).unwrap();
+            let (_, quad, _) = planar_text_layout(&text, &projection, &painter).unwrap();
             assert!((quad[1].x - quad[0].x).abs() < 1e-4);
             assert!(quad[1].y < quad[0].y);
             assert!(hit_planar_text(
@@ -448,7 +484,7 @@ mod tests {
             ));
             camera.dolly(300.0);
             let zoomed = ViewportProjection::new(&camera, rect);
-            let (_, zoomed_quad) = planar_text_layout(&text, &zoomed, &painter).unwrap();
+            let (_, zoomed_quad, _) = planar_text_layout(&text, &zoomed, &painter).unwrap();
             assert!(zoomed_quad[0].distance(zoomed_quad[1]) > quad[0].distance(quad[1]));
             paint_planar_text(&text, &projection, &painter, TEXT_COLOR);
         });

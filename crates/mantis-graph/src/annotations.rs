@@ -16,6 +16,7 @@ pub struct PlanarText {
     pub right: Vec3,
     pub up: Vec3,
     pub text: Arc<str>,
+    pub baseline: bool,
 }
 
 impl PlanarText {
@@ -31,16 +32,14 @@ impl PlanarText {
             return Err("Text needs a finite origin and two independent, nonzero plane axes.");
         }
         let text = Self::validate_text(text)?;
-        let annotation = Self {
+        Self {
             origin,
             right,
             up,
             text,
-        };
-        if !annotation.layout_corners().into_iter().all(Vec3::is_finite) {
-            return Err("Text exceeds the finite model coordinate range.");
+            baseline: false,
         }
-        Ok(annotation)
+        .with_baseline(false)
     }
 
     pub fn validate_text(text: &str) -> Result<Arc<str>, &'static str> {
@@ -49,6 +48,7 @@ impl PlanarText {
 
     pub fn with_text(&self, text: &str) -> Result<Self, &'static str> {
         Self::new(self.origin, self.right, self.up, text)
+            .and_then(|value| value.with_baseline(self.baseline))
     }
 
     pub fn transformed(&self, matrix: &Mat4) -> Result<Self, &'static str> {
@@ -58,6 +58,15 @@ impl PlanarText {
             matrix.transform_vector(self.up),
             &self.text,
         )
+        .and_then(|value| value.with_baseline(self.baseline))
+    }
+
+    pub fn with_baseline(mut self, baseline: bool) -> Result<Self, &'static str> {
+        self.baseline = baseline;
+        if !self.layout_corners().into_iter().all(Vec3::is_finite) {
+            return Err("Text exceeds the finite model coordinate range.");
+        }
+        Ok(self)
     }
 
     pub fn point(&self, column: f64, row: f64) -> Vec3 {
@@ -70,12 +79,16 @@ impl PlanarText {
             (width.max(line.chars().count()), rows + 1)
         });
         let width = columns as f64 * 1.5;
-        let height = rows as f64 * 1.7;
+        let (top, bottom) = if self.baseline {
+            (-1.4, rows as f64 * 1.7 - 0.9)
+        } else {
+            (0.0, rows as f64 * 1.7)
+        };
         [
-            self.origin,
-            self.point(width, 0.0),
-            self.point(width, height),
-            self.point(0.0, height),
+            self.point(0.0, top),
+            self.point(width, top),
+            self.point(width, bottom),
+            self.point(0.0, bottom),
         ]
     }
 
