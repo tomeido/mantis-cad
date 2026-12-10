@@ -1,5 +1,174 @@
-use mantis_kernel::{BBox, Curve, Vec3};
+use mantis_kernel::{BBox, Curve, Plane, Vec3};
 use std::f64::consts::TAU;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AngularDimension {
+    pub apex: Vec3,
+    pub first: Vec3,
+    pub second: Vec3,
+    pub placement: Vec3,
+    plane: Plane,
+    radius: f64,
+    sweep: f64,
+}
+
+impl AngularDimension {
+    pub fn new(
+        apex: Vec3,
+        first: Vec3,
+        second: Vec3,
+        placement: Vec3,
+    ) -> Result<Self, &'static str> {
+        if ![apex, first, second, placement]
+            .into_iter()
+            .all(Vec3::is_finite)
+        {
+            return Err("Dimension points must be finite.");
+        }
+        let direction = |point: Vec3| {
+            let delta = point - apex;
+            let length = delta.length();
+            if length.is_finite() && length > 1e-9 {
+                Some(delta / length)
+            } else {
+                None
+            }
+        };
+        let message = "Pick two ray points away from the apex.";
+        let x_axis = direction(first).ok_or(message)?;
+        let end = direction(second).ok_or(message)?;
+        let cross = x_axis.cross(end);
+        let sine = cross.length();
+        let cosine = x_axis.dot(end);
+        let toward_label = placement - apex;
+        let normal = if sine > 1e-10 {
+            cross / sine
+        } else {
+            if cosine > 0.0 {
+                return Err("Pick two rays forming a nonzero angle.");
+            }
+            x_axis.cross(toward_label).normalized()
+        };
+        let y_axis = normal.cross(x_axis);
+        let x = toward_label.dot(x_axis);
+        let y = toward_label.dot(y_axis);
+        let radius = x.hypot(y);
+        if normal == Vec3::ZERO || !radius.is_finite() || radius <= 1e-9 {
+            return Err(
+                "Place the dimension arc away from the apex and the line of a straight angle.",
+            );
+        }
+        let direct = sine.atan2(cosine);
+        let position_angle = y.atan2(x).rem_euclid(TAU);
+        let sweep = if position_angle > direct + 1e-9 && position_angle < TAU - 1e-9 {
+            direct - TAU
+        } else {
+            direct
+        };
+        let dimension = Self {
+            apex,
+            first,
+            second,
+            placement,
+            plane: Plane {
+                origin: apex,
+                x_axis,
+                y_axis,
+            },
+            radius,
+            sweep,
+        };
+        if !dimension.arc().has_valid_structure() || !dimension.label().is_finite() {
+            return Err("The dimension arc exceeds the finite model coordinate range.");
+        }
+        Ok(dimension)
+    }
+
+    pub fn radians(&self) -> f64 {
+        self.sweep.abs()
+    }
+
+    pub fn from_arc(curve: &Curve, placement: Vec3) -> Result<Self, &'static str> {
+        let Curve::Arc {
+            plane,
+            start_angle,
+            end_angle,
+            ..
+        } = *curve
+        else {
+            return Err("Select a circular arc to measure its sweep.");
+        };
+        if !curve.has_valid_structure() || curve.is_closed() || !placement.is_finite() {
+            return Err("The dimension needs a valid arc and a finite location.");
+        }
+        let (sine, cosine) = start_angle.sin_cos();
+        let x_axis = plane.x_axis * cosine + plane.y_axis * sine;
+        let y_axis = plane.y_axis * cosine - plane.x_axis * sine;
+        let relative = placement - plane.origin;
+        let radius = relative.dot(x_axis).hypot(relative.dot(y_axis));
+        if !radius.is_finite() || radius <= 1e-9 {
+            return Err("Place the dimension arc away from its center.");
+        }
+        let dimension = Self {
+            apex: plane.origin,
+            first: curve.point_at(0.0),
+            second: curve.point_at(1.0),
+            placement,
+            plane: Plane {
+                origin: plane.origin,
+                x_axis,
+                y_axis,
+            },
+            radius,
+            sweep: end_angle - start_angle,
+        };
+        if !dimension.arc().has_valid_structure() || !dimension.label().is_finite() {
+            return Err("The dimension arc exceeds the finite model coordinate range.");
+        }
+        Ok(dimension)
+    }
+
+    pub fn arc(&self) -> Curve {
+        Curve::Arc {
+            plane: self.plane,
+            radius: self.radius,
+            start_angle: 0.0,
+            end_angle: self.sweep,
+        }
+    }
+
+    pub fn label(&self) -> Vec3 {
+        let (sine, cosine) = (self.sweep * 0.5).sin_cos();
+        self.plane
+            .point_at(self.radius * cosine, self.radius * sine)
+    }
+
+    pub fn extensions(&self) -> [[Vec3; 2]; 2] {
+        let arc = self.arc();
+        [
+            [self.first, arc.point_at(0.0)],
+            [self.second, arc.point_at(1.0)],
+        ]
+    }
+
+    pub fn segments(&self) -> impl Iterator<Item = [Vec3; 2]> {
+        let steps = (self.radians() / TAU * 64.0).ceil().max(4.0) as usize;
+        let arc = self.arc();
+        self.extensions()
+            .into_iter()
+            .chain((0..steps).map(move |step| {
+                let a = step as f64 / steps as f64;
+                let b = (step + 1) as f64 / steps as f64;
+                [arc.point_at(a), arc.point_at(b)]
+            }))
+    }
+
+    pub fn bounds(&self) -> BBox {
+        self.arc()
+            .bbox()
+            .union(BBox::from_points([&self.first, &self.second]))
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RadialDimension {
@@ -90,6 +259,29 @@ impl RadialDimension {
 mod tests {
     use super::*;
     use mantis_kernel::Plane;
+
+    #[test]
+    fn angular_dimensions_distinguish_minor_reflex_and_clockwise_arcs() {
+        let minor =
+            AngularDimension::new(Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(2.0, 2.0, 1.0)).unwrap();
+        let reflex =
+            AngularDimension::new(Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(-2.0, -2.0, 1.0))
+                .unwrap();
+        let straight = AngularDimension::new(Vec3::ZERO, Vec3::X, -Vec3::X, Vec3::Y).unwrap();
+        assert!((minor.radians().to_degrees() - 90.0).abs() < 1e-10);
+        assert!((reflex.radians().to_degrees() - 270.0).abs() < 1e-10);
+        assert!((straight.radians().to_degrees() - 180.0).abs() < 1e-10);
+        assert!(reflex.label().x < 0.0 && reflex.label().y < 0.0);
+        let clockwise = Curve::Arc {
+            plane: Plane::world_xy(),
+            radius: 2.0,
+            start_angle: 0.0,
+            end_angle: -TAU * 0.75,
+        };
+        let original = AngularDimension::from_arc(&clockwise, Vec3::new(3.0, 1.0, 5.0)).unwrap();
+        assert!((original.radians().to_degrees() - 270.0).abs() < 1e-10);
+        assert!(original.arc().point_at(0.25).y < 0.0);
+    }
 
     #[test]
     fn signed_arc_sweep_places_the_arrow_on_the_existing_arc() {

@@ -123,6 +123,7 @@ pub(crate) fn finite_geometry(value: &Value) -> Result<(), String> {
         Value::Vector(v) => v.is_finite(),
         Value::AnnotationDot(dot) => dot.anchor.is_finite(),
         Value::RadialDimension(dimension) => dimension.is_valid(),
+        Value::AngularDimension(dimension) => dimension.arc().has_valid_structure(),
         Value::AlignedDimension(dimension) => dimension.is_valid(),
         Value::Plane(p) => valid_plane(p),
         Value::Curve(c) => finite_curve(c),

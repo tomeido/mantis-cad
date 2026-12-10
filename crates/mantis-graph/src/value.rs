@@ -196,6 +196,7 @@ pub enum Value {
     AnnotationDot(AnnotationDot),
     AlignedDimension(AlignedDimension),
     RadialDimension(crate::RadialDimension),
+    AngularDimension(crate::AngularDimension),
     List(Vec<Value>),
 }
 
@@ -213,6 +214,7 @@ pub enum ValueKind {
     AnnotationDot,
     AlignedDimension,
     RadialDimension,
+    AngularDimension,
 }
 
 impl Value {
@@ -229,6 +231,7 @@ impl Value {
             (Value::AnnotationDot(_), ValueKind::AnnotationDot) => true,
             (Value::AlignedDimension(_), ValueKind::AlignedDimension) => true,
             (Value::RadialDimension(_), ValueKind::RadialDimension) => true,
+            (Value::AngularDimension(_), ValueKind::AngularDimension) => true,
             // Grasshopper-style implicit coercions the `as_*` helpers implement:
             // a point stands in for a world-XY plane at that origin, and a
             // number stands in for a bool (0 = false). Kept in lockstep with
@@ -296,6 +299,13 @@ impl Value {
                 let [[start, rim], [_, label]] = dimension.segments();
                 BBox::from_points(&[start, rim, label].map(point_in_frame))
             }
+            Value::AngularDimension(dimension) => {
+                let arc = dimension.arc();
+                let bbox =
+                    coordinates.map_or_else(|| arc.bbox(), |matrix| arc.transformed(matrix).bbox());
+                let endpoints = [dimension.first, dimension.second].map(point_in_frame);
+                bbox.union(BBox::from_points(&endpoints))
+            }
             Value::Plane(plane) => BBox::from_points([&point_in_frame(plane.origin)]),
             Value::Curve(curve) => match coordinates {
                 Some(matrix) => curve.transformed(matrix).bbox(),
@@ -341,6 +351,10 @@ impl Value {
             Value::RadialDimension(dimension) => {
                 format!("Radial Dimension ({:.3})", dimension.length())
             }
+            Value::AngularDimension(dimension) => format!(
+                "Angular Dimension ({:.3}°)",
+                dimension.radians().to_degrees()
+            ),
             Value::List(l) => format!("List [{}]", l.len()),
         }
     }

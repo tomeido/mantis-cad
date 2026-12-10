@@ -37,6 +37,14 @@ fn transform_geo(v: &Value, m: &Mat4, verb: &str) -> Result<Value, String> {
             }
             Ok(Value::RadialDimension(transformed))
         }
+        Value::AngularDimension(dimension) => {
+            Ok(Value::AngularDimension(crate::AngularDimension::new(
+                m.transform_point(dimension.apex),
+                m.transform_point(dimension.first),
+                m.transform_point(dimension.second),
+                m.transform_point(dimension.label()),
+            )?))
+        }
         Value::Plane(p) => Ok(Value::Plane(p.transformed(m))),
         Value::Curve(c) => Ok(Value::Curve(Arc::new(c.transformed(m)))),
         Value::Mesh(mesh) => Ok(Value::Mesh(Arc::new(mesh.transformed(m)))),

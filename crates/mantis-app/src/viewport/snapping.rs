@@ -232,6 +232,11 @@ fn endpoint_targets(items: &[SceneItem]) -> Vec<SnapTarget> {
                 add(dimension.center);
                 add(dimension.rim);
             }
+            SceneGeom::AngularDimension(dimension) => {
+                add(dimension.apex);
+                add(dimension.first);
+                add(dimension.second);
+            }
             SceneGeom::Curve(curve) => visit_endpoints(curve, &mut add),
             SceneGeom::Mesh(_) => {}
         }

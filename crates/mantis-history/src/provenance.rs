@@ -107,6 +107,7 @@ impl ContractHash {
                 ValueKind::AnnotationDot => 8,
                 ValueKind::AlignedDimension => 9,
                 ValueKind::RadialDimension => 10,
+                ValueKind::AngularDimension => 11,
             });
             self.tag(match port.access {
                 Access::Item => 0,
@@ -192,6 +193,13 @@ impl ContractHash {
                 self.vector(dimension.rim);
                 self.vector(dimension.label);
                 self.tag(u8::from(dimension.diameter));
+            }
+            Value::AngularDimension(dimension) => {
+                self.tag(13);
+                self.curve(&dimension.arc());
+                self.vector(dimension.first);
+                self.vector(dimension.second);
+                self.vector(dimension.placement);
             }
         }
     }

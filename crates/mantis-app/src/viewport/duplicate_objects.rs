@@ -183,6 +183,19 @@ fn geometry_signature(geom: &SceneGeom) -> Option<Fingerprint> {
             hash.update([u8::from(dimension.diameter)]);
             Some(hash.finalize().into())
         }
+        SceneGeom::AngularDimension(dimension) => {
+            let mut hash = Sha256::new_with_prefix(b"angular dimension");
+            let mut pieces = Vec::new();
+            curve_pieces(&dimension.arc(), &mut pieces, 0)?;
+            for [a, b] in dimension.extensions() {
+                edge_signature(a, b, &mut pieces)?;
+            }
+            pieces.sort_unstable();
+            for piece in pieces {
+                hash.update(piece);
+            }
+            Some(hash.finalize().into())
+        }
         SceneGeom::Curve(curve) => {
             let mut pieces = Vec::new();
             curve_pieces(curve, &mut pieces, 0)?;

@@ -196,6 +196,10 @@ pub enum GeometryDetails {
         diameter: bool,
         bounds: Option<Bounds3>,
     },
+    AngularDimension {
+        angle_degrees: Option<f64>,
+        bounds: Option<Bounds3>,
+    },
     Curve {
         curve_type: String,
         closed: bool,
@@ -219,6 +223,7 @@ impl GeometryDetails {
             GeometryDetails::AlignedDimension { axis: Some(_), .. } => "linear_dimension",
             GeometryDetails::AlignedDimension { .. } => "aligned_dimension",
             GeometryDetails::RadialDimension { .. } => "radial_dimension",
+            GeometryDetails::AngularDimension { .. } => "angular_dimension",
             GeometryDetails::Curve { .. } => "curve",
             GeometryDetails::Mesh { .. } => "mesh",
         }
@@ -234,6 +239,7 @@ impl GeometryDetails {
             GeometryDetails::Curve { bounds, .. }
             | GeometryDetails::AlignedDimension { bounds, .. }
             | GeometryDetails::RadialDimension { bounds, .. }
+            | GeometryDetails::AngularDimension { bounds, .. }
             | GeometryDetails::Mesh { bounds, .. } => *bounds,
         }
     }
@@ -247,6 +253,10 @@ impl GeometryDetails {
             | GeometryDetails::RadialDimension { length, bounds, .. } => {
                 length.is_some() && bounds.is_some()
             }
+            GeometryDetails::AngularDimension {
+                angle_degrees,
+                bounds,
+            } => angle_degrees.is_some() && bounds.is_some(),
             GeometryDetails::Mesh {
                 vertices,
                 surface_area,
@@ -721,6 +731,7 @@ fn component_may_output_geometry(node: &Node, registry: &Registry) -> bool {
                 | ValueKind::AnnotationDot
                 | ValueKind::AlignedDimension
                 | ValueKind::RadialDimension
+                | ValueKind::AngularDimension
         )
     })
 }
@@ -800,6 +811,22 @@ fn collect_geometry_value(
                 details: GeometryDetails::RadialDimension {
                     length: finite(dimension.length()),
                     diameter: dimension.diameter,
+                    bounds: Bounds3::from_bbox(dimension.bounds()),
+                },
+            })
+        }
+        Value::AngularDimension(dimension) => {
+            let mut hasher = Sha256::new();
+            hasher.update(b"mantis-angular-dimension-v1");
+            hasher.update(curve_fingerprint(&dimension.arc()).as_bytes());
+            hash_vec3(&mut hasher, dimension.first);
+            hash_vec3(&mut hasher, dimension.second);
+            Some(GeometryObject {
+                id: id(),
+                node_type: node_type.to_string(),
+                fingerprint: finish_hex(hasher),
+                details: GeometryDetails::AngularDimension {
+                    angle_degrees: finite(dimension.radians().to_degrees()),
                     bounds: Bounds3::from_bbox(dimension.bounds()),
                 },
             })
@@ -889,7 +916,9 @@ fn summarize_geometry(objects: &[GeometryObject]) -> GeometrySummary {
             GeometryDetails::AnnotationDot { .. } | GeometryDetails::AlignedDimension { .. } => {
                 annotation_count += 1
             }
-            GeometryDetails::RadialDimension { .. } => annotation_count += 1,
+            GeometryDetails::RadialDimension { .. } | GeometryDetails::AngularDimension { .. } => {
+                annotation_count += 1
+            }
             GeometryDetails::Curve { length, .. } => {
                 curve_count += 1;
                 accumulate_optional(&mut curve_length, *length);

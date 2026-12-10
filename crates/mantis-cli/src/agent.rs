@@ -116,6 +116,15 @@ fn runtime_value_json(value: &Value) -> JsonValue {
             "diameter": dimension.diameter,
             "length": json_number(dimension.length()),
         }),
+        Value::AngularDimension(dimension) => json!({
+            "kind": "AngularDimension",
+            "apex": vec3_json(dimension.apex),
+            "first": vec3_json(dimension.first),
+            "second": vec3_json(dimension.second),
+            "placement": vec3_json(dimension.placement),
+            "angle_degrees": json_number(dimension.radians().to_degrees()),
+            "bounds": bbox_json(dimension.bounds()),
+        }),
         Value::Plane(p) => json!({ "kind": "Plane", "value": plane_json(*p) }),
         Value::Curve(curve) => json!({
             "kind": "Curve",
@@ -163,6 +172,7 @@ fn default_value_json(value: &Value) -> JsonValue {
         | Value::AnnotationDot(_)
         | Value::AlignedDimension(_)
         | Value::RadialDimension(_)
+        | Value::AngularDimension(_)
         | Value::List(_) => runtime_value_json(value),
     }
 }
@@ -180,6 +190,7 @@ fn kind_name(kind: ValueKind) -> &'static str {
         ValueKind::AnnotationDot => "AnnotationDot",
         ValueKind::AlignedDimension => "AlignedDimension",
         ValueKind::RadialDimension => "RadialDimension",
+        ValueKind::AngularDimension => "AngularDimension",
     }
 }
 
