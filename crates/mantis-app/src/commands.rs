@@ -1043,6 +1043,8 @@ const VIEW_COMMANDS: &[CommandSpec] = &[
     CommandSpec { name: "SelPrev", component: "", example: "SelPrev", help: "Restore the previous selection. Use DeselectOthersBeforeSelect=No to add it to the current selection." },
     CommandSpec { name: "SelLast", component: "", example: "SelLast", help: "Select the last geometry changed in this workspace session. Use DeselectOthersBeforeSelect=No to add it to the current selection." },
     CommandSpec { name: "SelBadObjects", component: "", example: "SelBadObjects", help: "Select visible geometry with invalid defining data, collapsed curves, or mesh integrity problems." },
+    CommandSpec { name: "SelControls", component: "", example: "SelControls", help: "Select active cage control points in the graph. Select a cage result first to limit the selection to its control points." },
+    CommandSpec { name: "SelCaptives", component: "", example: "SelCaptives", help: "Select the visible objects linked to selected cage points, or all active cage results when nothing is selected." },
     CommandSpec { name: "SelParents", component: "", example: "SelParents", help: "Select the nearest visible source objects of the selection. Use All without a selection to find every source." },
     CommandSpec { name: "SelChildren", component: "", example: "SelChildren", help: "Select the nearest visible dependent objects of the selection. Use All without a selection to find every dependent." },
     CommandSpec { name: "SelObjectsWithHistory", component: "", example: "SelObjectsWithHistory", help: "Select visible objects driven by other geometry in the model." },
@@ -1577,6 +1579,19 @@ impl CommandPalette {
                     viewport
                         .change_object_visibility(doc, selection, spec.name, &options)
                         .map(|(selection, message)| CommandResult { selection, message })
+                }
+                Ok((spec, options)) if matches!(spec.name, "SelControls" | "SelCaptives") => {
+                    let controls = spec.name == "SelControls";
+                    select_cage_links(doc.display_graph(), selection, controls, &options).map(
+                        |mut result| {
+                            if !controls {
+                                result.selection = viewport.visible_selection(&result.selection);
+                                result.message =
+                                    format!("Selected {} cage result(s).", result.selection.len());
+                            }
+                            result
+                        },
+                    )
                 }
                 Ok((spec, options)) if spec.name == "SelPrev" => {
                     restore_selection(viewport, selection, previous_selection, spec.name, &options)
@@ -2432,6 +2447,56 @@ fn restore_selection(
     }
     let message = format!("Selected {} object(s).", selection.len());
     Ok(CommandResult { selection, message })
+}
+
+fn select_cage_links(
+    graph: &mantis_graph::Graph,
+    current: &BTreeSet<NodeId>,
+    select_controls: bool,
+    options: &[&str],
+) -> Result<CommandResult, String> {
+    let command = if select_controls {
+        "SelControls"
+    } else {
+        "SelCaptives"
+    };
+    if !options.is_empty() {
+        return Err(format!("{command} takes no arguments."));
+    }
+    let edges = graph.edges.iter().filter(|edge| {
+        (3..=10).contains(&edge.to.1) && graph.nodes.get(&edge.to.0).is_some_and(is_cage_result)
+    });
+    let cages: BTreeSet<_> = edges
+        .clone()
+        .filter(|edge| {
+            current.is_empty() || current.contains(&edge.to.0) || current.contains(&edge.from.0)
+        })
+        .map(|edge| edge.to.0)
+        .collect();
+    let controls: BTreeSet<_> = edges
+        .clone()
+        .filter(|edge| cages.contains(&edge.to.0))
+        .map(|edge| edge.from.0)
+        .collect();
+    let selection = if select_controls {
+        controls
+    } else {
+        edges
+            .filter(|edge| controls.contains(&edge.from.0))
+            .map(|edge| edge.to.0)
+            .collect()
+    };
+    let selection =
+        crate::viewport::object_locks::unlocked_selection(graph, &selection).into_owned();
+    let kind = if select_controls {
+        "cage control point(s)"
+    } else {
+        "cage result(s)"
+    };
+    Ok(CommandResult {
+        message: format!("Selected {} {kind}.", selection.len()),
+        selection,
+    })
 }
 
 fn keep_current_selection(command: &str, options: &[&str]) -> Result<bool, String> {
@@ -4607,6 +4672,13 @@ fn execute_make_2d(
     })
 }
 
+fn is_cage_result(node: &mantis_graph::Node) -> bool {
+    matches!(
+        node.type_name.as_str(),
+        "cage_edit_geometry" | "cage_edit_mesh"
+    )
+}
+
 fn release_from_cage(
     doc: &mut Document,
     selection: &BTreeSet<NodeId>,
@@ -4626,12 +4698,7 @@ fn release_from_cage(
         return Err("Select CageEdit results and enter ReleaseFromCage.".into());
     }
     for id in selection {
-        if !doc.graph.nodes.get(id).is_some_and(|node| {
-            matches!(
-                node.type_name.as_str(),
-                "cage_edit_geometry" | "cage_edit_mesh"
-            )
-        }) {
+        if !doc.graph.nodes.get(id).is_some_and(is_cage_result) {
             return Err("ReleaseFromCage needs CageEdit results.".into());
         }
     }
@@ -10756,6 +10823,30 @@ BLOCK_RECORD
         assert_eq!(d.graph, initial);
         assert!(execute(&mut d, &input, "CurveBoolean Pick 4 4 0").is_err());
         assert_eq!(d.graph, initial);
+    }
+
+    #[test]
+    fn cage_selection_finds_shared_controls_and_all_their_captives() {
+        let mut d = doc();
+        let first = run(&mut d, &BTreeSet::new(), "Box 2 2 2");
+        let second = run(&mut d, &first, "Copy 4 0 0");
+        let original = first.union(&second).copied().collect();
+        let caged = run(&mut d, &original, "CageEdit");
+        assert_eq!(caged.len(), 2);
+        let before = d.graph.clone();
+        let one = BTreeSet::from([*caged.first().unwrap()]);
+        let selected = select_cage_links(&d.graph, &one, true, &[])
+            .unwrap()
+            .selection;
+        assert_eq!(selected.len(), 8);
+        let one_control = BTreeSet::from([*selected.first().unwrap()]);
+        assert_eq!(
+            select_cage_links(&d.graph, &one_control, false, &[])
+                .unwrap()
+                .selection,
+            caged
+        );
+        assert_eq!(d.graph, before);
     }
 
     #[test]
