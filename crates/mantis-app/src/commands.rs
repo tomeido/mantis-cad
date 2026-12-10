@@ -708,6 +708,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Project selected geometry onto the active construction plane or specify world xy, xz, or yz.",
     },
     CommandSpec {
+        name: "ReleaseFromCage",
+        component: "",
+        example: "ReleaseFromCage",
+        help: "Detach selected CageEdit results from their cage while keeping their current shape and their downstream connections.",
+    },
+    CommandSpec {
         name: "CageEdit",
         component: "cage_edit_geometry",
         example: "CageEdit 8 0 0 1",
@@ -4601,6 +4607,91 @@ fn execute_make_2d(
     })
 }
 
+fn release_from_cage(
+    doc: &mut Document,
+    selection: &BTreeSet<NodeId>,
+    args: &[&str],
+) -> Result<CommandResult, String> {
+    use mantis_graph::geometry::{GeometryData, GeometryRecord};
+
+    fn snapshot(value: &Value) -> Option<GeometryData> {
+        if let Value::List(values) = value {
+            let items = values.iter().map(snapshot).collect::<Option<Vec<_>>>()?;
+            return Some(GeometryData::Collection { items });
+        }
+        GeometryRecord::from_value(value, String::new()).map(|record| record.geometry)
+    }
+
+    if !args.is_empty() || selection.is_empty() {
+        return Err("Select CageEdit results and enter ReleaseFromCage.".into());
+    }
+    for id in selection {
+        if !doc.graph.nodes.get(id).is_some_and(|node| {
+            matches!(
+                node.type_name.as_str(),
+                "cage_edit_geometry" | "cage_edit_mesh"
+            )
+        }) {
+            return Err("ReleaseFromCage needs CageEdit results.".into());
+        }
+    }
+    doc.evaluate();
+    let mut recipe = Recipe::default();
+    recipe
+        .ops
+        .extend(selection.iter().map(|&id| GraphOp::RemoveNode { id }));
+    for &id in selection {
+        let node = &doc.graph.nodes[&id];
+        let value = doc
+            .last_eval
+            .outputs
+            .get(&id)
+            .and_then(|values| values.first())
+            .ok_or("CageEdit must evaluate before it can be released.")?;
+        let geometry = snapshot(value).ok_or("CageEdit did not produce releasable geometry.")?;
+        let record = GeometryRecord {
+            name: node
+                .params
+                .get("label")
+                .and_then(ParamValue::as_text)
+                .unwrap_or("Released cage geometry")
+                .to_owned(),
+            layer: String::new(),
+            geometry,
+            source: None,
+        };
+        recipe.ops.push(GraphOp::AddNode {
+            id,
+            type_name: "imported_geometry".into(),
+            pos: node.pos,
+        });
+        recipe.added.push(id);
+        for (key, value) in &node.params {
+            if key != "data" && key != "preserve_normals" {
+                recipe.param(id, key, value.clone());
+            }
+        }
+        recipe.param(id, "data", ParamValue::Text(record.to_json()?));
+        recipe.param(id, "preserve_normals", ParamValue::Bool(true));
+    }
+    recipe.ops.extend(
+        doc.graph
+            .edges
+            .iter()
+            .filter(|edge| selection.contains(&edge.from.0) && !selection.contains(&edge.to.0))
+            .map(|edge| GraphOp::Connect {
+                from: edge.from,
+                to: edge.to,
+            }),
+    );
+    recipe.evaluate(doc, "ReleaseFromCage")?;
+    doc.apply_ops(recipe.ops)?;
+    Ok(CommandResult {
+        selection: selection.clone(),
+        message: format!("Released {} cage result(s).", selection.len()),
+    })
+}
+
 fn execute_with_context(
     doc: &mut Document,
     selection: &BTreeSet<NodeId>,
@@ -4693,6 +4784,9 @@ fn execute_with_context(
     }
     if matches!(spec.name, "Block" | "Insert") {
         return execute_named_block(doc, selection, spec.name, &args, layer);
+    }
+    if spec.name == "ReleaseFromCage" {
+        return release_from_cage(doc, selection, &args);
     }
     if spec.name == "ReplaceBlock" {
         return replace_block::execute(doc, selection, &args);
@@ -10665,6 +10759,35 @@ BLOCK_RECORD
     }
 
     #[test]
+    fn release_from_cage_detaches_inputs_and_keeps_dependents_and_history() {
+        let mut d = doc();
+        let line = run(&mut d, &BTreeSet::new(), "Line 0 0 0 2 2 2");
+        let caged = run(&mut d, &line, "CageEdit 8 0 0 1");
+        let id = *caged.first().unwrap();
+        let moved = run(&mut d, &caged, "Copy 1 0 0");
+        let child = *moved.first().unwrap();
+        d.evaluate();
+        let expected = d.last_eval.outputs[&child][0].clone();
+        let before = d.graph.clone();
+
+        assert_eq!(run(&mut d, &caged, "ReleaseFromCage"), caged);
+        assert_eq!(d.graph.nodes[&id].type_name, "imported_geometry");
+        assert!(!d.graph.edges.iter().any(|edge| edge.to.0 == id));
+        assert!(d
+            .graph
+            .edges
+            .iter()
+            .any(|edge| edge.from.0 == id && edge.to.0 == child));
+        d.evaluate();
+        assert_eq!(d.last_eval.outputs[&child][0], expected);
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, before);
+        d.redo_pending().unwrap();
+        d.evaluate();
+        assert_eq!(d.last_eval.outputs[&child][0], expected);
+    }
+
+    #[test]
     fn all_examples_evaluate_on_appropriate_selection() {
         for spec in COMMANDS {
             let mut d = doc();
@@ -10779,6 +10902,10 @@ BLOCK_RECORD
                     let path = run(&mut d, &BTreeSet::new(), "Arc 4 0 90");
                     let source = run(&mut d, &BTreeSet::new(), "Line 0 0 0 2 0 0");
                     path.union(&source).copied().collect()
+                }
+                "ReleaseFromCage" => {
+                    let mesh = run(&mut d, &BTreeSet::new(), "Box 2 2 2");
+                    run(&mut d, &mesh, "CageEdit 8 0 0 1")
                 }
                 "Flow" => {
                     let base = run(&mut d, &BTreeSet::new(), "Line 0 0 0 4 0 0");
