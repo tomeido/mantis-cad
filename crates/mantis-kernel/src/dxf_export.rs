@@ -1,4 +1,8 @@
-//! ASCII DXF export for model-space points and curves.
+//! ASCII DXF export for model-space geometry.
+
+#[path = "dxf_export/dimension.rs"]
+mod dimension;
+use dimension::BlockRecord;
 
 use super::{object_plane, DxfEntity, DxfGeometry, DxfText, MAX_DXF_BYTES, MAX_ENTITIES};
 use crate::{Curve, Vec3};
@@ -6,15 +10,23 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
 use std::fmt::{Display, Write as _};
 
-/// Write points, curves, and plain text in millimeters with their model layers.
+/// Write points, curves, plain text, and linear dimensions in millimeters.
 pub fn write_ascii(entities: &[DxfEntity]) -> Result<String, String> {
     if entities.is_empty() || entities.len() > MAX_ENTITIES {
         return Err("DXF export needs between 1 and 10,000 drawing objects.".into());
     }
     let layers = layer_names(entities);
+    let dimensions = entities
+        .iter()
+        .filter_map(|entity| match &entity.geometry {
+            DxfGeometry::LinearDimension(dimension) => Some(dimension),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
     let mut writer = Writer {
         text: String::new(),
         handle: 0x10000,
+        owner: None,
     };
     writer.group(0, "SECTION");
     writer.group(2, "HEADER");
@@ -47,9 +59,22 @@ pub fn write_ascii(entities: &[DxfEntity]) -> Result<String, String> {
         writer.group(6, "Continuous");
     }
     writer.group(0, "ENDTAB");
+    let mut blocks = Vec::new();
+    if !dimensions.is_empty() {
+        blocks.push(BlockRecord::new(&mut writer, "*Model_Space"));
+        blocks.push(BlockRecord::new(&mut writer, "*Paper_Space"));
+        for i in 1..=dimensions.len() {
+            blocks.push(BlockRecord::new(&mut writer, format!("*D{i}")));
+        }
+        writer.block_record_table(&blocks);
+    }
     writer.group(0, "ENDSEC");
+    if !blocks.is_empty() {
+        writer.write_blocks(&blocks, &dimensions)?;
+    }
     writer.group(0, "SECTION");
     writer.group(2, "ENTITIES");
+    let mut dimension_block = 2;
     for entity in entities {
         let layer = &layers[&entity.layer];
         match &entity.geometry {
@@ -60,8 +85,9 @@ pub fn write_ascii(entities: &[DxfEntity]) -> Result<String, String> {
             DxfGeometry::Curve(curve) => writer.curve(layer, curve)?,
             DxfGeometry::MultilineText(text) => writer.multiline_text(layer, text)?,
             DxfGeometry::SingleLineText(text) => writer.single_line_text(layer, text)?,
-            DxfGeometry::LinearDimension(_) => {
-                return Err("DXF export does not support dimension entities.".into());
+            DxfGeometry::LinearDimension(dimension) => {
+                writer.linear_dimension(layer, dimension, &blocks[dimension_block])?;
+                dimension_block += 1;
             }
         }
         if writer.text.len() > MAX_DXF_BYTES {
@@ -108,6 +134,7 @@ fn layer_names(entities: &[DxfEntity]) -> BTreeMap<String, String> {
 struct Writer {
     text: String,
     handle: usize,
+    owner: Option<usize>,
 }
 
 impl Writer {
@@ -128,11 +155,19 @@ impl Writer {
         Ok(())
     }
 
+    fn take_handle(&mut self) -> usize {
+        let handle = self.handle;
+        self.handle += 1;
+        handle
+    }
+
     fn entity(&mut self, kind: &str, layer: &str, subclass: &str) {
         self.group(0, kind);
-        let handle = self.handle;
+        let handle = self.take_handle();
         self.group(5, format_args!("{handle:X}"));
-        self.handle += 1;
+        if let Some(owner) = self.owner {
+            self.group(330, format_args!("{owner:X}"));
+        }
         self.group(100, "AcDbEntity");
         self.group(8, layer);
         self.group(100, subclass);
@@ -423,6 +458,95 @@ mod tests {
             panic!("expected polyline")
         };
         assert_eq!(imported_ring, &ring);
+    }
+
+    #[test]
+    fn dxf_export_writes_editable_dimensions_with_anonymous_pictures() {
+        use crate::{dxf::DxfLinearDimension, Plane};
+        let dimension = DxfLinearDimension {
+            start: Vec3::new(2.0, 0.0, 0.0),
+            end: Vec3::new(2.0, 3.0, 4.0),
+            placement: Vec3::new(2.0, -2.0, 2.0),
+            plane: Some(Plane {
+                origin: Vec3::new(2.0, -2.0, 2.0),
+                x_axis: Vec3::Z,
+                y_axis: -Vec3::Y,
+            }),
+        };
+        let aligned = DxfLinearDimension {
+            start: Vec3::ZERO,
+            end: Vec3::new(3.0, 4.0, 0.0),
+            placement: Vec3::new(-4.0, 3.0, 0.0),
+            plane: None,
+        };
+        let output = write_ascii(&[
+            DxfEntity {
+                layer: "Draft".into(),
+                geometry: DxfGeometry::LinearDimension(dimension),
+            },
+            DxfEntity {
+                layer: "Draft".into(),
+                geometry: DxfGeometry::LinearDimension(aligned),
+            },
+        ])
+        .unwrap();
+        assert!(output.contains(
+            "0
+BLOCK_RECORD
+"
+        ));
+        assert!(output.contains(
+            "2
+BLOCKS
+"
+        ));
+        assert_eq!(
+            output
+                .matches(
+                    "0
+ENDBLK
+"
+                )
+                .count(),
+            4
+        );
+        assert_eq!(
+            output
+                .matches(
+                    "0
+TEXT
+"
+                )
+                .count(),
+            2
+        );
+        assert_eq!(
+            output
+                .matches(
+                    "0
+DIMENSION
+"
+                )
+                .count(),
+            2
+        );
+        let drawing = crate::dxf::read_ascii(output.as_bytes()).unwrap();
+        assert_eq!(drawing.entities.len(), 2);
+        for entity in &drawing.entities {
+            assert_eq!(entity.layer, "Draft");
+        }
+        let DxfGeometry::LinearDimension(rotated) = &drawing.entities[0].geometry else {
+            panic!("missing rotated dimension");
+        };
+        assert_eq!(rotated.start, Vec3::new(2.0, 0.0, 0.0));
+        let frame = rotated.plane.unwrap();
+        assert!(frame.x_axis.distance(Vec3::Z) < 1e-12);
+        assert!((frame.x_axis.dot(rotated.end - rotated.start) - 4.0).abs() < 1e-12);
+        let DxfGeometry::LinearDimension(aligned) = &drawing.entities[1].geometry else {
+            panic!("missing aligned dimension");
+        };
+        assert_eq!(aligned.start.distance(aligned.end), 5.0);
+        assert!(aligned.plane.is_none());
     }
 
     #[test]
