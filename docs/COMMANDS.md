@@ -226,6 +226,8 @@ XZ, YZ, XY에 해당하는 평면을 사용합니다.
 직접 입력할 수 있습니다. 글자의 내부 윤곽도 별도 곡선으로 보존합니다.
 `TextObject Surface 2 | 한글 A`는 글자 안의 구멍을 유지하면서 외곽선을 평면 메시로
 채웁니다. 편집 가능한 원본 곡선은 모델 그래프에 연결됩니다.
+`TextObject Solid 2 0.5 | 한글 A`는 글자 구멍을 보존한 채 두께 0.5의
+닫힌 메시를 작업 평면의 법선 방향으로 만듭니다.
 [Rhino TextObject 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/textobject.htm)
 
 `Leader 확인 필요`를 입력한 후 화살표 위치와 지시선 꼭짓점을 순서대로 클릭하고 Enter를

@@ -30,7 +30,7 @@ pub use mesh_parts::{
 pub use mesh_reduce::reduce_mesh;
 pub use mesh_smooth::smooth_mesh;
 pub use mesh_weld::{unweld_mesh, weld_mesh};
-pub use offset::offset_mesh;
+pub use offset::{extrude_planar_mesh, offset_mesh};
 pub use sections::MeshSections;
 
 pub const MAX_SOLID_TRIANGLES: usize = 4096;

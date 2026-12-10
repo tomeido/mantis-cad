@@ -73,7 +73,7 @@ const COMMANDS: &[CommandSpec] = &[
         name: "TextObject",
         component: "imported_geometry",
         example: "TextObject 2 0 0 0 | 한글 A",
-        help: "Create text outline curves or add Surface before the height to fill the contours. Follow the height with optional XYZ, | and the text.",
+        help: "Create text outlines, use Surface for planar fills, or use Solid with a height and thickness. Finish with optional XYZ, | and the text.",
     },
     CommandSpec {
         name: "SetText",
@@ -2782,15 +2782,20 @@ fn parse_planar_text<'a>(
         .filter(|token| !token.is_empty())
         .peekable();
     let output = if command == "Text" {
-        TextOutput::Annotation
+        Some(TextOutput::Annotation)
+    } else if fields
+        .next_if(|field| field.eq_ignore_ascii_case("solid"))
+        .is_some()
+    {
+        None
     } else if fields
         .next_if(|field| field.eq_ignore_ascii_case("surface"))
         .is_some()
     {
-        TextOutput::Surface
+        Some(TextOutput::Surface)
     } else {
         fields.next_if(|field| field.eq_ignore_ascii_case("curves"));
-        TextOutput::Curves
+        Some(TextOutput::Curves)
     };
     let values = fields
         .map(|token| {
@@ -2798,13 +2803,30 @@ fn parse_planar_text<'a>(
                 .parse::<f64>()
                 .ok()
                 .filter(|value| value.abs() <= 1e9)
-                .ok_or("Text height and coordinates must be finite and within ±1,000,000,000.")
+                .ok_or("Text height, thickness and coordinates must be finite and within ±1,000,000,000.")
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let (height, origin) = match *values.as_slice() {
-        [height] => (height, None),
-        [height, x, y, z] => (height, Some(mantis_kernel::Vec3::new(x, y, z))),
-        _ => return Err(format!("Use {command} height [X Y Z] | your text.")),
+    let usage = || {
+        if output.is_none() {
+            "Use TextObject Solid height thickness [X Y Z] | your text.".to_string()
+        } else {
+            format!("Use {command} height [X Y Z] | your text.")
+        }
+    };
+    let (&height, remaining) = values.split_first().ok_or_else(usage)?;
+    let (output, coordinates) = if let Some(output) = output {
+        (output, remaining)
+    } else {
+        let (&thickness, coordinates) = remaining.split_first().ok_or_else(usage)?;
+        if thickness.abs() <= 1e-9 {
+            return Err("Text solid thickness must be nonzero.".into());
+        }
+        (TextOutput::Solid(thickness), coordinates)
+    };
+    let origin = match *coordinates {
+        [] => None,
+        [x, y, z] => Some(mantis_kernel::Vec3::new(x, y, z)),
+        _ => return Err(usage()),
     };
     if height <= 1e-9 {
         return Err("Text height must be greater than 1e-9 model units.".into());
@@ -2864,12 +2886,22 @@ fn place_text_objects(
     use mantis_graph::geometry::{GeometryData, GeometryRecord};
 
     const SURFACE_SEGMENTS: usize = 64;
-    let fill = output == TextOutput::Surface;
+    let fill = output != TextOutput::Curves;
+    let extrusion = match output {
+        TextOutput::Solid(thickness) => Some(plane.normal() * thickness),
+        _ => None,
+    };
     let glyphs = crate::text_outline::glyph_curves(text, origin, height, plane)?;
     if fill {
         for curves in &glyphs {
-            mantis_kernel::ops::planar_regions(curves, SURFACE_SEGMENTS)
-                .map_err(|error| format!("TextObject Surface: {error}"))?;
+            let faces = mantis_kernel::ops::planar_regions(curves, SURFACE_SEGMENTS)
+                .map_err(|error| format!("{}: {error}", output.command()))?;
+            if let Some(direction) = extrusion {
+                for face in &faces {
+                    mantis_kernel::solid::extrude_planar_mesh(face, direction)
+                        .map_err(|error| format!("TextObject Solid: {error}"))?;
+                }
+            }
         }
     }
     let mut recipe = Recipe::default();
@@ -2901,9 +2933,23 @@ fn place_text_objects(
         }
         if fill {
             let boundaries = recipe.merge(&outlines);
-            let id = recipe.add("planar_srf_regions");
-            recipe.wire(boundaries, id, 0);
-            recipe.number(id, 1, SURFACE_SEGMENTS as f64, "Text outline samples");
+            let surface = recipe.add("planar_srf_regions");
+            recipe.wire(boundaries, surface, 0);
+            recipe.number(surface, 1, SURFACE_SEGMENTS as f64, "Text outline samples");
+            let id = if let Some(direction) = extrusion {
+                recipe.param(surface, "__preview", ParamValue::Bool(false));
+                let solid = recipe.add("extrude_planar_mesh");
+                recipe.wire(surface, solid, 0);
+                recipe.vector(
+                    solid,
+                    1,
+                    &[direction.x, direction.y, direction.z],
+                    "Text thickness",
+                );
+                solid
+            } else {
+                surface
+            };
             if let Some(layer) = layer {
                 recipe.param(
                     id,
@@ -2918,10 +2964,10 @@ fn place_text_objects(
     }
     recipe.layout(doc);
     doc.apply_ops(recipe.ops)?;
-    let message = if fill {
-        format!("Filled {} text glyphs.", selection.len())
-    } else {
-        format!("Created {} closed text outline curves.", selection.len())
+    let message = match output {
+        TextOutput::Surface => format!("Filled {} text glyphs.", selection.len()),
+        TextOutput::Solid(_) => format!("Extruded {} text glyphs.", selection.len()),
+        _ => format!("Created {} closed text outline curves.", selection.len()),
     };
     Ok(CommandResult { message, selection })
 }
@@ -5243,6 +5289,40 @@ mod tests {
             first(&mut document, &edited),
             expected(moved_anchor, "Only the copy")
         );
+    }
+
+    #[test]
+    fn text_object_solid_keeps_the_hole_and_extrudes_along_the_construction_plane() {
+        let mut document = doc();
+        let empty = BTreeSet::new();
+        let plane = mantis_kernel::Plane {
+            origin: Vec3::ZERO,
+            x_axis: Vec3::Y,
+            y_axis: Vec3::Z,
+        };
+        let result = execute_viewport_command(
+            &mut document,
+            &empty,
+            "TextObject Solid 2 -0.5 4 0 0 | O",
+            plane,
+            None,
+        )
+        .unwrap()
+        .selection;
+        let Value::List(items) = first(&mut document, &result) else {
+            panic!("expected one list of extruded glyph regions");
+        };
+        let [Value::Mesh(mesh)] = items.as_slice() else {
+            panic!("expected a single solid with a hole");
+        };
+        let topology = mantis_kernel::solid::check_mesh_topology(mesh, 1e-7).unwrap();
+        assert_eq!(topology.boundary_edges, 0);
+        assert!(!topology.has_integrity_issues());
+        assert!(mesh.volume() > 0.0);
+        assert!((mesh.bbox().min.x - 3.5).abs() < 1e-9);
+        assert!((mesh.bbox().max.x - 4.0).abs() < 1e-9);
+        document.undo_pending().unwrap();
+        assert!(document.graph.nodes.is_empty());
     }
 
     #[test]

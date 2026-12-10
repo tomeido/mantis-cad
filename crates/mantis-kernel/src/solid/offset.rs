@@ -35,6 +35,32 @@ fn vertex_normals(mesh: &Mesh) -> Result<Vec<Vec3>, String> {
     Ok(normals)
 }
 
+/// Extrude a planar indexed surface along its normal, sealing every boundary loop.
+pub fn extrude_planar_mesh(mesh: &Mesh, direction: Vec3) -> Result<Mesh, String> {
+    let Some(&[i, j, k]) = mesh.indices.first() else {
+        return Err("Planar mesh extrusion needs at least one face.".into());
+    };
+    let (Some(a), Some(b), Some(c)) = (
+        mesh.positions.get(i as usize),
+        mesh.positions.get(j as usize),
+        mesh.positions.get(k as usize),
+    ) else {
+        return Err("Planar mesh extrusion has an invalid face index.".into());
+    };
+    let normal = (*b - *a).cross(*c - *a).normalized();
+    let length = direction.length();
+    if !length.is_finite() || length <= 1e-9 || direction.cross(normal).length() > 1e-8 * length {
+        return Err(
+            "Planar mesh extrusion needs a finite direction perpendicular to its surface.".into(),
+        );
+    }
+    if normal == Vec3::ZERO || !crate::ops::points_are_planar(&mesh.positions) {
+        return Err("Planar mesh extrusion needs a nondegenerate planar surface.".into());
+    }
+    let tolerance = (length.min(mesh.bbox().diagonal()) * 1e-7).clamp(1e-12, 1e-6);
+    offset_mesh(mesh, direction.dot(normal), true, tolerance)
+}
+
 /// Move welded vertices along their normals by a signed distance. With
 /// `solid`, join both skins with side walls along the open mesh boundaries.
 pub fn offset_mesh(
@@ -108,12 +134,40 @@ pub fn offset_mesh(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Plane;
+    use crate::{Curve, Plane};
 
     fn open_panel() -> Mesh {
         let mut mesh = Mesh::box_mesh(&Plane::world_xy(), 3.0, 2.0, 1.0);
         mesh.indices = mesh.indices[2..4].to_vec();
         mesh
+    }
+
+    #[test]
+    fn extruding_a_planar_ring_keeps_its_hole_and_seals_both_directions() {
+        let ring = |min: f64, max: f64| Curve::Polyline {
+            points: vec![
+                Vec3::new(min, min, 3.0),
+                Vec3::new(max, min, 3.0),
+                Vec3::new(max, max, 3.0),
+                Vec3::new(min, max, 3.0),
+            ],
+            closed: true,
+        };
+        let layer = crate::ops::planar_regions(&[ring(0.0, 4.0), ring(1.0, 3.0)], 64).unwrap();
+        let [surface] = layer.as_slice() else {
+            panic!("expected one region with a square hole");
+        };
+        assert!((surface.area() - 12.0).abs() < 1e-12);
+        for thickness in [-1.5_f64, 1.5_f64] {
+            let solid = extrude_planar_mesh(surface, Vec3::Z * thickness).unwrap();
+            let check = crate::solid::check_mesh_topology(&solid, 1e-7).unwrap();
+            assert_eq!(check.boundary_edges, 0);
+            assert!(!check.has_integrity_issues());
+            assert!((solid.volume() - 18.0).abs() < 1e-10);
+            assert_eq!(solid.bbox().min.z, 3.0 + thickness.min(0.0));
+            assert_eq!(solid.bbox().max.z, 3.0 + thickness.max(0.0));
+        }
+        assert!(extrude_planar_mesh(surface, Vec3::X).is_err());
     }
 
     #[test]

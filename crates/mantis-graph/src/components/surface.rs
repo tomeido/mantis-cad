@@ -78,6 +78,24 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         Arc::new(FnComponent {
+            type_name: "extrude_planar_mesh",
+            label: "Extrude Planar Mesh",
+            category: "Surface",
+            inputs: || {
+                vec![
+                    PortSpec::item("surface", ValueKind::Mesh),
+                    PortSpec::item("direction", ValueKind::Vector),
+                ]
+            },
+            outputs: mesh_out,
+            eval: |inputs, _| {
+                let surface = util::mesh(inputs, 0, "surface")?;
+                let direction = util::vector(inputs, 1, "direction")?;
+                let solid = mantis_kernel::solid::extrude_planar_mesh(&surface, direction)?;
+                Ok(vec![Value::Mesh(Arc::new(solid))])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "revolve",
             label: "Revolve",
             category: "Surface",

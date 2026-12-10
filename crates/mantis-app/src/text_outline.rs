@@ -5,11 +5,12 @@ use ttf_parser::{Face, OutlineBuilder};
 pub(crate) const OUTLINE_FONT: &[u8] = include_bytes!("../assets/NanumGothic-Regular.ttf");
 const MAX_CONTOURS: usize = 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum TextOutput {
     Annotation,
     Curves,
     Surface,
+    Solid(f64),
 }
 
 impl TextOutput {
@@ -18,6 +19,7 @@ impl TextOutput {
             Self::Annotation => "Text",
             Self::Curves => "TextObject",
             Self::Surface => "TextObject Surface",
+            Self::Solid(_) => "TextObject Solid",
         }
     }
 }
