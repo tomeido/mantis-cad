@@ -478,6 +478,38 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             eval: |inputs, _| evaluate_flow(inputs),
         }),
         Arc::new(FnComponent {
+            type_name: "shear_geometry",
+            label: "Shear",
+            category: "Transform",
+            inputs: || {
+                vec![
+                    geo_in(),
+                    PortSpec::item("origin", ValueKind::Vector),
+                    PortSpec::item("reference", ValueKind::Vector),
+                    PortSpec::item_default("normal", ValueKind::Vector, Value::Vector(Vec3::Z)),
+                    PortSpec::item("angle", ValueKind::Number),
+                    PortSpec::item_default("rigid", ValueKind::Bool, Value::Bool(false)),
+                ]
+            },
+            outputs: geo_out,
+            eval: |inputs, _| {
+                let geometry = util::any(inputs, 0, "geometry")?;
+                let origin = util::vector(inputs, 1, "origin")?;
+                let reference = util::vector(inputs, 2, "reference")?;
+                let normal = util::vector(inputs, 3, "normal")?;
+                let angle = util::finite(inputs, 4, "angle")?;
+                let shear = Mat4::shear(origin, reference, normal, angle)?;
+                let mapping = if util::boolean(inputs, 5, "rigid")? {
+                    let bounds = geometry.geometry_bounds(None)?;
+                    let center = bounds.center();
+                    Mat4::translation(shear.transform_point(center) - center)
+                } else {
+                    shear
+                };
+                checked_transform(geometry, &mapping, "Shear")
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "scale",
             label: "Scale",
             category: "Transform",

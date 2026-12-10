@@ -708,6 +708,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Project selected geometry onto the active construction plane or specify world xy, xz, or yz.",
     },
     CommandSpec {
+        name: "Shear",
+        component: "shear_geometry",
+        example: "Shear 0 0 0 1 0 0 30",
+        help: "Skew selected geometry. Enter origin and reference XYZ points, then degrees. Uses the active working plane. Add World for world XY, Rigid to move objects without changing their shape, or Copy to keep the originals.",
+    },
+    CommandSpec {
         name: "Flow",
         component: "flow_geometry",
         example: "Flow Stretch",
@@ -4767,6 +4773,7 @@ fn execute_with_context(
             | "Taper"
             | "Bend"
             | "Flow"
+            | "Shear"
             | "Mirror"
             | "Scale"
             | "SetPt"
@@ -4884,6 +4891,8 @@ fn execute_with_context(
     } else {
         None
     };
+    let mut shear_rigid = false;
+    let mut shear_world = false;
     let mut flow_stretch = false;
     let mut flow_rigid = false;
     let mut interpolation_degree = None;
@@ -4893,6 +4902,19 @@ fn execute_with_context(
     let mut distribution_options = None;
     let numeric_args = match spec.name {
         "Match" | "ArrayCrv" => &[],
+        "Shear" => {
+            arity(&[7, 8, 9])?;
+            for option in &args[7..] {
+                match option.to_ascii_lowercase().as_str() {
+                    "rigid" if !shear_rigid => shear_rigid = true,
+                    "world" if !shear_world => shear_world = true,
+                    _ => {
+                        return Err("Use Shear with optional Rigid, World, and a final Copy.".into())
+                    }
+                }
+            }
+            &args[..7]
+        }
         "Flow" => {
             for option in &args {
                 match option.to_ascii_lowercase().as_str() {
@@ -5142,6 +5164,7 @@ fn execute_with_context(
         "Offset" | "Extend" | "Section" | "Contour" | "Scale1D" | "Scale2D" | "SetPt" => {}
         "ScaleNU" => arity(&[3, 6])?,
         "Rotate3D" | "Twist" => arity(&[7])?,
+        "Shear" => {}
         "Taper" => arity(&[8])?,
         "Bend" => arity(&[10])?,
         "SubCrv" => arity(&[2])?,
@@ -5622,6 +5645,7 @@ fn execute_with_context(
             | "Taper"
             | "Bend"
             | "Flow"
+            | "Shear"
             | "Scale"
             | "Scale1D"
             | "Scale2D"
@@ -6264,6 +6288,25 @@ fn execute_with_context(
                 recipe.vector(id, 3, &nums[6..9], "bend side");
                 recipe.number(id, 4, nums[9].to_radians(), "angle radians");
             }
+            "Shear" => {
+                recipe.vector(id, 1, &nums[..3], "shear origin");
+                recipe.vector(id, 2, &nums[3..6], "shear reference point");
+                if let Some(plane) = construction_plane.filter(|_| !shear_world) {
+                    let normal = plane.normal();
+                    recipe.vector(
+                        id,
+                        3,
+                        &[normal.x, normal.y, normal.z],
+                        "working plane normal",
+                    );
+                }
+                recipe.number(id, 4, nums[6].to_radians(), "shear angle");
+                if shear_rigid {
+                    let rigid = recipe.add("bool_toggle");
+                    recipe.param(rigid, "value", ParamValue::Bool(true));
+                    recipe.wire(rigid, id, 5);
+                }
+            }
             "Flow" => {
                 recipe.wire(target.unwrap(), id, 1);
                 recipe.wire(second_rail.unwrap(), id, 2);
@@ -6413,6 +6456,7 @@ fn execute_with_context(
         "Twist",
         "Taper",
         "Bend",
+        "Shear",
         "Scale",
         "Scale1D",
         "Scale2D",
