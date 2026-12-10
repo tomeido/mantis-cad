@@ -79,6 +79,7 @@ pub(super) enum Tool {
     InterpCrv,
     AlignedDimension,
     LinearDimension,
+    LinearDimensionChain,
     OrdinateDimension,
     RadialDimension,
     AngularDimension,
@@ -95,9 +96,10 @@ pub(super) enum Tool {
 
 impl Tool {
     pub fn draws_segments(self) -> bool {
-        self == Self::Line
-            || self.accepts_point_sequence()
-            || self.transforms_objects() && self != Self::SetPoint
+        matches!(
+            self,
+            Self::Line | Self::Polyline | Self::InterpCrv | Self::Leader
+        ) || self.transforms_objects() && self != Self::SetPoint
     }
 
     pub fn transforms_objects(self) -> bool {
@@ -112,7 +114,10 @@ impl Tool {
     }
 
     pub fn accepts_point_sequence(self) -> bool {
-        matches!(self, Self::Polyline | Self::InterpCrv | Self::Leader)
+        matches!(
+            self,
+            Self::Polyline | Self::InterpCrv | Self::Leader | Self::LinearDimensionChain
+        )
     }
 }
 
@@ -124,6 +129,10 @@ pub enum Draw {
     OrdinateDimension(OrdinateDimension),
     LinearDimension {
         points: [Vec3; 3],
+        axis: DimensionAxis,
+    },
+    LinearDimensionChain {
+        points: Vec<Vec3>,
         axis: DimensionAxis,
     },
     RadialDimension {
@@ -256,6 +265,13 @@ impl Draw {
             }
             Self::LinearDimension { points, axis } => {
                 let mut command = format!("Dim {}", axis.name());
+                for Vec3 { x, y, z } in points {
+                    let _ = write!(command, " {x} {y} {z}");
+                }
+                command
+            }
+            Self::LinearDimensionChain { points, axis } => {
+                let mut command = format!("Dim Continue {}", axis.name());
                 for Vec3 { x, y, z } in points {
                     let _ = write!(command, " {x} {y} {z}");
                 }
@@ -491,8 +507,16 @@ impl Drawing {
         self.dimension_axis = axis;
     }
 
-    pub(super) fn prepare_linear_dimension(&mut self, axis: Option<DimensionAxis>) {
-        self.tool = Tool::LinearDimension;
+    pub(super) fn prepare_linear_dimension(
+        &mut self,
+        axis: Option<DimensionAxis>,
+        continued: bool,
+    ) {
+        self.tool = if continued {
+            Tool::LinearDimensionChain
+        } else {
+            Tool::LinearDimension
+        };
         self.dimension_axis = axis;
     }
 
@@ -525,6 +549,7 @@ impl Drawing {
                     self.tool,
                     Tool::AlignedDimension
                         | Tool::LinearDimension
+                        | Tool::LinearDimensionChain
                         | Tool::OrdinateDimension
                         | Tool::RadialDimension
                         | Tool::AngularDimension
@@ -548,6 +573,7 @@ impl Drawing {
             Tool::InterpCrv => "InterpCrv",
             Tool::AlignedDimension => "DimAligned",
             Tool::LinearDimension => "Dim",
+            Tool::LinearDimensionChain => "Dim Continue",
             Tool::OrdinateDimension => "DimOrdinate",
             Tool::RadialDimension
                 if self
@@ -582,6 +608,7 @@ impl Drawing {
                 ui.selectable_value(&mut self.tool, Tool::InterpCrv, "InterpCrv");
                 ui.add_enabled_ui(editable, |ui| {
                     ui.selectable_value(&mut self.tool, Tool::LinearDimension, "Dim");
+                    ui.selectable_value(&mut self.tool, Tool::LinearDimensionChain, "Dim Continue");
                     ui.selectable_value(&mut self.tool, Tool::AlignedDimension, "DimAligned");
                     ui.selectable_value(&mut self.tool, Tool::OrdinateDimension, "DimOrdinate");
                 });
@@ -796,15 +823,20 @@ impl Drawing {
             (Tool::Line, false) => "Click the line end · Esc cancel",
             (Tool::OrdinateDimension, true) => "Click the measured point · Esc cancel",
             (Tool::OrdinateDimension, false) => "Click the label position · Esc cancel",
-            (Tool::AlignedDimension | Tool::LinearDimension, true) => {
+            (Tool::AlignedDimension | Tool::LinearDimension | Tool::LinearDimensionChain, true) => {
                 "Click the first measured point · Esc cancel"
             }
-            (Tool::AlignedDimension | Tool::LinearDimension, false) if self.points.len() == 1 => {
-                "Click the second measured point · Esc cancel"
+            (
+                Tool::AlignedDimension | Tool::LinearDimension | Tool::LinearDimensionChain,
+                false,
+            ) if self.points.len() == 1 => "Click the second measured point · Esc cancel",
+            (Tool::LinearDimensionChain, false) if self.points.len() >= 3 => {
+                "Click more measured points · Enter finish · Esc cancel"
             }
-            (Tool::AlignedDimension | Tool::LinearDimension, false) => {
-                "Click where the dimension line belongs · Esc cancel"
-            }
+            (
+                Tool::AlignedDimension | Tool::LinearDimension | Tool::LinearDimensionChain,
+                false,
+            ) => "Click where the dimension line belongs · Esc cancel",
             (Tool::RadialDimension, _) => "Click where the dimension label belongs · Esc cancel",
             (Tool::AngularDimension, _)
                 if self.angle_source.is_some() || self.points.len() == 3 =>
@@ -884,6 +916,15 @@ impl Drawing {
     }
 
     pub fn finish_sequence(&mut self) -> Option<Draw> {
+        if self.tool == Tool::LinearDimensionChain {
+            if self.points.len() < 3 {
+                return None;
+            }
+            let axis = self.dimension_axis?;
+            let points = std::mem::take(&mut self.points);
+            self.cancel();
+            return Some(Draw::LinearDimensionChain { points, axis });
+        }
         if !self.tool.accepts_point_sequence() || self.points.len() < 2 {
             return None;
         }
@@ -981,7 +1022,18 @@ impl Drawing {
                 });
                 Draw::OrdinateDimension(OrdinateDimension::new(*plane, axis, feature, point)?)
             }
-            (Tool::AlignedDimension | Tool::LinearDimension, Some(start)) => {
+            (Tool::LinearDimensionChain, Some(start)) if self.points.len() >= 3 => {
+                let previous = self.points[3..].last().copied().unwrap_or(self.points[1]);
+                let placement = self.points[2];
+                let axis = self.linear_axis(start, self.points[1], placement, *plane);
+                AlignedDimension::in_plane(previous, point, placement, *plane, axis)?;
+                self.points.push(point);
+                return Ok(None);
+            }
+            (
+                Tool::AlignedDimension | Tool::LinearDimension | Tool::LinearDimensionChain,
+                Some(start),
+            ) => {
                 let Some(&end) = self.points.get(1) else {
                     if point.distance(start) <= 1e-9 {
                         return Err("Choose a different second measured point.");
@@ -989,15 +1041,20 @@ impl Drawing {
                     self.points.push(point);
                     return Ok(None);
                 };
-                if self.tool == Tool::LinearDimension {
+                if self.tool == Tool::AlignedDimension {
+                    Draw::AlignedDimension(AlignedDimension::new(start, end, point)?)
+                } else {
                     let axis = self.linear_axis(start, end, point, *plane);
                     AlignedDimension::in_plane(start, end, point, *plane, axis)?;
+                    if self.tool == Tool::LinearDimensionChain {
+                        self.dimension_axis = Some(axis);
+                        self.points.push(point);
+                        return Ok(None);
+                    }
                     Draw::LinearDimension {
                         points: [start, end, point],
                         axis,
                     }
-                } else {
-                    Draw::AlignedDimension(AlignedDimension::new(start, end, point)?)
                 }
             }
             (Tool::Move | Tool::Copy, Some(start)) => {
@@ -1367,17 +1424,33 @@ impl Drawing {
                 );
             }
         }
-        if let (Tool::AlignedDimension | Tool::LinearDimension, [start, end]) =
-            (self.tool, self.points.as_slice())
+        if let (
+            Tool::AlignedDimension | Tool::LinearDimension | Tool::LinearDimensionChain,
+            [start, end],
+        ) = (self.tool, self.points.as_slice())
         {
-            let dimension = if self.tool == Tool::LinearDimension {
+            let dimension = if self.tool == Tool::AlignedDimension {
+                AlignedDimension::new(*start, *end, point)
+            } else {
                 let axis = self.linear_axis(*start, *end, point, *plane);
                 AlignedDimension::in_plane(*start, *end, point, *plane, axis)
-            } else {
-                AlignedDimension::new(*start, *end, point)
             };
             if let Ok(dimension) = dimension {
                 annotation::paint_dimension(dimension, project, painter, color);
+            }
+        }
+        if self.tool == Tool::LinearDimensionChain {
+            if let ([start, end, placement, rest @ ..], Some(axis)) =
+                (self.points.as_slice(), self.dimension_axis)
+            {
+                let measured = [*start, *end].into_iter().chain(rest.iter().copied());
+                for (first, second) in measured.clone().zip(measured.skip(1).chain([point])) {
+                    if let Ok(dimension) =
+                        AlignedDimension::in_plane(first, second, *placement, *plane, axis)
+                    {
+                        annotation::paint_dimension(dimension, project, painter, color);
+                    }
+                }
             }
         }
         if let Some((height, text, output)) = self.planar_text.as_ref() {
@@ -1397,9 +1470,10 @@ impl Drawing {
             (Tool::AngularDimension, Some(apex)) if self.points.len() == 2 => {
                 vec![self.points[1], apex, point]
             }
-            (Tool::AlignedDimension | Tool::LinearDimension, Some(start))
-                if self.points.len() == 1 =>
-            {
+            (
+                Tool::AlignedDimension | Tool::LinearDimension | Tool::LinearDimensionChain,
+                Some(start),
+            ) if self.points.len() == 1 => {
                 vec![start, point]
             }
             (Tool::Mirror, Some(start)) => {
@@ -1593,6 +1667,38 @@ mod tests {
         let mut settings = DrawingSettings::default();
         settings.snap_modes.set(mode, true);
         settings
+    }
+
+    #[test]
+    fn viewport_continued_dimensions_need_a_line_before_finishing() {
+        let plane = Plane::world_xy();
+        let mut drawing = Drawing::default();
+        drawing.prepare_linear_dimension(Some(DimensionAxis::Horizontal), true);
+        let first = Vec3::ZERO;
+        let second = Vec3::X * 3.0;
+        let line = Vec3::Y * 2.0;
+        let last = Vec3::X * 8.0 + Vec3::Y;
+
+        assert_eq!(drawing.finish_sequence(), None);
+        assert_eq!(drawing.place(first, &plane).unwrap(), None);
+        assert_eq!(drawing.place(second, &plane).unwrap(), None);
+        assert_eq!(drawing.finish_sequence(), None);
+        assert_eq!(drawing.place(line, &plane).unwrap(), None);
+        assert!(drawing.place(second + Vec3::Y, &plane).is_err());
+        assert_eq!(drawing.place(last, &plane).unwrap(), None);
+        let chain = drawing.finish_sequence().unwrap();
+        assert_eq!(
+            chain,
+            Draw::LinearDimensionChain {
+                points: vec![first, second, line, last],
+                axis: DimensionAxis::Horizontal,
+            }
+        );
+        assert_eq!(
+            chain.command(),
+            "Dim Continue Horizontal 0 0 0 3 0 0 0 2 0 8 1 0"
+        );
+        assert_eq!(drawing.tool, Tool::Select);
     }
 
     #[test]
