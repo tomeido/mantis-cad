@@ -127,7 +127,7 @@ pub fn bend_mesh(
         MESH_LIMIT,
         |point| spine.phase(point),
         |_, _, from, to| (from - to).abs() > MAX_BEND_STEP,
-        |point, phase| spine.point(point, phase),
+        |point, phase| Ok(spine.point(point, phase)),
     )
 }
 

@@ -30,7 +30,7 @@ pub(crate) fn deform_mesh(
     size_error: &str,
     sample: impl Fn(Vec3) -> Result<f64, String>,
     needs_split: impl Fn(Vec3, Vec3, f64, f64) -> bool,
-    transform: impl Fn(Vec3, f64) -> Vec3,
+    transform: impl Fn(Vec3, f64) -> Result<Vec3, String>,
 ) -> Result<Mesh, String> {
     validate_mesh(mesh, name, size_error)?;
     let mut positions = mesh.positions.clone();
@@ -74,7 +74,7 @@ pub(crate) fn deform_mesh(
         }
         if midpoints.is_empty() {
             for (point, value) in positions.iter_mut().zip(values) {
-                *point = transform(*point, value);
+                *point = transform(*point, value)?;
             }
             if positions.iter().any(|position| !position.is_finite()) {
                 return Err(format!("{name} exceeds the supported coordinate range."));

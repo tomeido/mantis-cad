@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 #[path = "curve_array.rs"]
 mod array;
+pub(crate) use array::ArcLengthMap;
 pub use array::{ArrayCurveOrientation, ArrayCurveSpacing, MAX_CURVE_ARRAY_COUNT};
 #[path = "curve_cutter.rs"]
 mod cutter;

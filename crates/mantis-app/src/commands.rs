@@ -708,6 +708,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Project selected geometry onto the active construction plane or specify world xy, xz, or yz.",
     },
     CommandSpec {
+        name: "Flow",
+        component: "flow_mesh",
+        example: "Flow Stretch",
+        help: "Map selected meshes from a straight base line to a target curve. Select both guides and the meshes. Add Stretch, Rigid, or Copy as needed.",
+    },
+    CommandSpec {
         name: "Mirror",
         component: "mirror",
         example: "Mirror yz",
@@ -1192,6 +1198,7 @@ impl CommandPalette {
                     "MeshBooleanSplit" => Some((false, "Target mesh. The other selected mesh is the cutter.")),
                     "Sweep1" => Some((false, "Rail curve. The other selected curves are sections.")),
                     "Sweep2" => Some((true, "Choose the first and second rail. The other selected curves are sections.")),
+                    "Flow" => Some((true, "Choose the straight base line first and the target curve second. The other selected nodes are meshes.")),
                     "Project" | "Pull" => Some((false, "Target mesh. The other selected nodes are points or curves.")),
                     "Match" => Some((false, "Curve to edit. The other curve provides the reference endpoint.")),
                     "ArrayCrv" => Some((false, "Path curve. The other selected nodes are copied along it.")),
@@ -4759,6 +4766,7 @@ fn execute_with_context(
             | "Twist"
             | "Taper"
             | "Bend"
+            | "Flow"
             | "Mirror"
             | "Scale"
             | "SetPt"
@@ -4876,6 +4884,8 @@ fn execute_with_context(
     } else {
         None
     };
+    let mut flow_stretch = false;
+    let mut flow_rigid = false;
     let mut interpolation_degree = None;
     let mut interpolation_spacing = None;
     let mut interpolation_closed = false;
@@ -4883,6 +4893,20 @@ fn execute_with_context(
     let mut distribution_options = None;
     let numeric_args = match spec.name {
         "Match" | "ArrayCrv" => &[],
+        "Flow" => {
+            for option in &args {
+                match option.to_ascii_lowercase().as_str() {
+                    "stretch" if !flow_stretch => flow_stretch = true,
+                    "rigid" if !flow_rigid => flow_rigid = true,
+                    _ => {
+                        return Err(
+                            "Use Flow with optional Stretch, Rigid, and a final Copy.".into()
+                        )
+                    }
+                }
+            }
+            &[]
+        }
         "Align" => {
             let (mode, reference) = args
                 .split_first()
@@ -5171,7 +5195,7 @@ fn execute_with_context(
             return Err("Supply 2 to 100 points as x y z triples.".into())
         }
         "Mirror" | "ProjectToCPlane" | "Orient" | "Orient3Pt" | "ExtractWireframe" | "Match"
-        | "CurveBoolean" | "ArrayCrv" | "Align" | "Distribute" => {}
+        | "CurveBoolean" | "ArrayCrv" | "Align" | "Distribute" | "Flow" => {}
         _ => arity(&[0])?,
     }
     if closed_polyline && nums.len() < 9 {
@@ -5421,6 +5445,12 @@ fn execute_with_context(
     let intersect = spec.name == "Intersect";
     let sweep = matches!(spec.name, "Sweep1" | "Sweep2");
     let two_rails = spec.name == "Sweep2";
+    let flow = spec.name == "Flow";
+    if flow && !(3..=34).contains(&selected.len()) {
+        return Err(
+            "Select a straight base line, target curve, and 1 to 32 meshes for Flow.".into(),
+        );
+    }
     let mesh_projection = matches!(spec.name, "Project" | "Pull");
     if (by_cutter || intersect) && selected.len() < 2 {
         return Err("Select at least two curve nodes. For Split or Trim, choose the target in the command window.".into());
@@ -5459,17 +5489,23 @@ fn execute_with_context(
     if curve_array && !(2..=33).contains(&selected.len()) {
         return Err("Select the path and 1 to 32 objects to array.".into());
     }
-    let target =
-        if by_cutter || sweep || mesh_projection || matching || curve_array || boolean_split {
-            Some(
-                target
-                    .filter(|node| selected.contains(node))
-                    .unwrap_or(selected[0]),
-            )
-        } else {
-            None
-        };
-    let second_rail = if two_rails {
+    let target = if by_cutter
+        || sweep
+        || mesh_projection
+        || matching
+        || curve_array
+        || boolean_split
+        || flow
+    {
+        Some(
+            target
+                .filter(|node| selected.contains(node))
+                .unwrap_or(selected[0]),
+        )
+    } else {
+        None
+    };
+    let second_rail = if two_rails || flow {
         let valid = |id: &NodeId| Some(*id) != target;
         second_rail
             .filter(|id| valid(id) && selected.contains(id))
@@ -5534,6 +5570,13 @@ fn execute_with_context(
     }
     let sources: Vec<Option<NodeId>> = if creation {
         vec![None]
+    } else if flow {
+        selected
+            .iter()
+            .copied()
+            .filter(|&id| Some(id) != target && Some(id) != second_rail)
+            .map(Some)
+            .collect()
     } else if let Some(target) = target {
         vec![Some(target)]
     } else if binary {
@@ -5577,6 +5620,7 @@ fn execute_with_context(
             | "Twist"
             | "Taper"
             | "Bend"
+            | "Flow"
             | "Scale"
             | "Scale1D"
             | "Scale2D"
@@ -6218,6 +6262,20 @@ fn execute_with_context(
                 recipe.vector(id, 2, &nums[3..6], "spine end");
                 recipe.vector(id, 3, &nums[6..9], "bend side");
                 recipe.number(id, 4, nums[9].to_radians(), "angle radians");
+            }
+            "Flow" => {
+                recipe.wire(target.unwrap(), id, 1);
+                recipe.wire(second_rail.unwrap(), id, 2);
+                for (port, active) in [(3, flow_stretch), (4, flow_rigid)] {
+                    if active {
+                        let toggle = recipe.add("bool_toggle");
+                        recipe.param(toggle, "value", ParamValue::Bool(true));
+                        recipe.wire(toggle, id, port);
+                    }
+                }
+                if !keep_input_visible {
+                    recipe.param(source.unwrap(), "__preview", ParamValue::Bool(false));
+                }
             }
             "Mirror" | "ProjectToCPlane" | "Rotate3D" => {
                 let mirror = spec.name == "Mirror";
@@ -10429,6 +10487,16 @@ BLOCK_RECORD
                     let target = run(&mut d, &profile, "PlanarSrf");
                     let source = run(&mut d, &BTreeSet::new(), "Line 1 1 2 3 1 2");
                     target.union(&source).copied().collect()
+                }
+                "Flow" => {
+                    let base = run(&mut d, &BTreeSet::new(), "Line 0 0 0 4 0 0");
+                    let target = run(
+                        &mut d,
+                        &BTreeSet::new(),
+                        "Arc3Pt 0 0 0 2.828427 1.171573 0 4 4 0",
+                    );
+                    let mesh = run(&mut d, &BTreeSet::new(), "Box 4 1 0.5");
+                    base.into_iter().chain(target).chain(mesh).collect()
                 }
                 "ArrayCrv" => {
                     let path = run(&mut d, &BTreeSet::new(), "Line 0 0 0 6 0 0");
