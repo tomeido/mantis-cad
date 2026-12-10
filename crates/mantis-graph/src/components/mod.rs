@@ -190,6 +190,26 @@ impl Component for FnComponent {
                 Some(ParamValue::Bool(false)),
                 "Measure on the construction plane Y axis",
             )],
+            "mesh_make_2d" | "mesh_make_2d_perspective" => vec![ParamSpec::new(
+                "hidden",
+                ParamKind::Bool,
+                Some(ParamValue::Bool(false)),
+                "Draw occluded model edges",
+            )],
+            "mesh_make_2d_layout" => vec![
+                ParamSpec::new(
+                    "hidden",
+                    ParamKind::Bool,
+                    Some(ParamValue::Bool(false)),
+                    "Draw occluded model edges",
+                ),
+                ParamSpec::new(
+                    "first_angle",
+                    ParamKind::Bool,
+                    Some(ParamValue::Bool(false)),
+                    "Use first-angle orthographic placement",
+                ),
+            ],
             "imported_geometry" => vec![
                 ParamSpec::new(
                     "data",
