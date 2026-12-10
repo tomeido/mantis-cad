@@ -1893,11 +1893,12 @@ pub fn visible_dxf(
     visibility: &crate::viewport::ObjectVisibility,
 ) -> Result<(String, usize), String> {
     use crate::viewport::{layers, SceneGeom};
-    use mantis_kernel::dxf::{self, DxfEntity, DxfGeometry, DxfText};
+    use mantis_kernel::dxf::{self, DxfEntity, DxfGeometry, DxfLayerStyle, DxfText};
 
     doc.evaluate();
     let graph = doc.display_graph();
     let mut entities = Vec::new();
+    let mut layer_styles = BTreeMap::new();
     let mut omitted = 0;
     for item in crate::viewport::collect_scene(graph, &doc.last_eval, visibility) {
         let geometry = match item.geom {
@@ -1970,12 +1971,21 @@ pub fn visible_dxf(
                 continue;
             }
         };
-        let layer = graph
+        let layer_id = graph
             .nodes
             .get(&item.node)
-            .and_then(|node| layers::membership(graph, node))
+            .and_then(|node| layers::membership(graph, node));
+        let layer = layer_id
             .and_then(|layer| graph.nodes.get(&layer))
             .map_or_else(String::new, layers::name);
+        if let Some(color) = layer_id.and_then(|layer| layers::color(graph, layer)) {
+            layer_styles
+                .entry(layer.to_lowercase())
+                .or_insert(DxfLayerStyle {
+                    color: Some(color),
+                    visible: true,
+                });
+        }
         entities.push(DxfEntity { layer, geometry });
     }
     if entities.is_empty() {
@@ -1983,7 +1993,10 @@ pub fn visible_dxf(
             "DXF export needs a visible point, curve, planar fill, or supported drawing annotation.".into(),
         );
     }
-    Ok((dxf::write_ascii(&entities)?, omitted))
+    Ok((
+        dxf::write_ascii_with_layer_styles(&entities, &layer_styles)?,
+        omitted,
+    ))
 }
 
 #[derive(Clone, Copy)]
@@ -2068,7 +2081,7 @@ pub fn import_geometry_file(
         GeometryImportFormat::Obj => Some(mantis_kernel::Mesh::from_obj(bytes)?),
         GeometryImportFormat::Dxf => None,
     };
-    let (records, message) = if let Some(mut mesh) = mesh {
+    let (records, message, layer_styles) = if let Some(mut mesh) = mesh {
         let triangles = mesh.triangle_count();
         mesh.normals.clear(); // Imported geometry recomputes normals on evaluation.
         let message = format!("Imported {name} with {triangles} triangles.");
@@ -2080,6 +2093,7 @@ pub fn import_geometry_file(
                 source: None,
             }],
             message,
+            BTreeMap::new(),
         )
     } else {
         use mantis_kernel::dxf::{self, DxfGeometry};
@@ -2173,15 +2187,16 @@ pub fn import_geometry_file(
                 }
             })
             .collect();
-        (records, message)
+        (records, message, drawing.layer_styles)
     };
-    let selection = append_geometry_records(doc, records)?;
+    let selection = append_geometry_records(doc, records, &layer_styles)?;
     Ok(CommandResult { selection, message })
 }
 
 fn append_geometry_records(
     doc: &mut Document,
     records: Vec<mantis_graph::geometry::GeometryRecord>,
+    layer_styles: &BTreeMap<String, mantis_kernel::dxf::DxfLayerStyle>,
 ) -> Result<BTreeSet<NodeId>, String> {
     use crate::viewport::layers;
 
@@ -2236,7 +2251,12 @@ fn append_geometry_records(
             })
             .collect();
         let label = label.trim().trim_end_matches(':').trim_end();
-        if !label.is_empty() && label != "0" && !label.eq_ignore_ascii_case(layers::DEFAULT_LAYER) {
+        let style = layer_styles.get(&record.layer.to_lowercase());
+        let styled = style.is_some_and(|style| style.color.is_some() || !style.visible);
+        if !label.is_empty()
+            && (label != "0" || styled)
+            && !label.eq_ignore_ascii_case(layers::DEFAULT_LAYER)
+        {
             let layer = layer_ids.entry(label.to_lowercase()).or_insert_with(|| {
                 let layer = new_node_id();
                 ops.extend(layers::definition_ops(
@@ -2244,6 +2264,14 @@ fn append_geometry_records(
                     label.to_string(),
                     (x + added_layers as f32 * 260., -150.),
                 ));
+                if let Some(style) = style {
+                    if let Some(color) = style.color {
+                        ops.push(layers::color_op(layer, color));
+                    }
+                    if !style.visible {
+                        ops.push(layers::visibility_op(layer, false));
+                    }
+                }
                 added_layers += 1;
                 layer
             });
@@ -7995,6 +8023,50 @@ mod tests {
         }
         d.undo_pending().unwrap();
         assert!(d.graph.nodes.is_empty());
+    }
+
+    #[test]
+    fn dxf_round_trip_uses_new_layer_styles_and_respects_existing_layers() {
+        use crate::viewport::{layers, ObjectVisibility};
+        let mut d = doc();
+        let existing = new_node_id();
+        let mut previous = layers::definition_ops(existing, "Current".into(), (0.0, 0.0)).to_vec();
+        previous.push(layers::color_op(existing, [12, 34, 56]));
+        d.apply_ops(previous).unwrap();
+        let bytes = concat!(
+            "0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n70\n3\n",
+            "0\nLAYER\n2\nCurrent\n70\n0\n62\n-3\n",
+            "0\nLAYER\n2\nFinish\n70\n0\n62\n7\n420\n2113728\n",
+            "0\nLAYER\n2\nHidden\n70\n1\n62\n30\n0\nENDTAB\n0\nENDSEC\n",
+            "0\nSECTION\n2\nENTITIES\n0\nPOINT\n8\ncurrent\n10\n1\n20\n2\n",
+            "0\nPOINT\n8\nFinish\n10\n3\n20\n4\n",
+            "0\nPOINT\n8\nHidden\n10\n5\n20\n6\n0\nENDSEC\n0\nEOF\n",
+        );
+        let imported = import_geometry_file(
+            &mut d,
+            GeometryImportFormat::Dxf,
+            "Layers.dxf",
+            bytes.as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(imported.selection.len(), 3);
+        assert!(layers::visible(&d.graph, existing));
+        assert_eq!(layers::color(&d.graph, existing), Some([12, 34, 56]));
+        let hidden = layers::entries(&d.graph)
+            .into_iter()
+            .find(|(_, name)| name == "Hidden")
+            .unwrap()
+            .0;
+        assert!(!layers::visible(&d.graph, hidden));
+        assert_eq!(layers::color(&d.graph, hidden), Some([255, 127, 0]));
+        let output = visible_dxf(&mut d, &ObjectVisibility::default()).unwrap().0;
+        let output = mantis_kernel::dxf::read_ascii(output.as_bytes()).unwrap();
+        assert_eq!(output.entities.len(), 2);
+        assert_eq!(output.layer_styles["finish"].color, Some([32, 64, 192]));
+        assert_eq!(output.layer_styles["current"].color, Some([12, 34, 56]));
+        assert!(!output.layer_styles.contains_key("hidden"));
+        d.undo_pending().unwrap();
+        assert_eq!(layers::entries(&d.graph), [(existing, "Current".into())]);
     }
 
     #[test]

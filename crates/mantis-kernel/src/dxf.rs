@@ -1,16 +1,20 @@
 //! ASCII DXF model-space geometry.
 
 use crate::{curve::IntersectingLines, polycurve::PolyCurve, Curve, Mesh, NurbsCurve, Plane, Vec3};
+use std::collections::BTreeMap;
 use std::f64::consts::TAU;
 
 #[path = "dxf_export.rs"]
 mod export;
 #[path = "dxf_hatch_pattern.rs"]
 mod hatch_pattern;
+#[path = "dxf_layer.rs"]
+mod layer;
 #[path = "dxf_leader.rs"]
 mod leader;
-pub use export::{can_export_solid_hatch, write_ascii};
+pub use export::{can_export_solid_hatch, write_ascii, write_ascii_with_layer_styles};
 pub use hatch_pattern::DxfHatchMark;
+pub use layer::DxfLayerStyle;
 
 pub const MAX_DXF_BYTES: usize = 32 * 1024 * 1024;
 const MAX_GROUPS: usize = 1_000_000;
@@ -20,6 +24,8 @@ const MAX_POLYLINE_VERTICES: usize = 10_000;
 pub struct DxfDrawing {
     pub entities: Vec<DxfEntity>,
     pub skipped: usize,
+    /// Lookup by lowercase drawing layer name.
+    pub layer_styles: BTreeMap<String, DxfLayerStyle>,
 }
 
 pub struct DxfEntity {
@@ -215,6 +221,7 @@ pub fn read_ascii(bytes: &[u8]) -> Result<DxfDrawing, String> {
     }
     let groups = read_groups(bytes)?;
     let mut header = &groups[..0];
+    let mut tables = &groups[..0];
     let mut entities = None;
     let mut remaining = groups.as_slice();
     loop {
@@ -233,6 +240,7 @@ pub fn read_ascii(bytes: &[u8]) -> Result<DxfDrawing, String> {
             .ok_or("DXF section is missing ENDSEC.")?;
         match rest[0].value.to_ascii_uppercase().as_str() {
             "HEADER" => header = &rest[1..end],
+            "TABLES" => tables = &rest[1..end],
             "ENTITIES" if entities.is_some() => {
                 return Err("DXF file contains duplicate ENTITIES sections.".into());
             }
@@ -256,7 +264,9 @@ pub fn read_ascii(bytes: &[u8]) -> Result<DxfDrawing, String> {
         })
         .transpose()?
         .unwrap_or(1.0);
-    read_entities(entities.ok_or("DXF file has no ENTITIES section.")?, units)
+    let mut drawing = read_entities(entities.ok_or("DXF file has no ENTITIES section.")?, units)?;
+    drawing.layer_styles = layer::read_table(tables);
+    Ok(drawing)
 }
 
 fn read_groups(bytes: &[u8]) -> Result<Vec<Group<'_>>, String> {
@@ -291,6 +301,7 @@ fn read_entities<'a>(mut groups: &'a [Group<'a>], scale: f64) -> Result<DxfDrawi
     let mut drawing = DxfDrawing {
         entities: Vec::new(),
         skipped: 0,
+        layer_styles: BTreeMap::new(),
     };
     let total_groups = groups.len();
     let mut leaders = leader::LeaderReferences::collect(groups, scale)?;
