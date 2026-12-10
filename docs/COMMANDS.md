@@ -247,6 +247,12 @@ XZ, YZ, XY에 해당하는 평면을 사용합니다.
 입력하면 두 점을 찍은 뒤 세 번째 점의 위치에 따라 방향을 선택합니다.
 [Rhino 수평·수직 치수 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/dimension_commands.htm#Dim)
 
+`Dim Continue`는 같은 치수선에 이어지는 구간 치수를 만듭니다. 뷰포트에서 첫 두
+측정점과 치수선 위치를 지정한 뒤 다음 측정점을 추가하고 Enter로 끝냅니다.
+`Dim Horizontal Continue 0 0 0 3 0 0 0 2 0 8 1 0`처럼 좌표를 입력해도 됩니다.
+인접 치수는 끝점을 공유하며 한 번의 실행 취소로 함께 되돌릴 수 있습니다.
+[Rhino 선형 치수 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/dimension_commands.htm#Dim)
+
 `DimAngle Points`는 꼭짓점, 두 방향을 정하는 점, 치수 원호 위치를 차례로 지정합니다.
 치수 원호를 어느 쪽에 놓는지에 따라 내각 또는 180°가 넘는 바깥쪽 각도를 표시합니다.
 원호를 선택하고 `DimAngle`을 실행하면 원본에 연결된 치수가 만들어집니다.

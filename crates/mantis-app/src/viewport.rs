@@ -2805,12 +2805,13 @@ impl ViewportPanel {
         &mut self,
         editable: bool,
         axis: Option<mantis_graph::DimensionAxis>,
+        continued: bool,
     ) -> Result<String, String> {
         if !editable {
             return Err("History is read-only; return to the latest block first.".into());
         }
         self.cancel_drawing();
-        self.drawing.prepare_linear_dimension(axis);
+        self.drawing.prepare_linear_dimension(axis, continued);
         Ok("Pick the first point to dimension.".into())
     }
 
