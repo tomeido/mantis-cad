@@ -1,7 +1,7 @@
 //! Top-level application: workspaces, explicit sync, UI and persistence.
 
 use crate::chain_panel;
-use crate::commands::CommandPalette;
+use crate::commands::{CommandPalette, StlEncoding};
 use crate::design_panel::DesignPanel;
 use crate::key_backup;
 use crate::node_editor::NodeEditor;
@@ -110,6 +110,7 @@ pub struct MantisApp {
     export_obj_path: String,
     export_obj_status: String,
     export_stl_open: bool,
+    export_stl_encoding: StlEncoding,
     #[cfg(not(target_arch = "wasm32"))]
     export_stl_path: String,
     export_stl_status: String,
@@ -233,6 +234,7 @@ impl MantisApp {
             export_obj_path: default_mesh_export_path("mantis-model.obj"),
             export_obj_status: String::new(),
             export_stl_open: false,
+            export_stl_encoding: StlEncoding::default(),
             #[cfg(not(target_arch = "wasm32"))]
             export_stl_path: default_mesh_export_path("mantis-model.stl"),
             export_stl_status: String::new(),
@@ -1719,7 +1721,10 @@ impl MantisApp {
             .open(&mut open)
             .default_width(410.0)
             .show(ctx, |ui| {
-                ui.label("Export visible meshes as a binary STL file.");
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.export_stl_encoding, StlEncoding::Binary, "Binary");
+                    ui.selectable_value(&mut self.export_stl_encoding, StlEncoding::Ascii, "ASCII");
+                });
                 ui.weak("STL stores triangles without a unit. Use the same units when importing into another app.");
                 #[cfg(not(target_arch = "wasm32"))]
                 {
@@ -1733,6 +1738,7 @@ impl MantisApp {
                         let result = crate::commands::visible_mesh_stl(
                             &mut self.doc,
                             &self.viewport.object_visibility,
+                            self.export_stl_encoding,
                         )
                         .and_then(|payload| {
                             if path.as_os_str().is_empty() {
@@ -1751,6 +1757,7 @@ impl MantisApp {
                     let result = crate::commands::visible_mesh_stl(
                         &mut self.doc,
                         &self.viewport.object_visibility,
+                        self.export_stl_encoding,
                     )
                     .and_then(|payload| crate::commands::download_bytes(&payload, filename));
                     self.export_stl_status = match result {

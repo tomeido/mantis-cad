@@ -1569,11 +1569,23 @@ pub fn visible_mesh_obj(
     Ok(format!("# MantisCAD visible meshes\n{}", mesh.to_obj()))
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum StlEncoding {
+    #[default]
+    Binary,
+    Ascii,
+}
+
 pub fn visible_mesh_stl(
     doc: &mut Document,
     visibility: &crate::viewport::ObjectVisibility,
+    encoding: StlEncoding,
 ) -> Result<Vec<u8>, String> {
-    visible_mesh(doc, visibility)?.to_binary_stl()
+    let mesh = visible_mesh(doc, visibility)?;
+    match encoding {
+        StlEncoding::Binary => mesh.to_binary_stl(),
+        StlEncoding::Ascii => mesh.to_ascii_stl().map(String::into_bytes),
+    }
 }
 
 pub fn import_stl(
@@ -4646,9 +4658,18 @@ mod tests {
             obj.lines().filter(|line| line.starts_with("f ")).count(),
             12
         );
-        let stl = visible_mesh_stl(&mut d, &viewport.object_visibility).unwrap();
+        let stl =
+            visible_mesh_stl(&mut d, &viewport.object_visibility, StlEncoding::Binary).unwrap();
         assert_eq!(u32::from_le_bytes(stl[80..84].try_into().unwrap()), 12);
         assert_eq!(stl.len(), 84 + 12 * 50);
+        let ascii =
+            visible_mesh_stl(&mut d, &viewport.object_visibility, StlEncoding::Ascii).unwrap();
+        assert_eq!(
+            mantis_kernel::Mesh::from_stl(&ascii)
+                .unwrap()
+                .triangle_count(),
+            12
+        );
         assert_eq!(d.graph, before);
         let serialized = serde_json::to_string(&viewport.object_visibility).unwrap();
         viewport.object_visibility = serde_json::from_str(&serialized).unwrap();

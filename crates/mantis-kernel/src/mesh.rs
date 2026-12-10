@@ -171,63 +171,6 @@ impl Mesh {
         s
     }
 
-    /// Binary STL stores only oriented triangles in single-precision coordinates.
-    pub fn to_binary_stl(&self) -> Result<Vec<u8>, String> {
-        let count = self.indices.len();
-        if count == 0 {
-            return Err("STL export needs at least one triangle.".into());
-        }
-        let facet_count = u32::try_from(count).map_err(|_| "Too many triangles for STL.")?;
-        let size = count
-            .checked_mul(50)
-            .and_then(|bytes| bytes.checked_add(84))
-            .ok_or("STL file is too large.")?;
-        let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(size)
-            .map_err(|_| "Insufficient memory to export STL.")?;
-        let header = b"MantisCAD binary STL";
-        bytes.extend_from_slice(header);
-        bytes.resize(80, 0);
-        bytes.extend_from_slice(&facet_count.to_le_bytes());
-
-        for (i, triangle) in self.indices.iter().enumerate() {
-            let mut vertices = [[0.0_f32; 3]; 3];
-            for (&index, vertex) in triangle.iter().zip(&mut vertices) {
-                let point = self
-                    .positions
-                    .get(index as usize)
-                    .ok_or_else(|| format!("Triangle {} references a missing vertex.", i + 1))?;
-                *vertex = [point.x as f32, point.y as f32, point.z as f32];
-                if !vertex.iter().all(|coordinate| coordinate.is_finite()) {
-                    return Err(format!(
-                        "Triangle {} has coordinates outside STL range.",
-                        i + 1
-                    ));
-                }
-            }
-            // Compute the normal from the coordinates readers will actually see.
-            let [a, b, c] = vertices.map(|[x, y, z]| Vec3::new(x.into(), y.into(), z.into()));
-            let normal = (b - a).cross(c - a);
-            let length = normal.length();
-            if length == 0.0 {
-                return Err(format!(
-                    "Triangle {} has zero area at STL precision.",
-                    i + 1
-                ));
-            }
-            let normal = normal / length;
-            for value in [normal.x as f32, normal.y as f32, normal.z as f32]
-                .into_iter()
-                .chain(vertices.into_iter().flatten())
-            {
-                bytes.extend_from_slice(&value.to_le_bytes());
-            }
-            bytes.extend_from_slice(&0_u16.to_le_bytes());
-        }
-        Ok(bytes)
-    }
-
     /// Approximate serialized size in bytes (for the "op-log vs geometry"
     /// size comparison in the UI): 12 floats-ish per vertex + indices.
     pub fn approx_byte_size(&self) -> usize {

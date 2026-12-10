@@ -1,7 +1,8 @@
-//! Import binary and ASCII STL triangles as a connected mesh.
+//! Binary and ASCII STL interchange.
 
 use crate::{Mesh, Vec3};
 use std::collections::HashMap;
+use std::fmt::Write as _;
 
 pub const MAX_STL_BYTES: usize = 64 * 1024 * 1024;
 const MAX_VERTICES: usize = 500_000;
@@ -10,6 +11,105 @@ const BINARY_HEADER_BYTES: usize = 84;
 const BINARY_FACET_BYTES: usize = 50;
 
 impl Mesh {
+    /// Write oriented triangles in the binary STL single-precision format.
+    pub fn to_binary_stl(&self) -> Result<Vec<u8>, String> {
+        let count = self.stl_facet_count()?;
+        let size = self
+            .indices
+            .len()
+            .checked_mul(BINARY_FACET_BYTES)
+            .and_then(|bytes| bytes.checked_add(BINARY_HEADER_BYTES))
+            .ok_or("STL file is too large.")?;
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(size)
+            .map_err(|_| "Insufficient memory to export STL.")?;
+        bytes.extend_from_slice(b"MantisCAD binary STL");
+        bytes.resize(BINARY_HEADER_BYTES - 4, 0);
+        bytes.extend_from_slice(&count.to_le_bytes());
+
+        for (i, triangle) in self.indices.iter().enumerate() {
+            let vertices = self
+                .stl_points(*triangle, i + 1)?
+                .map(|point| [point.x as f32, point.y as f32, point.z as f32]);
+            if !vertices
+                .iter()
+                .flatten()
+                .all(|coordinate| coordinate.is_finite())
+            {
+                return Err(format!(
+                    "Triangle {} has coordinates outside STL range.",
+                    i + 1
+                ));
+            }
+            // Use the serialized coordinates after single-precision quantization.
+            let rounded = vertices.map(|[x, y, z]| Vec3::new(x.into(), y.into(), z.into()));
+            let normal = stl_normal(rounded, i + 1)?;
+            for value in [normal.x as f32, normal.y as f32, normal.z as f32]
+                .into_iter()
+                .chain(vertices.into_iter().flatten())
+            {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+            bytes.extend_from_slice(&0_u16.to_le_bytes());
+        }
+        Ok(bytes)
+    }
+
+    /// Write readable STL text with the model coordinates in decimal form.
+    pub fn to_ascii_stl(&self) -> Result<String, String> {
+        self.stl_facet_count()?;
+        let mut text = String::from("solid MantisCAD\n");
+        for (i, triangle) in self.indices.iter().enumerate() {
+            let vertices = self.stl_points(*triangle, i + 1)?;
+            if !vertices.iter().copied().all(stl_coordinate_range) {
+                return Err(format!(
+                    "Triangle {} has coordinates outside STL range.",
+                    i + 1
+                ));
+            }
+            let normal = stl_normal(vertices, i + 1)?;
+            // A facet contains twelve shortest-round-trip scientific numbers.
+            text.try_reserve(450)
+                .map_err(|_| "Insufficient memory to export STL.")?;
+            writeln!(
+                text,
+                "  facet normal {:e} {:e} {:e}\n    outer loop",
+                normal.x, normal.y, normal.z
+            )
+            .unwrap();
+            for point in vertices {
+                writeln!(
+                    text,
+                    "      vertex {:e} {:e} {:e}",
+                    point.x, point.y, point.z
+                )
+                .unwrap();
+            }
+            text.push_str("    endloop\n  endfacet\n");
+        }
+        text.push_str("endsolid MantisCAD\n");
+        Ok(text)
+    }
+
+    fn stl_facet_count(&self) -> Result<u32, String> {
+        if self.indices.is_empty() {
+            return Err("STL export needs at least one triangle.".into());
+        }
+        u32::try_from(self.indices.len()).map_err(|_| "Too many triangles for STL.".into())
+    }
+
+    fn stl_points(&self, indices: [u32; 3], facet: usize) -> Result<[Vec3; 3], String> {
+        let mut vertices = [Vec3::ZERO; 3];
+        for (index, vertex) in indices.into_iter().zip(&mut vertices) {
+            *vertex = *self
+                .positions
+                .get(index as usize)
+                .ok_or_else(|| format!("Triangle {facet} references a missing vertex."))?;
+        }
+        Ok(vertices)
+    }
+
     /// Parse an STL file without changing its unitless coordinates. Shared
     /// positions are indexed once and facet winding defines the face direction.
     pub fn from_stl(bytes: &[u8]) -> Result<Self, String> {
@@ -44,6 +144,21 @@ impl Mesh {
     }
 }
 
+fn stl_normal([a, b, c]: [Vec3; 3], facet: usize) -> Result<Vec3, String> {
+    let normal = (b - a).cross(c - a);
+    let length = normal.x.hypot(normal.y).hypot(normal.z);
+    if length == 0.0 {
+        return Err(format!("Triangle {facet} has zero area at STL precision."));
+    }
+    Ok(normal / length)
+}
+
+fn stl_coordinate_range(point: Vec3) -> bool {
+    [point.x, point.y, point.z]
+        .into_iter()
+        .all(|value| value.abs() <= f32::MAX as f64)
+}
+
 #[derive(Default)]
 struct StlMesh {
     mesh: Mesh,
@@ -59,10 +174,7 @@ impl StlMesh {
         let mut indices = [0; 3];
         for (point, index) in points.into_iter().zip(&mut indices) {
             let coordinates = [point.x, point.y, point.z];
-            if !coordinates
-                .iter()
-                .all(|value| value.abs() <= f32::MAX as f64)
-            {
+            if !stl_coordinate_range(point) {
                 return Err(format!(
                     "STL triangle {count} has coordinates outside STL range."
                 ));
@@ -212,6 +324,31 @@ mod tests {
         assert_eq!(mesh.indices, [[0, 1, 2], [2, 1, 3]]);
         assert_eq!(mesh.normals, [Vec3::Z; 4]);
         assert!((mesh.area() - 2.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn ascii_stl_export_preserves_precision_and_facet_direction() {
+        let mesh = Mesh {
+            positions: vec![Vec3::X, Vec3::new(1.0 + 1e-9, 0.0, 0.0), Vec3::Y],
+            indices: vec![[0, 1, 2]],
+            normals: vec![-Vec3::Z; 3],
+        };
+        assert!(mesh.to_binary_stl().is_err());
+        let ascii = mesh.to_ascii_stl().unwrap();
+        let mut lines = ascii.lines();
+        assert_eq!(lines.next(), Some("solid MantisCAD"));
+        let normal: Vec<f64> = lines
+            .next()
+            .unwrap()
+            .split_ascii_whitespace()
+            .skip(2)
+            .map(|number| number.parse().unwrap())
+            .collect();
+        assert_eq!(normal, [0.0, 0.0, 1.0]);
+        assert!(ascii.ends_with("endsolid MantisCAD\n"));
+        let imported = Mesh::from_stl(ascii.as_bytes()).unwrap();
+        assert_eq!(imported.positions, mesh.positions);
+        assert_eq!(imported.indices, mesh.indices);
     }
 
     #[test]
