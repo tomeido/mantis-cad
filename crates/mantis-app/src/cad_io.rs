@@ -1810,7 +1810,8 @@ fn collect_geometry_records(
                 GeometryData::PlanarText { .. }
                 | GeometryData::LinearDimension { .. }
                 | GeometryData::RadialDimension { .. }
-                | GeometryData::AngularDimension { .. } => {}
+                | GeometryData::AngularDimension { .. }
+                | GeometryData::LeaderAnnotation { .. } => {}
                 GeometryData::AnnotationDot { .. } if !include_annotations => {}
                 _ => objects.push(record),
             }

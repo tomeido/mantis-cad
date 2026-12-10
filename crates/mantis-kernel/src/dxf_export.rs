@@ -4,13 +4,15 @@
 mod dimension;
 use dimension::{BlockRecord, DimensionPicture};
 
-use super::{object_plane, DxfEntity, DxfGeometry, DxfText, MAX_DXF_BYTES, MAX_ENTITIES};
+use super::{
+    object_plane, DxfEntity, DxfGeometry, DxfLeader, DxfText, MAX_DXF_BYTES, MAX_ENTITIES,
+};
 use crate::{Curve, Vec3};
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
 use std::fmt::{Display, Write as _};
 
-/// Write points, curves, plain text, and supported dimensions in millimeters.
+/// Write points, curves, plain text, and supported annotations in millimeters.
 pub fn write_ascii(entities: &[DxfEntity]) -> Result<String, String> {
     if entities.is_empty() || entities.len() > MAX_ENTITIES {
         return Err("DXF export needs between 1 and 10,000 drawing objects.".into());
@@ -85,7 +87,8 @@ pub fn write_ascii(entities: &[DxfEntity]) -> Result<String, String> {
                 writer.point(10, *point)?;
             }
             DxfGeometry::Curve(curve) => writer.curve(layer, curve)?,
-            DxfGeometry::MultilineText(text) => writer.multiline_text(layer, text)?,
+            DxfGeometry::MultilineText(text) => writer.multiline_text(layer, text, 1)?,
+            DxfGeometry::Leader(leader) => writer.leader(layer, leader)?,
             DxfGeometry::SingleLineText(text) => writer.single_line_text(layer, text)?,
             DxfGeometry::LinearDimension(dimension) => {
                 writer.linear_dimension(layer, dimension, &blocks[dimension_block])?;
@@ -222,7 +225,48 @@ impl Writer {
         Ok(())
     }
 
-    fn multiline_text(&mut self, layer: &str, annotation: &DxfText) -> Result<(), String> {
+    fn leader(&mut self, layer: &str, leader: &DxfLeader) -> Result<(), String> {
+        if !leader.valid_annotation() {
+            return Err("A DXF leader needs distinct vertices and one line of plain text.".into());
+        }
+        let last = leader.points[leader.points.len() - 1];
+        let previous = leader.points[leader.points.len() - 2];
+        let height = (last.distance(previous) * 0.15).clamp(1e-8, 5.0);
+        let extends_right = last.x >= previous.x;
+        let gap = Vec3::X * height * if extends_right { 0.3 } else { -0.3 };
+        let text = DxfText {
+            origin: last + gap,
+            right: Vec3::X * height,
+            up: Vec3::Y * height,
+            text: leader.text.clone(),
+        };
+        self.entity("LEADER", layer, "AcDbLeader");
+        let annotation_handle = self.handle;
+        self.group(3, "Standard");
+        self.group(71, 1);
+        self.group(72, 0);
+        self.group(73, 0);
+        self.group(74, u8::from(extends_right));
+        self.group(75, 0);
+        self.group(40, height);
+        self.group(41, height * text.text.chars().count() as f64 * 0.6);
+        self.group(76, leader.points.len());
+        for point in &leader.points {
+            self.point(10, *point)?;
+        }
+        self.group(340, format_args!("{annotation_handle:X}"));
+        self.point(210, Vec3::Z)?;
+        self.point(211, Vec3::X)?;
+        self.point(213, -gap)?;
+        self.multiline_text(layer, &text, if extends_right { 4 } else { 6 })
+    }
+
+    fn multiline_text(
+        &mut self,
+        layer: &str,
+        annotation: &DxfText,
+        attachment: u8,
+    ) -> Result<(), String> {
         if !annotation.can_export_multiline() {
             return Err(
                 "DXF multiline text needs perpendicular axes at the same model scale.".into(),
@@ -232,7 +276,7 @@ impl Writer {
         self.point(10, annotation.origin)?;
         self.group(40, annotation.up.length());
         self.group(41, 0);
-        self.group(71, 1);
+        self.group(71, attachment);
         self.group(72, 1);
         let direction = annotation.right.normalized();
         let normal = direction.cross(annotation.up.normalized());
@@ -557,6 +601,35 @@ DIMENSION
         };
         assert_eq!(aligned.start.distance(aligned.end), 5.0);
         assert!(aligned.plane.is_none());
+    }
+
+    #[test]
+    fn dxf_exports_a_native_leader_and_its_linked_hangul_text() {
+        let points = [
+            Vec3::new(5.0, 1.0, 1.0),
+            Vec3::new(4.0, 3.0, 2.0),
+            Vec3::new(1.0, 3.0, 2.0),
+        ];
+        let output = write_ascii(&[DxfEntity {
+            layer: "Review".into(),
+            geometry: DxfGeometry::Leader(DxfLeader {
+                points: points.to_vec(),
+                text: "검토".into(),
+            }),
+        }])
+        .unwrap();
+        let entities = output.split("0\nENTITIES\n").last().unwrap();
+        let leader = entities.split("0\nLEADER\n").nth(1).unwrap();
+        let (leader, text) = leader.split_once("0\nMTEXT\n").unwrap();
+        let text_handle = text.lines().nth(1).unwrap();
+        assert!(leader.contains(&format!("340\n{text_handle}\n")));
+        assert!(leader.contains("8\nReview\n100\nAcDbLeader\n"));
+        assert!(leader.contains("71\n1\n72\n0\n73\n0\n"));
+        assert!(leader
+            .contains("76\n3\n10\n5\n20\n1\n30\n1\n10\n4\n20\n3\n30\n2\n10\n1\n20\n3\n30\n2\n"));
+        assert!(text.contains("8\nReview\n100\nAcDbMText\n"));
+        assert!(text.contains("71\n6\n"));
+        assert!(text.contains("1\n검토\n"));
     }
 
     #[test]

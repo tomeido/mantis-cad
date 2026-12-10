@@ -1854,7 +1854,11 @@ pub fn visible_dxf(
                     diameter: dimension.diameter,
                 })
             }
-            SceneGeom::Mesh(_) | SceneGeom::AnnotationDot(_) | SceneGeom::LeaderAnnotation(_) => {
+            SceneGeom::LeaderAnnotation(leader) => DxfGeometry::Leader(dxf::DxfLeader {
+                points: leader.points().to_vec(),
+                text: leader.text.to_string(),
+            }),
+            SceneGeom::Mesh(_) | SceneGeom::AnnotationDot(_) => {
                 omitted += 1;
                 continue;
             }
@@ -1993,6 +1997,10 @@ pub fn import_geometry_file(
                         end: dimension.end,
                         placement: dimension.placement,
                         plane: dimension.plane,
+                    },
+                    DxfGeometry::Leader(leader) => GeometryData::LeaderAnnotation {
+                        points: leader.points,
+                        text: leader.text,
                     },
                     DxfGeometry::AngularDimension(dimension) => GeometryData::AngularDimension {
                         apex: dimension.apex,

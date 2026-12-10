@@ -3,7 +3,7 @@
 
 use crate::{
     AlignedDimension, AngularDimension, AnnotationDot, AnnotationDotStyle, DimensionAxis,
-    RadialDimension, Value,
+    LeaderAnnotation, RadialDimension, Value,
 };
 use mantis_kernel::{Curve, Mesh, Plane, Vec3};
 use serde::{Deserialize, Serialize};
@@ -58,6 +58,10 @@ pub enum GeometryData {
         placement: Vec3,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         plane: Option<Plane>,
+    },
+    LeaderAnnotation {
+        points: Vec<Vec3>,
+        text: String,
     },
     AngularDimension {
         apex: Vec3,
@@ -190,6 +194,13 @@ impl GeometryData {
                 linear_dimension(*start, *end, *placement, *plane).map_err(str::to_string)?;
                 Ok(())
             }
+            Self::LeaderAnnotation { points, text } => {
+                for point in points {
+                    valid_point(*point)?;
+                }
+                LeaderAnnotation::new(points.clone(), text)?;
+                Ok(())
+            }
             Self::AngularDimension {
                 apex,
                 first,
@@ -288,6 +299,9 @@ impl GeometryData {
                 plane,
             } => linear_dimension(start, end, placement, plane)
                 .map(Value::AlignedDimension)
+                .unwrap_or(Value::Null),
+            Self::LeaderAnnotation { points, text } => LeaderAnnotation::new(points, &text)
+                .map(Value::LeaderAnnotation)
                 .unwrap_or(Value::Null),
             Self::AngularDimension {
                 apex,
