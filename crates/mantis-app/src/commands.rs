@@ -618,6 +618,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Rotate selected geometry around two XYZ axis points. Enter degrees last, with optional copy.",
     },
     CommandSpec {
+        name: "Twist",
+        component: "twist_mesh",
+        example: "Twist 0 0 0 0 0 10 90",
+        help: "Twist selected meshes around two XYZ axis points. Enter the angle in degrees and add Copy to retain the originals.",
+    },
+    CommandSpec {
         name: "Scale",
         component: "scale",
         example: "Scale 2",
@@ -4738,6 +4744,7 @@ fn execute_with_context(
     let keep_input_visible = matches!(
         spec.name,
         "Rotate3D"
+            | "Twist"
             | "Mirror"
             | "Scale"
             | "SetPt"
@@ -5096,7 +5103,7 @@ fn execute_with_context(
         "Radius" => arity(&[0, 1])?,
         "Offset" | "Extend" | "Section" | "Contour" | "Scale1D" | "Scale2D" | "SetPt" => {}
         "ScaleNU" => arity(&[3, 6])?,
-        "Rotate3D" => arity(&[7])?,
+        "Rotate3D" | "Twist" => arity(&[7])?,
         "SubCrv" => arity(&[2])?,
         "Rebuild" => arity(&[2, 3])?,
         "FitCrv" => arity(&[1, 2])?,
@@ -5551,6 +5558,7 @@ fn execute_with_context(
             | "Copy"
             | "Rotate"
             | "Rotate3D"
+            | "Twist"
             | "Scale"
             | "Scale1D"
             | "Scale2D"
@@ -6177,6 +6185,11 @@ fn execute_with_context(
                     recipe.param(source, "__preview", ParamValue::Bool(false));
                 }
             }
+            "Twist" => {
+                recipe.vector(id, 1, &nums[..3], "axis start");
+                recipe.vector(id, 2, &nums[3..6], "axis end");
+                recipe.number(id, 3, nums[6].to_radians(), "angle radians");
+            }
             "Mirror" | "ProjectToCPlane" | "Rotate3D" => {
                 let mirror = spec.name == "Mirror";
                 let target = args
@@ -6309,6 +6322,7 @@ fn execute_with_context(
         "Move",
         "Rotate",
         "Rotate3D",
+        "Twist",
         "Scale",
         "Scale1D",
         "Scale2D",
@@ -10363,6 +10377,7 @@ BLOCK_RECORD
                 | "CullDegenerateMeshFaces"
                 | "Weld"
                 | "Unweld"
+                | "Twist"
                 | "Smooth" => run(&mut d, &BTreeSet::new(), "Box 10 10 10"),
                 "ReduceMesh" => run(&mut d, &BTreeSet::new(), "Sphere 5"),
                 "Area" | "DimArea" | "DimVolume" | "Volume" | "Section" | "Contour"
