@@ -159,6 +159,37 @@ impl Mat4 {
         scale
     }
 
+    /// Skew a reference direction in the plane perpendicular to `normal`.
+    /// The origin, plane normal, and transverse sections stay fixed or translate.
+    pub fn shear(origin: Vec3, reference: Vec3, normal: Vec3, angle: f64) -> Result<Mat4, String> {
+        if !angle.is_finite() || angle.abs() >= std::f64::consts::FRAC_PI_2 {
+            return Err("Shear angle must be between -90 and 90 degrees.".into());
+        }
+        let normal = normal.normalized();
+        let direction = reference - origin;
+        let reference = (direction - normal * direction.dot(normal)).normalized();
+        if !origin.is_finite()
+            || normal == Vec3::ZERO
+            || reference == Vec3::ZERO
+            || !normal.is_finite()
+            || !reference.is_finite()
+        {
+            return Err("Shear needs distinct reference points in a valid working plane.".into());
+        }
+        let offset = normal.cross(reference) * angle.tan();
+        let mut shear = Mat4::identity();
+        for (index, axis) in [Vec3::X, Vec3::Y, Vec3::Z].into_iter().enumerate() {
+            let column = axis + offset * axis.dot(reference);
+            shear.0[index] = [column.x, column.y, column.z, 0.0];
+        }
+        let translation = offset * -origin.dot(reference);
+        if !translation.is_finite() {
+            return Err("Shear exceeds the supported coordinate range.".into());
+        }
+        shear.0[3] = [translation.x, translation.y, translation.z, 1.0];
+        Ok(shear)
+    }
+
     /// Rotation about an axis through `origin` by `angle` radians (right-handed).
     pub fn rotation_axis(origin: Vec3, axis: Vec3, angle: f64) -> Mat4 {
         let a = axis.normalized();
@@ -437,6 +468,28 @@ impl BBox {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shear_keeps_transverse_sections_and_inverts_in_an_arbitrary_plane() {
+        let origin = Vec3::new(3.0, 4.0, 5.0);
+        let reference = origin + Vec3::Y;
+        let angle = std::f64::consts::FRAC_PI_4;
+        let shear = Mat4::shear(origin, reference, Vec3::X, angle).unwrap();
+        for (input, expected) in [
+            (origin, origin),
+            (origin + Vec3::Z, origin + Vec3::Z),
+            (origin + Vec3::X, origin + Vec3::X),
+            (origin + Vec3::Y * 2.0, origin + (Vec3::Y + Vec3::Z) * 2.0),
+        ] {
+            let mapped = shear.transform_point(input);
+            assert!(mapped.distance(expected) < 1e-9);
+            let inverse = Mat4::shear(origin, reference, Vec3::X, -angle).unwrap();
+            assert!(inverse.transform_point(mapped).distance(input) < 1e-9);
+        }
+        assert!((shear.linear_determinant() - 1.0).abs() < 1e-9);
+        assert!(Mat4::shear(origin, origin + Vec3::X, Vec3::X, angle).is_err());
+        assert!(Mat4::shear(origin, reference, Vec3::X, 2.0 * angle).is_err());
+    }
 
     #[test]
     fn rotation_quarter_turn() {
