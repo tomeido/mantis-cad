@@ -6,7 +6,7 @@ use crate::component::{Component, PortSpec};
 use crate::value::{ParamValue, Value, ValueKind};
 use mantis_kernel::{
     solid::{self, BooleanOp},
-    Curve, Plane, Vec3,
+    Curve, Mesh, Plane, Vec3,
 };
 use std::sync::Arc;
 
@@ -39,13 +39,27 @@ fn curve_output() -> Vec<PortSpec> {
     vec![PortSpec::list("curves", ValueKind::Curve)]
 }
 
-fn curves(curves: Vec<Curve>) -> Vec<Value> {
-    vec![Value::List(
+fn curve_list(curves: Vec<Curve>) -> Value {
+    Value::List(
         curves
             .into_iter()
             .map(|curve| Value::Curve(Arc::new(curve)))
             .collect(),
-    )]
+    )
+}
+
+fn curves(curves: Vec<Curve>) -> Vec<Value> {
+    vec![curve_list(curves)]
+}
+
+fn drawing_meshes(inputs: &[Value]) -> Result<Vec<&Mesh>, String> {
+    util::list(inputs, 0, "meshes")?
+        .iter()
+        .map(|value| match value {
+            Value::Mesh(mesh) => Ok(mesh.as_ref()),
+            _ => Err("Make2D expects mesh geometry".into()),
+        })
+        .collect()
 }
 
 pub(crate) fn all() -> Vec<Arc<dyn Component>> {
@@ -370,13 +384,7 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
             outputs: curve_output,
             eval: |inputs, params| {
-                let meshes = util::list(inputs, 0, "meshes")?
-                    .iter()
-                    .map(|value| match value {
-                        Value::Mesh(mesh) => Ok(mesh.as_ref()),
-                        _ => Err("Make2D expects mesh geometry"),
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
+                let meshes = drawing_meshes(inputs)?;
                 let plane = util::plane(inputs, 1, "plane")?;
                 let offset = util::vector(inputs, 2, "drawing offset")?;
                 let tolerance = util::finite(inputs, 3, "tolerance")?;
@@ -390,6 +398,52 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
                     solid::mesh_make_2d
                 };
                 Ok(curves(draw(&meshes, plane, offset, tolerance)?))
+            },
+        }),
+        Arc::new(FnComponent {
+            type_name: "mesh_make_2d_layout",
+            label: "Mesh Make2D Layout",
+            category: "Surface",
+            inputs: || {
+                vec![
+                    PortSpec::list("meshes", ValueKind::Mesh),
+                    PortSpec::item_default(
+                        "drawing offset",
+                        ValueKind::Vector,
+                        Value::Vector(Vec3::ZERO),
+                    ),
+                    tolerance(),
+                ]
+            },
+            outputs: || {
+                ["front", "top", "side", "isometric"]
+                    .into_iter()
+                    .map(|name| PortSpec::list(name, ValueKind::Curve))
+                    .collect()
+            },
+            eval: |inputs, params| {
+                let meshes = drawing_meshes(inputs)?;
+                let offset = util::vector(inputs, 1, "drawing offset")?;
+                let tolerance = util::finite(inputs, 2, "tolerance")?;
+                let hidden = params
+                    .get("hidden")
+                    .and_then(ParamValue::as_bool)
+                    .unwrap_or_default();
+                let layout = if params
+                    .get("first_angle")
+                    .and_then(ParamValue::as_bool)
+                    .unwrap_or_default()
+                {
+                    solid::DrawingLayout::FirstAngle
+                } else {
+                    solid::DrawingLayout::ThirdAngle
+                };
+                Ok(
+                    solid::mesh_make_2d_layout(&meshes, offset, layout, hidden, tolerance)?
+                        .into_iter()
+                        .map(curve_list)
+                        .collect(),
+                )
             },
         }),
         Arc::new(FnComponent {

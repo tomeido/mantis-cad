@@ -184,6 +184,7 @@ const FROZEN_TYPE_NAMES: &[&str] = &[
     "mesh_border",
     "mesh_wireframe",
     "mesh_make_2d",
+    "mesh_make_2d_layout",
     "offset_mesh",
     "mesh_section",
     "mesh_contours",
