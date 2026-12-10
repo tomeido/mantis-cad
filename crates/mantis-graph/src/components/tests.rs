@@ -41,6 +41,7 @@ const FROZEN_TYPE_NAMES: &[&str] = &[
     "annotation_dot",
     "annotation_dot_text",
     "aligned_dimension",
+    "linear_dimension",
     "radial_dimension",
     "pi_const",
     "imported_geometry",

@@ -69,6 +69,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Measure between two points. Use three XYZ points or pick the points and the line position.",
     },
     CommandSpec {
+        name: "Dim",
+        component: "linear_dimension",
+        example: "Dim Horizontal 0 0 0 3 4 0 0 6 0",
+        help: "Place a horizontal or vertical CPlane dimension. Pick three points or enter XYZ coordinates.",
+    },
+    CommandSpec {
         name: "DimRadius",
         component: "radial_dimension",
         example: "DimRadius 5 3 0",
@@ -1154,6 +1160,16 @@ impl CommandPalette {
         }
         if run && self.open {
             let result = match parse(&self.input) {
+                Ok((spec, options))
+                    if spec.name == "Dim" && dimension_axis(&options).1.is_empty() =>
+                {
+                    viewport
+                        .start_linear_dimension(doc.editable(), dimension_axis(&options).0)
+                        .map(|message| CommandResult {
+                            selection: selection.clone(),
+                            message,
+                        })
+                }
                 Ok((spec, options)) if spec.name == "DimAligned" && options.is_empty() => viewport
                     .start_aligned_dimension(doc.editable())
                     .map(|message| CommandResult {
@@ -2640,6 +2656,104 @@ fn execute_radial_dimension(
     })
 }
 
+fn dimension_axis<'a>(args: &'a [&'a str]) -> (Option<mantis_graph::DimensionAxis>, &'a [&'a str]) {
+    use mantis_graph::DimensionAxis;
+    match args {
+        [axis, args @ ..] if axis.eq_ignore_ascii_case("horizontal") => {
+            (Some(DimensionAxis::Horizontal), args)
+        }
+        [axis, args @ ..] if axis.eq_ignore_ascii_case("vertical") => {
+            (Some(DimensionAxis::Vertical), args)
+        }
+        _ => (None, args),
+    }
+}
+
+fn execute_linear_dimension(
+    doc: &mut Document,
+    command: &str,
+    args: &[&str],
+    plane: Option<mantis_kernel::Plane>,
+    layer: Option<NodeId>,
+) -> Result<CommandResult, String> {
+    use mantis_graph::{AlignedDimension, DimensionAxis};
+    use mantis_kernel::{Plane, Vec3};
+    let (axis, args) = if command == "Dim" {
+        dimension_axis(args)
+    } else {
+        (None, args)
+    };
+    let coordinates = args
+        .iter()
+        .map(|coordinate| {
+            coordinate
+                .parse::<f64>()
+                .ok()
+                .filter(|value| value.abs() <= 1e9)
+                .ok_or("Dimension coordinates must be finite and within ±1,000,000,000.")
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let [ax, ay, az, bx, by, bz, px, py, pz] = coordinates.as_slice() else {
+        return Err(
+            "Enter the XYZ coordinates of two points and the dimension line position.".into(),
+        );
+    };
+    let [start, end, placement] = [
+        Vec3::new(*ax, *ay, *az),
+        Vec3::new(*bx, *by, *bz),
+        Vec3::new(*px, *py, *pz),
+    ];
+    let plane = plane.unwrap_or_else(Plane::world_xy);
+    let mut recipe = Recipe::default();
+    let id = if command == "Dim" {
+        let axis =
+            axis.unwrap_or_else(|| DimensionAxis::for_placement(start, end, placement, plane));
+        AlignedDimension::in_plane(start, end, placement, plane, axis)?;
+        let dimension = recipe.add("linear_dimension");
+        recipe.param(
+            dimension,
+            "vertical",
+            ParamValue::Bool(axis == DimensionAxis::Vertical),
+        );
+        if plane != Plane::world_xy() {
+            let frame = recipe.add("plane_axes");
+            for (port, (Vec3 { x, y, z }, label)) in [plane.origin, plane.x_axis, plane.y_axis]
+                .into_iter()
+                .zip(["CPlane origin", "CPlane X direction", "CPlane Y direction"])
+                .enumerate()
+            {
+                recipe.vector(frame, port as u16, &[x, y, z], label);
+            }
+            recipe.param(frame, "__preview", ParamValue::Bool(false));
+            recipe.wire(frame, dimension, 3);
+        }
+        dimension
+    } else {
+        AlignedDimension::new(start, end, placement)?;
+        recipe.add("aligned_dimension")
+    };
+    for (port, (point, label)) in coordinates
+        .chunks_exact(3)
+        .zip(["Start", "End", "Dimension line"])
+        .enumerate()
+    {
+        recipe.vector(id, port as u16, point, label);
+    }
+    if let Some(layer) = layer {
+        recipe.param(
+            id,
+            crate::viewport::layers::LAYER_MEMBERSHIP,
+            ParamValue::Text(layer.to_hex()),
+        );
+    }
+    recipe.layout(doc);
+    doc.apply_ops(recipe.ops)?;
+    Ok(CommandResult {
+        selection: BTreeSet::from([id]),
+        message: "Placed dimension.".into(),
+    })
+}
+
 fn execute_with_context(
     doc: &mut Document,
     selection: &BTreeSet<NodeId>,
@@ -2660,48 +2774,8 @@ fn execute_with_context(
     if matches!(spec.name, "DimRadius" | "DimDiameter") {
         return execute_radial_dimension(doc, selection, &args, spec.name == "DimDiameter", layer);
     }
-    if spec.name == "DimAligned" {
-        let coordinates = args
-            .iter()
-            .map(|coordinate| {
-                coordinate
-                    .parse::<f64>()
-                    .ok()
-                    .filter(|value| value.abs() <= 1e9)
-                    .ok_or("Dimension coordinates must be finite and within ±1,000,000,000.")
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let [ax, ay, az, bx, by, bz, px, py, pz] = coordinates.as_slice() else {
-            return Err("Use DimAligned followed by the XYZ coordinates of two points and the dimension line position.".into());
-        };
-        use mantis_kernel::Vec3;
-        mantis_graph::AlignedDimension::new(
-            Vec3::new(*ax, *ay, *az),
-            Vec3::new(*bx, *by, *bz),
-            Vec3::new(*px, *py, *pz),
-        )?;
-        let mut recipe = Recipe::default();
-        let dimension = recipe.add("aligned_dimension");
-        for (port, (point, label)) in coordinates
-            .chunks_exact(3)
-            .zip(["Start", "End", "Dimension line"])
-            .enumerate()
-        {
-            recipe.vector(dimension, port as u16, point, label);
-        }
-        if let Some(layer) = layer {
-            recipe.param(
-                dimension,
-                crate::viewport::layers::LAYER_MEMBERSHIP,
-                ParamValue::Text(layer.to_hex()),
-            );
-        }
-        recipe.layout(doc);
-        doc.apply_ops(recipe.ops)?;
-        return Ok(CommandResult {
-            selection: BTreeSet::from([dimension]),
-            message: "Placed aligned dimension.".into(),
-        });
+    if matches!(spec.name, "Dim" | "DimAligned") {
+        return execute_linear_dimension(doc, spec.name, &args, construction_plane, layer);
     }
     if matches!(spec.name, "Block" | "Insert") {
         return execute_named_block(doc, selection, spec.name, &args, layer);
@@ -4680,6 +4754,53 @@ mod tests {
             first(&mut document, &original),
             Value::AlignedDimension(dimension)
         );
+    }
+
+    #[test]
+    fn linear_dimensions_project_to_the_chosen_construction_plane_axis() {
+        use mantis_graph::DimensionAxis;
+
+        let mut document = doc();
+        let empty = BTreeSet::new();
+        let horizontal = run(&mut document, &empty, "Dim 0 0 1 3 4 2 1 7 9");
+        let Value::AlignedDimension(dimension) = first(&mut document, &horizontal) else {
+            panic!("expected linear dimension");
+        };
+        assert_eq!(dimension.axis(), Some(DimensionAxis::Horizontal));
+        assert_eq!(dimension.length(), 3.0);
+        assert_eq!(
+            dimension.extension_ends(),
+            [Vec3::new(0.0, 7.0, 0.0), Vec3::new(3.0, 7.0, 0.0)]
+        );
+        let plane = mantis_kernel::Plane {
+            origin: Vec3::new(10.0, 10.0, 10.0),
+            x_axis: Vec3::Y,
+            y_axis: Vec3::Z,
+        };
+        let vertical = execute_viewport_command(
+            &mut document,
+            &empty,
+            "Dim Vertical 18 10 10 20 13 14 19 16 13",
+            plane,
+            None,
+        )
+        .unwrap()
+        .selection;
+        let Value::AlignedDimension(dimension) = first(&mut document, &vertical) else {
+            panic!("expected CPlane dimension");
+        };
+        assert_eq!(dimension.axis(), Some(DimensionAxis::Vertical));
+        assert_eq!(dimension.length(), 4.0);
+        assert_eq!(
+            dimension.extension_ends(),
+            [Vec3::new(10.0, 16.0, 10.0), Vec3::new(10.0, 16.0, 14.0)]
+        );
+        let rotated = run(&mut document, &vertical, "Rotate 90");
+        let Value::AlignedDimension(rotated) = first(&mut document, &rotated) else {
+            panic!("expected rotated dimension");
+        };
+        assert!((rotated.length() - 4.0).abs() < 1e-10);
+        assert_eq!(rotated.axis(), Some(DimensionAxis::Vertical));
     }
 
     #[test]

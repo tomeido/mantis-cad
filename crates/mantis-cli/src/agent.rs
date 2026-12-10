@@ -93,14 +93,21 @@ fn runtime_value_json(value: &Value) -> JsonValue {
             "anchor": vec3_json(dot.anchor),
             "text": dot.text.as_ref(),
         }),
-        Value::AlignedDimension(dimension) => json!({
-            "kind": "AlignedDimension",
-            "start": vec3_json(dimension.start),
-            "end": vec3_json(dimension.end),
-            "placement": vec3_json(dimension.placement),
-            "extension_ends": dimension.extension_ends().map(vec3_json),
-            "length": json_number(dimension.length()),
-        }),
+        Value::AlignedDimension(dimension) => {
+            let mut value = json!({
+                "kind": "AlignedDimension",
+                "start": vec3_json(dimension.start),
+                "end": vec3_json(dimension.end),
+                "placement": vec3_json(dimension.placement),
+                "extension_ends": dimension.extension_ends().map(vec3_json),
+                "length": json_number(dimension.length()),
+            });
+            if let Some(axis) = dimension.axis() {
+                value["kind"] = json!("LinearDimension");
+                value["axis"] = json!(axis.name());
+            }
+            value
+        }
         Value::RadialDimension(dimension) => json!({
             "kind": "RadialDimension",
             "center": vec3_json(dimension.center),

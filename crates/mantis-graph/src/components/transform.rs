@@ -6,7 +6,7 @@
 
 use super::{analysis, util, FnComponent};
 use crate::component::{Component, PortSpec};
-use crate::value::{AlignedDimension, AnnotationDot, Value, ValueKind};
+use crate::value::{AnnotationDot, Value, ValueKind};
 use mantis_kernel::curve_projection::project_curve_to_plane;
 use mantis_kernel::orient::{orient_three, orient_two, OrientScale};
 use mantis_kernel::{
@@ -22,11 +22,9 @@ fn transform_geo(v: &Value, m: &Mat4, verb: &str) -> Result<Value, String> {
             anchor: m.transform_point(dot.anchor),
             text: dot.text.clone(),
         })),
-        Value::AlignedDimension(dimension) => Ok(Value::AlignedDimension(AlignedDimension::new(
-            m.transform_point(dimension.start),
-            m.transform_point(dimension.end),
-            m.transform_point(dimension.placement),
-        )?)),
+        Value::AlignedDimension(dimension) => {
+            Ok(Value::AlignedDimension(dimension.transformed(m)?))
+        }
         Value::RadialDimension(dimension) => {
             let transformed = crate::RadialDimension {
                 center: m.transform_point(dimension.center),

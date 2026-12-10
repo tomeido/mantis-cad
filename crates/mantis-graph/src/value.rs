@@ -34,6 +34,38 @@ pub struct AlignedDimension {
     pub start: Vec3,
     pub end: Vec3,
     pub placement: Vec3,
+    extension_ends: [Vec3; 2],
+    axis: Option<DimensionAxis>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DimensionAxis {
+    Horizontal,
+    Vertical,
+}
+
+impl DimensionAxis {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Horizontal => "Horizontal",
+            Self::Vertical => "Vertical",
+        }
+    }
+
+    pub fn for_placement(start: Vec3, end: Vec3, placement: Vec3, plane: Plane) -> Self {
+        let midpoint = start + (end - start) * 0.5;
+        let span = (end - start) * 0.5;
+        let offset = placement - midpoint;
+        let half_width = span.dot(plane.x_axis).abs();
+        let half_height = span.dot(plane.y_axis).abs();
+        let outside_x = offset.dot(plane.x_axis).abs() - half_width;
+        let outside_y = offset.dot(plane.y_axis).abs() - half_height;
+        if half_height <= 1e-9 || (half_width > 1e-9 && outside_y >= outside_x) {
+            Self::Horizontal
+        } else {
+            Self::Vertical
+        }
+    }
 }
 
 impl AlignedDimension {
@@ -41,32 +73,102 @@ impl AlignedDimension {
         if ![start, end, placement].into_iter().all(Vec3::is_finite) {
             return Err("Dimension points must be finite.");
         }
+        let length = start.distance(end);
+        if !length.is_finite() || length <= 1e-9 {
+            return Err("Choose two distinct points to dimension.");
+        }
+        let direction = (end - start) / length;
+        let relative = placement - start;
+        let offset = relative - direction * relative.dot(direction);
         let dimension = Self {
             start,
             end,
             placement,
+            extension_ends: [start + offset, end + offset],
+            axis: None,
         };
-        let length = dimension.length();
-        if !length.is_finite() || length <= 1e-9 {
-            return Err("Choose two distinct points to dimension.");
-        }
-        let [first, second] = dimension.extension_ends();
-        let offset = start.distance(first);
-        if !first.is_finite() || !second.is_finite() || !offset.is_finite() || offset <= 1e-9 {
+        if !dimension.is_valid() {
             return Err("Place the dimension line away from the measured points.");
         }
         Ok(dimension)
     }
 
     pub fn length(&self) -> f64 {
-        self.start.distance(self.end)
+        self.extension_ends[0].distance(self.extension_ends[1])
     }
 
     pub fn extension_ends(&self) -> [Vec3; 2] {
-        let direction = (self.end - self.start) / self.length();
-        let relative = self.placement - self.start;
-        let offset = relative - direction * relative.dot(direction);
-        [self.start + offset, self.end + offset]
+        self.extension_ends
+    }
+
+    pub fn axis(&self) -> Option<DimensionAxis> {
+        self.axis
+    }
+
+    pub fn in_plane(
+        start: Vec3,
+        end: Vec3,
+        placement: Vec3,
+        plane: Plane,
+        axis: DimensionAxis,
+    ) -> Result<Self, &'static str> {
+        let coordinates = |point| {
+            let relative: Vec3 = point - plane.origin;
+            [relative.dot(plane.x_axis), relative.dot(plane.y_axis)]
+        };
+        let [a, b] = [start, end].map(coordinates);
+        let [x, y] = coordinates(placement);
+        let planar = |[u, v]: [f64; 2]| plane.point_at(u, v);
+        let extension_uv = match axis {
+            DimensionAxis::Horizontal => [[a[0], y], [b[0], y]],
+            DimensionAxis::Vertical => [[x, a[1]], [x, b[1]]],
+        };
+        let dimension = Self {
+            start: planar(a),
+            end: planar(b),
+            placement,
+            extension_ends: extension_uv.map(planar),
+            axis: Some(axis),
+        };
+        if dimension.length() <= 1e-9 {
+            return Err("Pick points with different coordinates on the dimension axis.");
+        }
+        if !dimension.is_valid() {
+            return Err("Place the dimension line away from the measured points.");
+        }
+        Ok(dimension)
+    }
+
+    pub fn transformed(&self, matrix: &Mat4) -> Result<Self, &'static str> {
+        let transform = |point| matrix.transform_point(point);
+        let [start, end, placement] = [self.start, self.end, self.placement].map(transform);
+        let Some(axis) = self.axis else {
+            return Self::new(start, end, placement);
+        };
+        let dimension = Self {
+            start,
+            end,
+            placement,
+            extension_ends: self.extension_ends.map(transform),
+            axis: Some(axis),
+        };
+        if !dimension.is_valid() {
+            return Err("The dimension collapsed during the transformation.");
+        }
+        Ok(dimension)
+    }
+
+    pub fn is_valid(&self) -> bool {
+        let length = self.length();
+        let [first, second] = self.extension_ends;
+        let offset = self.start.distance(first).max(self.end.distance(second));
+        [self.start, self.end, self.placement, first, second]
+            .into_iter()
+            .all(Vec3::is_finite)
+            && length.is_finite()
+            && length > 1e-9
+            && offset.is_finite()
+            && offset > 1e-9
     }
 
     pub fn segments(&self) -> [[Vec3; 2]; 3] {

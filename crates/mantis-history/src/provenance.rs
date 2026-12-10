@@ -173,7 +173,15 @@ impl ContractHash {
                 self.text(&dot.text);
             }
             Value::AlignedDimension(dimension) => {
-                self.tag(10);
+                if let Some(axis) = dimension.axis() {
+                    self.tag(12);
+                    self.text(axis.name());
+                    for point in dimension.extension_ends() {
+                        self.vector(point);
+                    }
+                } else {
+                    self.tag(10);
+                }
                 self.vector(dimension.start);
                 self.vector(dimension.end);
                 self.vector(dimension.placement);

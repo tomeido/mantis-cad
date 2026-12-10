@@ -17,4 +17,4 @@ pub use component::{Access, Component, PortSpec, Registry};
 pub use eval::{EvalOutput, Evaluator};
 pub use graph::{Edge, Graph, GraphError, GraphOp, Node, NodeId};
 pub use parameters::{ParamKind, ParamSpec};
-pub use value::{AlignedDimension, AnnotationDot, ParamValue, Value, ValueKind};
+pub use value::{AlignedDimension, AnnotationDot, DimensionAxis, ParamValue, Value, ValueKind};

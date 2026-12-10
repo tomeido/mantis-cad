@@ -1,7 +1,7 @@
 use super::intersection_snaps::IntersectionSnaps;
 use super::snapping::{self, Snap, SnapTarget, SNAP_DISTANCE};
 use super::{annotation, selection_bounds, DrawingSettings, SceneItem, ViewportProjection};
-use mantis_graph::{AlignedDimension, NodeId, RadialDimension};
+use mantis_graph::{AlignedDimension, DimensionAxis, NodeId, RadialDimension};
 use mantis_kernel::{Curve, KnotSpacing, Mat4, Plane, Vec3};
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -74,6 +74,7 @@ pub(super) enum Tool {
     Circle,
     InterpCrv,
     AlignedDimension,
+    LinearDimension,
     RadialDimension,
     Move,
     Copy,
@@ -111,6 +112,10 @@ pub enum Draw {
     Point(Vec3),
     Line(Vec3, Vec3),
     AlignedDimension(AlignedDimension),
+    LinearDimension {
+        points: [Vec3; 3],
+        axis: DimensionAxis,
+    },
     RadialDimension {
         sources: BTreeSet<NodeId>,
         location: Vec3,
@@ -210,6 +215,13 @@ impl Draw {
                 let command = if diameter { "DimDiameter" } else { "DimRadius" };
                 let Vec3 { x, y, z } = location;
                 format!("{command} {x} {y} {z}")
+            }
+            Self::LinearDimension { points, axis } => {
+                let mut command = format!("Dim {}", axis.name());
+                for Vec3 { x, y, z } in points {
+                    let _ = write!(command, " {x} {y} {z}");
+                }
+                command
             }
             Self::Polyline(ref points, closed) | Self::InterpolatedCurve(ref points, closed) => {
                 let mut command = String::from(match self {
@@ -332,6 +344,7 @@ pub(super) struct Drawing {
     transform_copy: bool,
     coordinate_axes: CoordinateAxes,
     radial_reference: Option<RadialReference>,
+    dimension_axis: Option<DimensionAxis>,
 }
 
 struct RadialReference {
@@ -348,6 +361,11 @@ pub(super) enum SnapPreview {
 }
 
 impl Drawing {
+    pub(super) fn prepare_linear_dimension(&mut self, axis: Option<DimensionAxis>) {
+        self.tool = Tool::LinearDimension;
+        self.dimension_axis = axis;
+    }
+
     pub(super) fn prepare_radial_dimension(
         &mut self,
         source: NodeId,
@@ -373,7 +391,10 @@ impl Drawing {
     ) {
         if !editable
             && (self.tool.transforms_objects()
-                || matches!(self.tool, Tool::AlignedDimension | Tool::RadialDimension))
+                || matches!(
+                    self.tool,
+                    Tool::AlignedDimension | Tool::LinearDimension | Tool::RadialDimension
+                ))
         {
             self.cancel();
         }
@@ -389,6 +410,7 @@ impl Drawing {
             Tool::Circle => "Circle",
             Tool::InterpCrv => "InterpCrv",
             Tool::AlignedDimension => "DimAligned",
+            Tool::LinearDimension => "Dim",
             Tool::RadialDimension
                 if self
                     .radial_reference
@@ -417,6 +439,7 @@ impl Drawing {
                 ui.selectable_value(&mut self.tool, Tool::Circle, "Circle");
                 ui.selectable_value(&mut self.tool, Tool::InterpCrv, "InterpCrv");
                 ui.add_enabled_ui(editable, |ui| {
+                    ui.selectable_value(&mut self.tool, Tool::LinearDimension, "Dim");
                     ui.selectable_value(&mut self.tool, Tool::AlignedDimension, "DimAligned");
                 });
                 ui.add_enabled_ui(can_transform, |ui| {
@@ -435,6 +458,7 @@ impl Drawing {
             self.points.clear();
             self.transform_sources.clear();
             self.radial_reference = None;
+            self.dimension_axis = None;
             if self.tool.transforms_objects() {
                 self.transform_sources.extend(
                     items
@@ -621,11 +645,13 @@ impl Drawing {
             (Tool::Point, _) => "Click a point · Esc cancel",
             (Tool::Line, true) => "Click the line start · Esc cancel",
             (Tool::Line, false) => "Click the line end · Esc cancel",
-            (Tool::AlignedDimension, true) => "Click the first measured point · Esc cancel",
-            (Tool::AlignedDimension, false) if self.points.len() == 1 => {
+            (Tool::AlignedDimension | Tool::LinearDimension, true) => {
+                "Click the first measured point · Esc cancel"
+            }
+            (Tool::AlignedDimension | Tool::LinearDimension, false) if self.points.len() == 1 => {
                 "Click the second measured point · Esc cancel"
             }
-            (Tool::AlignedDimension, false) => {
+            (Tool::AlignedDimension | Tool::LinearDimension, false) => {
                 "Click where the dimension line belongs · Esc cancel"
             }
             (Tool::RadialDimension, _) => "Click where the dimension label belongs · Esc cancel",
@@ -675,6 +701,7 @@ impl Drawing {
         self.intersection_snaps = IntersectionSnaps::default();
         self.transform_sources.clear();
         self.radial_reference = None;
+        self.dimension_axis = None;
     }
 
     pub fn accept_transform(&mut self, scene: &[SceneItem]) -> Result<(), &'static str> {
@@ -742,7 +769,7 @@ impl Drawing {
                 }
                 Draw::Line(start, point)
             }
-            (Tool::AlignedDimension, Some(start)) => {
+            (Tool::AlignedDimension | Tool::LinearDimension, Some(start)) => {
                 let Some(&end) = self.points.get(1) else {
                     if point.distance(start) <= 1e-9 {
                         return Err("Choose a different second measured point.");
@@ -750,7 +777,16 @@ impl Drawing {
                     self.points.push(point);
                     return Ok(None);
                 };
-                Draw::AlignedDimension(AlignedDimension::new(start, end, point)?)
+                if self.tool == Tool::LinearDimension {
+                    let axis = self.linear_axis(start, end, point, *plane);
+                    AlignedDimension::in_plane(start, end, point, *plane, axis)?;
+                    Draw::LinearDimension {
+                        points: [start, end, point],
+                        axis,
+                    }
+                } else {
+                    Draw::AlignedDimension(AlignedDimension::new(start, end, point)?)
+                }
             }
             (Tool::Move | Tool::Copy, Some(start)) => {
                 let displacement = point - start;
@@ -870,6 +906,11 @@ impl Drawing {
         };
         self.cancel();
         Ok(Some(action))
+    }
+
+    fn linear_axis(&self, start: Vec3, end: Vec3, placement: Vec3, plane: Plane) -> DimensionAxis {
+        self.dimension_axis
+            .unwrap_or_else(|| DimensionAxis::for_placement(start, end, placement, plane))
     }
 
     pub fn candidate(
@@ -1060,13 +1101,25 @@ impl Drawing {
                 annotation::paint_radial_dimension(dimension, project, painter, color);
             }
         }
-        if let (Tool::AlignedDimension, [start, end]) = (self.tool, self.points.as_slice()) {
-            if let Ok(dimension) = AlignedDimension::new(*start, *end, point) {
+        if let (Tool::AlignedDimension | Tool::LinearDimension, [start, end]) =
+            (self.tool, self.points.as_slice())
+        {
+            let dimension = if self.tool == Tool::LinearDimension {
+                let axis = self.linear_axis(*start, *end, point, *plane);
+                AlignedDimension::in_plane(*start, *end, point, *plane, axis)
+            } else {
+                AlignedDimension::new(*start, *end, point)
+            };
+            if let Ok(dimension) = dimension {
                 annotation::paint_dimension(dimension, project, painter, color);
             }
         }
         let points: Vec<Vec3> = match (self.tool, start) {
-            (Tool::AlignedDimension, Some(start)) if self.points.len() == 1 => vec![start, point],
+            (Tool::AlignedDimension | Tool::LinearDimension, Some(start))
+                if self.points.len() == 1 =>
+            {
+                vec![start, point]
+            }
             (Tool::Mirror, Some(start)) => {
                 vec![start, start + planar_offset(start, point, plane.normal())]
             }
