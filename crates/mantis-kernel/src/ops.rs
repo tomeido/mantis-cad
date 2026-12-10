@@ -13,7 +13,7 @@ mod curve_boolean;
 #[path = "planar_regions.rs"]
 mod regions;
 pub use curve_boolean::{curve_boolean, CurveRegionOp};
-pub use regions::planar_regions;
+pub use regions::{planar_hatch_lines, planar_regions};
 
 pub(crate) fn points_are_planar(points: &[Vec3]) -> bool {
     let Some(&origin) = points.first() else {

@@ -576,6 +576,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Close simple planar openings in selected meshes. Optionally supply a tolerance.",
     },
     CommandSpec {
+        name: "Hatch",
+        component: "planar_hatch_lines",
+        example: "Hatch Lines 1 45",
+        help: "Fill selected closed planar boundaries with linked hatch lines. Set spacing and angle in degrees relative to the construction plane.",
+    },
+    CommandSpec {
         name: "PlanarSrf",
         component: "planar_srf",
         example: "PlanarSrf",
@@ -4015,6 +4021,68 @@ struct CommandPlanes {
     view: Option<crate::viewport::DrawingView>,
 }
 
+fn execute_hatch(
+    doc: &mut Document,
+    selection: &BTreeSet<NodeId>,
+    args: &[&str],
+    construction_plane: Option<Plane>,
+    layer: Option<NodeId>,
+) -> Result<CommandResult, String> {
+    let args = match args {
+        [mode, values @ ..] if mode.eq_ignore_ascii_case("lines") => values,
+        _ => args,
+    };
+    let usage = "Use Hatch [Lines] [spacing [angle in degrees]].";
+    let values = args
+        .iter()
+        .map(|value| value.parse::<f64>().map_err(|_| usage))
+        .collect::<Result<Vec<_>, _>>()?;
+    let (spacing, angle) = match values.as_slice() {
+        [] => (1.0, 45.0),
+        [spacing] => (*spacing, 45.0),
+        [spacing, angle] => (*spacing, *angle),
+        _ => return Err(usage.into()),
+    };
+    if !spacing.is_finite() || spacing <= 0.0 || spacing > 1e9 || !angle.is_finite() {
+        return Err("Hatch spacing must be greater than zero and at most 1,000,000,000. Use a finite angle.".into());
+    }
+    let sources = ordered_selection(doc, selection);
+    if !(1..=32).contains(&sources.len()) {
+        return Err("Select 1 to 32 closed planar boundaries for Hatch.".into());
+    }
+    let mut recipe = Recipe::default();
+    let hatch = recipe.add("planar_hatch_lines");
+    let boundaries = recipe.merge(&sources);
+    recipe.wire(boundaries, hatch, 0);
+    recipe.number(hatch, 1, spacing, "Hatch spacing");
+    recipe.number(hatch, 2, angle.rem_euclid(360.0), "Hatch angle");
+    if let Some(plane) = construction_plane.filter(|plane| *plane != Plane::world_xy()) {
+        let frame = recipe.frame(
+            plane,
+            ["Hatch pattern origin", "Hatch X axis", "Hatch Y axis"],
+        );
+        recipe.wire(frame, hatch, 3);
+    }
+    if let Some(layer) = layer {
+        recipe.param(
+            hatch,
+            crate::viewport::layers::LAYER_MEMBERSHIP,
+            ParamValue::Text(layer.to_hex()),
+        );
+    }
+    let (_, evaluated) = recipe.evaluate(doc, "Hatch")?;
+    let Some([Value::List(lines)]) = evaluated.outputs.get(&hatch).map(Vec::as_slice) else {
+        return Err("Hatch did not return drawing lines.".into());
+    };
+    let message = format!("Drew {} hatch lines.", lines.len());
+    recipe.layout(doc);
+    doc.apply_ops(recipe.ops)?;
+    Ok(CommandResult {
+        selection: BTreeSet::from([hatch]),
+        message,
+    })
+}
+
 fn execute_make_2d(
     doc: &mut Document,
     selection: &BTreeSet<NodeId>,
@@ -4221,6 +4289,9 @@ fn execute_with_context(
     }
     if spec.name == "DimAngle" {
         return execute_angular_dimension(doc, selection, &args, layer);
+    }
+    if spec.name == "Hatch" {
+        return execute_hatch(doc, selection, &args, construction_plane, layer);
     }
     if spec.name == "Make2D" {
         return execute_make_2d(doc, selection, &args, planes, layer);
@@ -7103,6 +7174,50 @@ mod tests {
     }
 
     #[test]
+    fn hatch_lines_keep_boundaries_and_recalculate_when_spacing_changes() {
+        let mut document = doc();
+        let empty = BTreeSet::new();
+        let outer = run(&mut document, &empty, "Rectangle 10 8");
+        let inner = run(&mut document, &empty, "Rectangle 4 4");
+        let inner = run(&mut document, &inner, "Move 3 2 0");
+        let boundaries = outer.union(&inner).copied().collect();
+        let original = document.graph.clone();
+        assert!(execute(&mut document, &boundaries, "Hatch Lines 0.0001 0").is_err());
+        assert_eq!(document.graph, original);
+        let hatch = run(&mut document, &boundaries, "Hatch Lines 1 0");
+        assert!(boundaries
+            .iter()
+            .all(|node| document.graph.nodes[node].preview()));
+        let initial = first(&mut document, &hatch);
+        let Value::List(lines) = &initial else {
+            panic!("expected hatch lines");
+        };
+        assert_eq!(lines.len(), 11);
+        let hatch_node = *hatch.first().unwrap();
+        let spacing = document
+            .graph
+            .edges
+            .iter()
+            .find(|edge| edge.to == (hatch_node, 1))
+            .unwrap()
+            .from
+            .0;
+        document
+            .apply_ops(vec![GraphOp::SetParam {
+                id: spacing,
+                key: "value".into(),
+                value: ParamValue::Number(2.0),
+            }])
+            .unwrap();
+        let Value::List(updated) = first(&mut document, &hatch) else {
+            panic!("expected updated lines");
+        };
+        assert!(updated.len() < lines.len());
+        document.undo_pending().unwrap();
+        assert_eq!(first(&mut document, &hatch), initial);
+    }
+
+    #[test]
     fn planar_surface_uses_nested_selected_boundaries_as_holes() {
         let mut d = doc();
         let outer = run(&mut d, &BTreeSet::new(), "Rectangle 10 8");
@@ -9531,6 +9646,7 @@ BLOCK_RECORD
                 }
                 "SetPt" | "Align" => run(&mut d, &BTreeSet::new(), "Point 2 3 4"),
                 "DimCurveLength" => run(&mut d, &BTreeSet::new(), "Line 0 0 0 3 4 0"),
+                "Hatch" => run(&mut d, &BTreeSet::new(), "Rectangle 10 8"),
                 "SetDotText" => run(&mut d, &BTreeSet::new(), "Dot 0 0 0 Initial note"),
                 "SetText" => run(&mut d, &BTreeSet::new(), "Text 2 0 0 0 | Initial text"),
                 "SetLeaderText" => run(

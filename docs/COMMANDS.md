@@ -293,6 +293,13 @@ MantisCAD 도면에는 표시 방식과 좌표가 함께 저장됩니다. DXF로
 메시의 경계가 닫혀 있고 면 방향이 일관되어야 합니다.
 [Rhino 부피 치수 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/dimension_commands.htm#DimVolume)
 
+`Hatch Lines 1 45`는 선택한 닫힌 평면 곡선 안에 간격 1, 각도 45도의
+평행선을 그립니다. 작업 평면(CPlane)이 패턴의 기준점과 방향을 정합니다.
+안쪽 경계는 구멍을 만들며 구멍 안쪽의 경계는 다시 채웁니다. 같은 평면의
+경계가 서로 교차하거나 닿지 않아야 합니다. 원본 경계 곡선과 패턴 설정을
+수정하면 해치 선이 갱신됩니다.
+[Rhino 해치 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/hatch.htm)
+
 `DimAngle Points`는 꼭짓점, 두 방향을 정하는 점, 치수 원호 위치를 차례로 지정합니다.
 치수 원호를 어느 쪽에 놓는지에 따라 내각 또는 180°가 넘는 바깥쪽 각도를 표시합니다.
 원호를 선택하고 `DimAngle`을 실행하면 원본에 연결된 치수가 만들어집니다.
