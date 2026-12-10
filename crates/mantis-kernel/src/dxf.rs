@@ -32,6 +32,7 @@ pub enum DxfGeometry {
     LinearDimension(DxfLinearDimension),
     RadialDimension(DxfRadialDimension),
     AngularDimension(DxfAngularDimension),
+    OrdinateDimension(DxfOrdinateDimension),
     Leader(DxfLeader),
 }
 
@@ -49,6 +50,38 @@ impl DxfLeader {
                 .all(|pair| pair[0].distance(pair[1]) > 1e-9)
             && valid_plain_text(&self.text)
             && !self.text.contains('\n')
+    }
+}
+
+pub struct DxfOrdinateDimension {
+    pub plane: Plane,
+    pub feature: Vec3,
+    pub placement: Vec3,
+    pub vertical: bool,
+}
+
+impl DxfOrdinateDimension {
+    pub(super) fn axes(&self) -> (Vec3, Vec3) {
+        if self.vertical {
+            (self.plane.y_axis, self.plane.x_axis)
+        } else {
+            (self.plane.x_axis, self.plane.y_axis)
+        }
+    }
+
+    pub(super) fn is_valid(&self) -> bool {
+        let (axis, transverse) = self.axes();
+        [self.plane.origin, self.feature, self.placement]
+            .into_iter()
+            .all(|point| {
+                [point.x, point.y, point.z]
+                    .into_iter()
+                    .all(|coordinate| coordinate.abs() <= 1e12)
+            })
+            && (axis.length_sq() - 1.0).abs() <= 1e-8
+            && (transverse.length_sq() - 1.0).abs() <= 1e-8
+            && axis.dot(transverse).abs() <= 1e-8
+            && self.feature.distance(self.placement) > 1e-9
     }
 }
 
@@ -574,7 +607,9 @@ fn decode_mtext(encoded: &str) -> Option<String> {
 fn parse_dimension(fields: Fields<'_>, scale: f64) -> Result<Option<DxfGeometry>, String> {
     let flags = fields.flags(70)?;
     let kind = flags & 31;
-    if flags & !(31 | 32 | 128) != 0 || fields.get(1).is_some_and(|text| !matches!(text, "" | "<>"))
+    if flags & !(31 | 32 | 64 | 128) != 0
+        || (flags & 64 != 0 && kind != 6)
+        || fields.get(1).is_some_and(|text| !matches!(text, "" | "<>"))
     {
         return Ok(None);
     }
@@ -582,8 +617,44 @@ fn parse_dimension(fields: Fields<'_>, scale: f64) -> Result<Option<DxfGeometry>
         0 | 1 if flags & 128 == 0 => parse_linear_dimension(fields, scale, kind == 0),
         3 | 4 => parse_radial_dimension(fields, scale, kind == 3),
         2 | 5 if flags & 128 == 0 => parse_angular_dimension(fields, scale, kind == 2),
+        6 if flags & 128 == 0 => parse_ordinate_dimension(fields, scale, flags & 64 == 0),
         _ => Ok(None),
     }
+}
+
+fn parse_ordinate_dimension(
+    fields: Fields<'_>,
+    scale: f64,
+    vertical: bool,
+) -> Result<Option<DxfGeometry>, String> {
+    if fields.number(53, Some(0.0))? != 0.0
+        || [10, 13, 14]
+            .into_iter()
+            .any(|group| fields.get(group).is_none() || fields.get(group + 10).is_none())
+    {
+        return Ok(None);
+    }
+    let ocs = fields.ocs()?;
+    let (sin, cos) = (-fields.number(51, Some(0.0))?.to_radians()).sin_cos();
+    let x_axis = ocs.x_axis * cos + ocs.y_axis * sin;
+    let plane = Plane {
+        origin: fields.point(10, scale)?,
+        x_axis,
+        y_axis: ocs.normal().cross(x_axis),
+    };
+    let project = |point: Vec3| {
+        let local = point - plane.origin;
+        plane.point_at(local.dot(plane.x_axis), local.dot(plane.y_axis))
+    };
+    let dimension = DxfOrdinateDimension {
+        plane,
+        feature: project(fields.point(13, scale)?),
+        placement: project(fields.point(14, scale)?),
+        vertical,
+    };
+    Ok(dimension
+        .is_valid()
+        .then_some(DxfGeometry::OrdinateDimension(dimension)))
 }
 
 fn parse_angular_dimension(
@@ -1178,6 +1249,37 @@ mod tests {
         };
         assert_eq!(drawing.entities[2].layer, "Independent");
         assert_eq!(standalone.text, "Standalone label");
+    }
+
+    #[test]
+    fn dxf_imports_signed_ordinates_from_world_and_tilted_datums() {
+        let file = "0\nSECTION\n2\nENTITIES\n\
+            0\nDIMENSION\n8\nDatums\n70\n102\n10\n1\n20\n2\n13\n-3\n23\n4\n14\n-1\n24\n9\n\
+            0\nDIMENSION\n8\nDatums\n70\n102\n10\n4\n20\n7\n30\n7\n13\n4\n23\n7.122142527110503\n33\n2.5295323283720013\n14\n4\n24\n12.734151821589151\n34\n1.2901278572970538\n51\n-115\n210\n-1\n220\n0\n230\n0\n\
+            0\nDIMENSION\n8\nDatums\n70\n38\n10\n2\n20\n6\n13\n5\n23\n4\n14\n9\n24\n5\n\
+            0\nDIMENSION\n70\n38\n\
+            0\nENDSEC\n0\nEOF\n";
+        let drawing = read_ascii(file.as_bytes()).unwrap();
+        assert_eq!(drawing.skipped, 1);
+        assert_eq!(drawing.entities.len(), 3);
+        for (index, (vertical, coordinate, normal)) in [
+            (false, -4.0, Vec3::Z),
+            (false, -4.0, -Vec3::X),
+            (true, -2.0, Vec3::Z),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let entity = &drawing.entities[index];
+            assert_eq!(entity.layer, "Datums");
+            let DxfGeometry::OrdinateDimension(dimension) = &entity.geometry else {
+                panic!("expected native ordinate");
+            };
+            assert_eq!(dimension.vertical, vertical);
+            assert!(dimension.plane.normal().distance(normal) < 1e-9);
+            let value = (dimension.feature - dimension.plane.origin).dot(dimension.axes().0);
+            assert!((value - coordinate).abs() < 1e-9);
+        }
     }
 
     #[test]

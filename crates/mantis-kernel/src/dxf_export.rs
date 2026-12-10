@@ -24,6 +24,9 @@ pub fn write_ascii(entities: &[DxfEntity]) -> Result<String, String> {
             DxfGeometry::LinearDimension(dimension) => Some(DimensionPicture::Linear(dimension)),
             DxfGeometry::RadialDimension(dimension) => Some(DimensionPicture::Radial(dimension)),
             DxfGeometry::AngularDimension(dimension) => Some(DimensionPicture::Angular(dimension)),
+            DxfGeometry::OrdinateDimension(dimension) => {
+                Some(DimensionPicture::Ordinate(dimension))
+            }
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -100,6 +103,10 @@ pub fn write_ascii(entities: &[DxfEntity]) -> Result<String, String> {
             }
             DxfGeometry::AngularDimension(dimension) => {
                 writer.angular_dimension(layer, dimension, &blocks[dimension_block])?;
+                dimension_block += 1;
+            }
+            DxfGeometry::OrdinateDimension(dimension) => {
+                writer.ordinate_dimension(layer, dimension, &blocks[dimension_block])?;
                 dimension_block += 1;
             }
         }
@@ -639,6 +646,43 @@ DIMENSION
         assert_eq!(drawing.entities[0].layer, "Review");
         assert_eq!(leader.points, points);
         assert_eq!(leader.text, "검토");
+    }
+
+    #[test]
+    fn dxf_export_round_trips_an_ordinate_in_a_tilted_rotated_frame() {
+        use crate::dxf::DxfOrdinateDimension;
+        let plane = Plane {
+            origin: Vec3::new(10.0, 2.0, 3.0),
+            x_axis: Vec3::Z,
+            y_axis: -Vec3::Y,
+        };
+        let feature = plane.point_at(-3.0, 2.0);
+        let placement = plane.point_at(-2.0, 6.0);
+        let input = DxfEntity {
+            layer: "Datums".into(),
+            geometry: DxfGeometry::OrdinateDimension(DxfOrdinateDimension {
+                plane,
+                feature,
+                placement,
+                vertical: false,
+            }),
+        };
+        let output = write_ascii(&[input]).unwrap();
+        assert!(output.contains("100\nAcDbOrdinateDimension\n"));
+        assert!(output.contains("70\n102\n"));
+        assert!(output.contains("51\n-90\n"));
+        assert!(output.contains("1\n-3\n"));
+        let drawing = crate::dxf::read_ascii(output.as_bytes()).unwrap();
+        assert_eq!(drawing.entities.len(), 1);
+        assert_eq!(drawing.entities[0].layer, "Datums");
+        let DxfGeometry::OrdinateDimension(output) = &drawing.entities[0].geometry else {
+            panic!("expected editable ordinate");
+        };
+        assert_eq!(output.plane.origin, plane.origin);
+        assert!(output.plane.x_axis.distance(plane.x_axis) < 1e-9);
+        assert!(output.feature.distance(feature) < 1e-9);
+        assert!(output.placement.distance(placement) < 1e-9);
+        assert!(!output.vertical);
     }
 
     #[test]
