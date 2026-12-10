@@ -152,7 +152,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 뷰포트 곡선 제어점 | `PointsOn`, `PointsOff` | 선택한 곡선의 제어점을 표시하거나 숨김. 제어점을 끌면 현재 뷰에서 깊이를 유지하며 이동하고, 한 번에 실행 취소 가능 |
 | 제어 폴리곤 추출 | `ExtractControlPolygon` | 선택한 곡선의 제어점을 순서대로 이은 폴리라인을 생성. 곡선이 닫혀 있으면 결과도 닫힘 |
 | 측정 | `Length`, `Area`, `AreaCentroid`, `Volume`, `BoundingBox` | 닫힌 평면 곡선이나 메시의 면적·면적 중심, 곡선 길이와 메시 체적 |
-| 체적 중심 | `VolumeCentroid` | 선택한 닫힌 메시의 체적 중심에 편집을 따라 갱신되는 점을 생성 |
+| 체적 중심 | `VolumeCentroid`, `VolumeCentroid Cumulative` | 닫힌 메시별 체적 중심 또는 체적으로 가중한 전체 중심에 점을 만들고 좌표를 표시 |
 | 감싸는 형상 만들기 | `BoundingBox Box`, `BoundingBox CPlane Cumulative=No` | 월드나 작업 평면을 기준으로 선택 형상을 감싸는 메시 상자, 사각형, 선 또는 점 생성 |
 | 수열·범위·난수 | `Series 0 1 10`, `Range 0 1 10`, `Random 0 10 10 1` | 시작·간격/끝·개수/분할수, 난수는 마지막 인자가 seed |
 
@@ -164,7 +164,9 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 명령 기록에 표시합니다.
 [Rhino BoundingBox 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/boundingbox.htm)
 
-닫힌 메시의 체적 중심은 `VolumeCentroid`로 만들 수 있습니다. 정확한 B-rep의 체적 중심은
+`VolumeCentroid`는 닫힌 메시별 체적 중심에 점을 만들고 좌표를 표시합니다.
+`VolumeCentroid Cumulative`는 선택한 메시의 체적을 각각 더해 가중 중심을 구합니다.
+원본 메시를 편집하면 연결된 중심점도 갱신됩니다. 정확한 B-rep의 체적 중심은
 CAD 작업의 **Measure B-reps**에서 확인합니다.
 [Rhino VolumeCentroid 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/volumecentroid.htm)
 

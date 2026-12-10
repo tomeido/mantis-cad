@@ -174,6 +174,25 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         Arc::new(FnComponent {
+            type_name: "combined_volume_centroid",
+            label: "Combined Volume Centroid",
+            category: "Analysis",
+            inputs: || vec![PortSpec::list("meshes", ValueKind::Mesh)],
+            outputs: || vec![PortSpec::item("centroid", ValueKind::Vector)],
+            eval: |inputs, _| {
+                let meshes = util::list(inputs, 0, "meshes")?
+                    .iter()
+                    .map(|value| match value {
+                        Value::Mesh(mesh) => Ok(mesh.as_ref()),
+                        _ => Err("VolumeCentroid needs closed meshes."),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(vec![Value::Vector(
+                    mantis_kernel::Mesh::combined_volume_centroid(meshes)?,
+                )])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "bounding_box_geometry",
             label: "Bounding Box Geometry",
             category: "Analysis",

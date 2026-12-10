@@ -237,6 +237,7 @@ const FROZEN_TYPE_NAMES: &[&str] = &[
     "bbox",
     "bounding_box_geometry",
     "volume_centroid",
+    "combined_volume_centroid",
     "area",
     "area_centroid",
     "volume",
