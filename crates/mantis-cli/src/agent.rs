@@ -88,11 +88,17 @@ fn runtime_value_json(value: &Value) -> JsonValue {
         Value::Text(text) if text.len() > TEXT_REPORT_LIMIT => text_summary(text),
         Value::Text(text) => json!({ "kind": "Text", "value": text }),
         Value::Vector(v) => json!({ "kind": "Vector", "value": vec3_json(*v) }),
-        Value::AnnotationDot(dot) => json!({
-            "kind": "AnnotationDot",
-            "anchor": vec3_json(dot.anchor),
-            "text": dot.text.as_ref(),
-        }),
+        Value::AnnotationDot(dot) => {
+            let mut value = json!({
+                "kind": "AnnotationDot",
+                "anchor": vec3_json(dot.anchor),
+                "text": dot.text.as_ref(),
+            });
+            if let Some(style) = dot.style.as_deref() {
+                value["style"] = json!(style);
+            }
+            value
+        }
         Value::AlignedDimension(dimension) => {
             let mut value = json!({
                 "kind": "AlignedDimension",

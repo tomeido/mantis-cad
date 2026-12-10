@@ -159,6 +159,13 @@ fn geometry_signature(geom: &SceneGeom) -> Option<Fingerprint> {
         SceneGeom::AnnotationDot(dot) => {
             let mut hash = Sha256::new_with_prefix(b"annotation dot");
             add_point(&mut hash, point_key(dot.anchor)?);
+            if let Some(style) = &dot.style {
+                hash.update(style.font_height.to_le_bytes());
+                hash.update((style.font_face.len() as u64).to_le_bytes());
+                hash.update(style.font_face.as_bytes());
+                hash.update((style.secondary_text.len() as u64).to_le_bytes());
+                hash.update(style.secondary_text.as_bytes());
+            }
             hash.update(dot.text.as_bytes());
             Some(hash.finalize().into())
         }

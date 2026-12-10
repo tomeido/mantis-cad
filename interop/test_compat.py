@@ -30,6 +30,49 @@ class CompatibilityTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_rhino_text_dots_round_trip_as_editable_native_objects(self):
+        document = rhino.File3dm()
+        layer = rhino.Layer()
+        layer.Name = "Notes"
+        attributes = rhino.ObjectAttributes()
+        attributes.LayerIndex = document.Layers.Add(layer)
+        attributes.Name = "Review note"
+        dot = rhino.TextDot("검토 A", rhino.Point3d(1, -2, 3))
+        dot.FontHeight, dot.FontFace, dot.SecondaryText = 24, "Arial", "추가 설명"
+        self.assertTrue(document.Objects.Add(dot, attributes).int)
+        path = self.root / "native-text-dot.3dm"
+        self.assertTrue(document.Write(str(path), 8))
+
+        imported = bridge.import_3dm({"path": str(path)})
+        record, = imported["objects"]
+        self.assertEqual(imported["warnings"], [])
+        self.assertEqual(record["layer"], "Notes")
+        geometry = record["geometry"]
+        self.assertEqual(geometry, {
+            "kind": "annotation_dot", "anchor": p(1, -2, 3), "text": "검토 A",
+            "style": {"font_height": 24, "font_face": "Arial", "secondary_text": "추가 설명"},
+        })
+
+        unchanged = self.root / "unchanged.3dm"
+        self.assertTrue(bridge.export_3dm({
+            "path": str(unchanged), "objects": imported["objects"], "document": imported["document"],
+        })["preserved_document"])
+        self.assertEqual(unchanged.read_bytes(), path.read_bytes())
+
+        geometry.update(anchor=p(2, -2, 3), text="검토 완료")
+        record.pop("source")
+        changed = self.root / "edited.3dm"
+        result = bridge.export_3dm({"path": str(changed), "objects": [record]})
+        self.assertEqual(result["written"], 1)
+        saved_document = rhino.File3dm.Read(str(changed))
+        saved, = list(saved_document.Objects)
+        self.assertIsInstance(saved.Geometry, rhino.TextDot)
+        self.assertEqual(saved.Geometry.Text, "검토 완료")
+        self.assertEqual((saved.Geometry.Point.X, saved.Geometry.Point.Y, saved.Geometry.Point.Z), (2, -2, 3))
+        self.assertEqual((saved.Geometry.FontHeight, saved.Geometry.FontFace, saved.Geometry.SecondaryText),
+                         (24, "Arial", "추가 설명"))
+        self.assertEqual(saved_document.Layers.FindIndex(saved.Attributes.LayerIndex).Name, "Notes")
+
     def test_iges_roundtrip_preserves_solids_curves_and_points(self):
         line = {"name": "Guide", "geometry": {"kind": "curve", "curve": {
             "Line": {"a": p(0, 7, 0), "b": p(3, 7, 4)}}}}

@@ -171,7 +171,14 @@ impl ContractHash {
                 }
             }
             Value::AnnotationDot(dot) => {
-                self.tag(9);
+                if let Some(style) = &dot.style {
+                    self.tag(16);
+                    self.len(usize::from(style.font_height));
+                    self.text(&style.font_face);
+                    self.text(&style.secondary_text);
+                } else {
+                    self.tag(9);
+                }
                 self.vector(dot.anchor);
                 self.text(&dot.text);
             }

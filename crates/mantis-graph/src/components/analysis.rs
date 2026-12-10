@@ -17,7 +17,7 @@ pub(super) fn approx_size(v: &Value) -> usize {
         Value::Plane(_) => 72,
         Value::Curve(c) => c.approx_byte_size(),
         Value::Mesh(m) => m.approx_byte_size(),
-        Value::AnnotationDot(dot) => 24 + dot.text.len(),
+        Value::AnnotationDot(dot) => dot.approximate_bytes(),
         Value::AlignedDimension(_) => 72,
         Value::RadialDimension(_) => 73,
         Value::AngularDimension(_) => 96,

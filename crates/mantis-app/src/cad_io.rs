@@ -6,7 +6,10 @@ mod model_layers;
 
 use crate::viewport::layers;
 use crate::{grasshopper, state::Document, util::new_node_id};
-use mantis_graph::{geometry::GeometryRecord, Graph, GraphOp, NodeId, ParamValue, Value};
+use mantis_graph::{
+    geometry::{GeometryData, GeometryRecord},
+    Graph, GraphOp, NodeId, ParamValue, Value,
+};
 use mantis_kernel::{Plane, Vec3};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as Json};
@@ -1759,7 +1762,8 @@ fn collect_geometry_records(
     });
     let mut objects = Vec::new();
     let mut blocks = block_export::Blocks::default();
-    let connections: Option<block_export::Connections> = layer_styles.is_some().then(|| {
+    let include_annotations = layer_styles.is_some();
+    let connections: Option<block_export::Connections> = include_annotations.then(|| {
         graph
             .edges
             .iter()
@@ -1800,11 +1804,22 @@ fn collect_geometry_records(
             .flatten();
         if let Some(data) = imported {
             spend_geometry(&mut budget, data.len())?;
-            objects.push(GeometryRecord::from_json(data)?);
+            let record = GeometryRecord::from_json(data)?;
+            if include_annotations || !matches!(record.geometry, GeometryData::AnnotationDot { .. })
+            {
+                objects.push(record);
+            }
         } else if placement.is_none() {
             if let Some(values) = doc.last_eval.outputs.get(&node.id) {
                 for value in values {
-                    collect_value(value, &node.type_name, &mut objects, &mut budget, 0)?;
+                    collect_value(
+                        value,
+                        &node.type_name,
+                        &mut objects,
+                        &mut budget,
+                        0,
+                        include_annotations,
+                    )?;
                 }
             }
         }
@@ -1944,19 +1959,22 @@ fn collect_value(
     out: &mut Vec<GeometryRecord>,
     budget: &mut usize,
     depth: usize,
+    include_annotations: bool,
 ) -> Result<(), String> {
     if depth > 32 || out.len() >= 10_000 {
         return Err("Geometry selection exceeds the depth or 10,000-object limit.".into());
     }
     if let Value::List(values) = value {
         for value in values {
-            collect_value(value, name, out, budget, depth + 1)?;
+            collect_value(value, name, out, budget, depth + 1, include_annotations)?;
         }
     } else {
         // Reserve a conservative serialized geometry estimate BEFORE turning
         // shared Arc meshes into owned records. Repeat must not multiply a
         // large shared mesh into unbounded allocations before the limit check.
         let bytes = match value {
+            Value::AnnotationDot(_) if !include_annotations => return Ok(()),
+            Value::AnnotationDot(dot) => dot.approximate_bytes().saturating_mul(6),
             Value::Mesh(mesh) => mesh
                 .positions
                 .len()
@@ -2206,7 +2224,7 @@ fn import_positions(
 mod tests {
     use super::*;
     use mantis_chain::Identity;
-    use mantis_graph::geometry::{GeometryData, GeometrySource};
+    use mantis_graph::{geometry::GeometrySource, AnnotationDotStyle};
     use mantis_kernel::{Mesh, Plane};
 
     fn doc() -> Document {
@@ -2377,6 +2395,79 @@ mod tests {
         d.undo_pending().unwrap();
         d.undo_pending().unwrap();
         assert_eq!(d.graph, old_layer_graph);
+    }
+
+    #[test]
+    fn rhino_export_retains_edited_dot_style_and_excludes_notes_from_solid_exchange() {
+        let mut d = doc();
+        let style = AnnotationDotStyle {
+            font_height: 26,
+            font_face: "Arial".into(),
+            secondary_text: "후속 검토".into(),
+        };
+        let source = GeometryRecord {
+            name: "Note".into(),
+            layer: "Review".into(),
+            geometry: GeometryData::AnnotationDot {
+                anchor: Vec3::new(1.0, 2.0, 3.0),
+                text: "검토".into(),
+                style: Some(style.clone()),
+            },
+            source: None,
+        };
+        let metadata = json!({
+            "model_layer_styles": {
+                "Review": { "color": [87, 112, 160], "visible": true }
+            }
+        });
+        let selected =
+            insert_records(&mut d, vec![source.clone()], Some(metadata), &[], None).unwrap();
+        let modified = crate::commands::execute(&mut d, &selected, "SetDotText 검토 완료")
+            .unwrap()
+            .selection;
+        let moved = crate::commands::execute(&mut d, &modified, "Move 4 0 0")
+            .unwrap()
+            .selection;
+        let ExportPayload::Geometry {
+            objects, layers, ..
+        } = prepare_geometry_export(&mut d, Some(&moved), true).unwrap()
+        else {
+            panic!("expected Rhino geometry export");
+        };
+        assert_eq!(objects.len(), 1);
+        assert_eq!(objects[0].layer, "Review");
+        assert_eq!(
+            layers["Review"],
+            ExportLayer {
+                color: Some([87, 112, 160]),
+                visible: true
+            }
+        );
+        assert_eq!(
+            objects[0].geometry,
+            GeometryData::AnnotationDot {
+                anchor: Vec3::new(5.0, 2.0, 3.0),
+                text: "검토 완료".into(),
+                style: Some(style),
+            }
+        );
+        assert!(collect_records(&mut d, Some(&moved)).is_err());
+
+        let solid = record();
+        let solid_nodes = insert_records(&mut d, vec![solid.clone()], None, &[], None).unwrap();
+        let both: BTreeSet<_> = moved.union(&solid_nodes).copied().collect();
+        assert_eq!(collect_records(&mut d, Some(&both)).unwrap().0, vec![solid]);
+        assert_eq!(
+            prepare_geometry_export(&mut d, Some(&selected), true)
+                .ok()
+                .map(|payload| {
+                    let ExportPayload::Geometry { objects, .. } = payload else {
+                        panic!("expected Rhino geometry export");
+                    };
+                    objects
+                }),
+            Some(vec![source])
+        );
     }
 
     #[test]
@@ -2587,7 +2678,7 @@ mod tests {
         );
         let mut out = Vec::new();
         let mut budget = 1024;
-        assert!(collect_value(&record().value(), "box", &mut out, &mut budget, 0).is_err());
+        assert!(collect_value(&record().value(), "box", &mut out, &mut budget, 0, false).is_err());
         assert!(out.is_empty());
     }
     #[test]

@@ -90,7 +90,7 @@ impl Blocks {
             };
             let mut members = Vec::new();
             for value in items {
-                collect_value(value, name, &mut members, budget, 0)?;
+                collect_value(value, name, &mut members, budget, 0, true)?;
             }
             if members.is_empty() {
                 return Ok(None);

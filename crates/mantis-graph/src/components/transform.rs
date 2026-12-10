@@ -20,7 +20,7 @@ fn transform_geo(v: &Value, m: &Mat4, verb: &str) -> Result<Value, String> {
         Value::Vector(p) => Ok(Value::Vector(m.transform_point(*p))),
         Value::AnnotationDot(dot) => Ok(Value::AnnotationDot(AnnotationDot {
             anchor: m.transform_point(dot.anchor),
-            text: dot.text.clone(),
+            ..dot.clone()
         })),
         Value::AlignedDimension(dimension) => {
             Ok(Value::AlignedDimension(dimension.transformed(m)?))

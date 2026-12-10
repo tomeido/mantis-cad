@@ -4,10 +4,36 @@ use mantis_kernel::{BBox, Curve, Mat4, Mesh, Plane, Vec3};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnnotationDotStyle {
+    pub font_height: u16,
+    pub font_face: String,
+    pub secondary_text: String,
+}
+
+impl AnnotationDotStyle {
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        if !(1..=4096).contains(&self.font_height)
+            || self.font_face.len() > 255
+            || self.secondary_text.len() > 4096
+            || self.font_face.contains('\0')
+            || self.secondary_text.contains('\0')
+        {
+            return Err("Rhino dot font or secondary text exceeds its annotation limits.".into());
+        }
+        Ok(())
+    }
+
+    pub fn text_bytes(&self) -> usize {
+        self.font_face.len() + self.secondary_text.len()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct AnnotationDot {
     pub anchor: Vec3,
     pub text: Arc<str>,
+    pub style: Option<Arc<AnnotationDotStyle>>,
 }
 
 impl AnnotationDot {
@@ -17,7 +43,25 @@ impl AnnotationDot {
         }
         let text = crate::annotations::annotation_text(text)
             .ok_or("Annotation dots need between 1 and 160 characters.")?;
-        Ok(Self { anchor, text })
+        Ok(Self {
+            anchor,
+            text,
+            style: None,
+        })
+    }
+
+    pub fn approximate_bytes(&self) -> usize {
+        24 + self.text.len()
+            + self
+                .style
+                .as_ref()
+                .map_or(0, |style| 2 + style.text_bytes())
+    }
+
+    pub fn with_text(&self, text: &str) -> Result<Self, String> {
+        let mut edited = Self::new(self.anchor, text)?;
+        edited.style.clone_from(&self.style);
+        Ok(edited)
     }
 }
 

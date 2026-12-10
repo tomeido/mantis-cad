@@ -2,6 +2,7 @@
 
 import base64
 import math
+import unicodedata
 import zlib
 import rhino3dm as rhino
 
@@ -172,10 +173,34 @@ def mesh_from_rhino(mesh):
     return result
 
 
+def text_dot_values(text, style):
+    if (not isinstance(text, str) or not 1 <= len(text.strip()) <= 160
+            or any(unicodedata.category(ch) == "Cc" and ch != "\n" for ch in text)):
+        raise BridgeError("A Rhino text dot needs between 1 and 160 displayable characters")
+    if style is None:
+        return None
+    if not isinstance(style, dict):
+        raise BridgeError("Rhino text dot style must be an object")
+    height, face, secondary = (style.get(key) for key in ("font_height", "font_face", "secondary_text"))
+    if (type(height) is not int or not 1 <= height <= 4096
+            or not isinstance(face, str) or len(face.encode("utf-8")) > 255 or "\x00" in face
+            or not isinstance(secondary, str) or len(secondary.encode("utf-8")) > 4096 or "\x00" in secondary):
+        raise BridgeError("Rhino text dot style exceeds its annotation limits")
+    return height, face, secondary
+
+
 def geometry_to_rhino(geometry, warnings=None):
     kind = geometry.get("kind")
     if kind == "point":
         return rhino.Point(p3(geometry["point"]))
+    if kind == "annotation_dot":
+        values = text_dot_values(geometry.get("text"), geometry.get("style"))
+        dot = rhino.TextDot(geometry["text"], p3(geometry["anchor"]))
+        if values is not None:
+            dot.FontHeight, dot.FontFace, dot.SecondaryText = values
+        if not dot.IsValid:
+            raise BridgeError("Invalid Rhino text dot")
+        return dot
     if kind == "curve":
         return curve_to_rhino(geometry["curve"])
     if kind == "mesh":
@@ -204,6 +229,16 @@ def geometry_to_rhino(geometry, warnings=None):
 
 
 def preview(geometry, warnings, name):
+    if isinstance(geometry, rhino.TextDot):
+        style = {"font_height": geometry.FontHeight, "font_face": geometry.FontFace,
+                 "secondary_text": geometry.SecondaryText}
+        try:
+            text_dot_values(geometry.Text, style)
+        except BridgeError:
+            pass  # The original Rhino object remains available for lossless export.
+        else:
+            return {"kind": "annotation_dot", "anchor": serial_point(geometry.Point),
+                    "text": geometry.Text, "style": style}
     if isinstance(geometry, rhino.Point):
         return {"kind": "point", "point": serial_point(geometry.Location)}
     if isinstance(geometry, rhino.Curve):

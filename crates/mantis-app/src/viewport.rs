@@ -866,7 +866,7 @@ pub fn scene_byte_size(items: &[SceneItem]) -> usize {
                 _ => 64,
             },
             SceneGeom::Point(_) => 24,
-            SceneGeom::AnnotationDot(dot) => 24 + dot.text.len(),
+            SceneGeom::AnnotationDot(dot) => dot.approximate_bytes(),
             SceneGeom::AlignedDimension(_) => 72,
             SceneGeom::RadialDimension(_) => 73,
             SceneGeom::AngularDimension(_) => 96,

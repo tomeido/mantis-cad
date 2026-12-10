@@ -781,7 +781,16 @@ fn collect_geometry_value(
         }),
         Value::AnnotationDot(dot) => {
             let mut hasher = Sha256::new();
-            hasher.update(b"mantis-annotation-dot-v1");
+            if let Some(style) = &dot.style {
+                hasher.update(b"mantis-styled-annotation-dot-v1");
+                hasher.update(style.font_height.to_le_bytes());
+                hash_len(&mut hasher, style.font_face.len());
+                hasher.update(style.font_face.as_bytes());
+                hash_len(&mut hasher, style.secondary_text.len());
+                hasher.update(style.secondary_text.as_bytes());
+            } else {
+                hasher.update(b"mantis-annotation-dot-v1");
+            }
             hash_vec3(&mut hasher, dot.anchor);
             hasher.update(dot.text.as_bytes());
             Some(GeometryObject {

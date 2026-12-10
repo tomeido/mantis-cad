@@ -1,7 +1,7 @@
 //! Baked interchange geometry. Only validated, self-contained data enters
 //! evaluation; importing and CAD engine execution happen outside the graph.
 
-use crate::Value;
+use crate::{AnnotationDot, AnnotationDotStyle, Value};
 use mantis_kernel::{Curve, Mesh, Plane, Vec3};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -32,11 +32,27 @@ pub struct GeometrySource {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum GeometryData {
-    Point { point: Vec3 },
-    Plane { plane: Plane },
-    Curve { curve: Curve },
-    Mesh { mesh: Mesh },
-    Collection { items: Vec<GeometryData> },
+    Point {
+        point: Vec3,
+    },
+    AnnotationDot {
+        anchor: Vec3,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        style: Option<AnnotationDotStyle>,
+    },
+    Plane {
+        plane: Plane,
+    },
+    Curve {
+        curve: Curve,
+    },
+    Mesh {
+        mesh: Mesh,
+    },
+    Collection {
+        items: Vec<GeometryData>,
+    },
 }
 
 impl GeometryRecord {
@@ -62,6 +78,11 @@ impl GeometryRecord {
     pub fn from_value(value: &Value, name: String) -> Option<Self> {
         let geometry = match value {
             Value::Vector(point) => GeometryData::Point { point: *point },
+            Value::AnnotationDot(dot) => GeometryData::AnnotationDot {
+                anchor: dot.anchor,
+                text: dot.text.to_string(),
+                style: dot.style.as_deref().cloned(),
+            },
             Value::Curve(curve) => GeometryData::Curve {
                 curve: (**curve).clone(),
             },
@@ -99,6 +120,18 @@ impl GeometryData {
     fn validate(&self) -> Result<(), String> {
         match self {
             Self::Point { point } => valid_point(*point),
+            Self::AnnotationDot {
+                anchor,
+                text,
+                style,
+            } => {
+                valid_point(*anchor)?;
+                AnnotationDot::new(*anchor, text)?;
+                if let Some(style) = style {
+                    style.validate()?;
+                }
+                Ok(())
+            }
             Self::Plane { plane } => valid_plane(plane),
             Self::Curve { curve } => valid_curve(curve),
             Self::Mesh { mesh } => {
@@ -136,6 +169,15 @@ impl GeometryData {
     pub(crate) fn into_value(self, preserve_normals: bool) -> Value {
         match self {
             Self::Point { point } => Value::Vector(point),
+            Self::AnnotationDot {
+                anchor,
+                text,
+                style,
+            } => Value::AnnotationDot(AnnotationDot {
+                anchor,
+                text: text.into(),
+                style: style.map(Arc::new),
+            }),
             Self::Plane { plane } => Value::Plane(plane),
             Self::Curve { curve } => Value::Curve(Arc::new(curve)),
             Self::Mesh { mut mesh } => {

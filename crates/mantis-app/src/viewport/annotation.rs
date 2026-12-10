@@ -58,10 +58,17 @@ fn label(
     if !projection.rect.contains(anchor) {
         return None;
     }
+    let font_size = match &item.geom {
+        SceneGeom::AnnotationDot(dot) => dot
+            .style
+            .as_ref()
+            .map_or(14.0, |style| f32::from(style.font_height.clamp(8, 96))),
+        _ => 14.0,
+    };
     let wrap_width = (projection.rect.width() - PADDING.x * 2.0).clamp(1.0, 240.0);
     let text = painter.layout(
         text,
-        egui::FontId::proportional(14.0),
+        egui::FontId::proportional(font_size),
         TEXT_COLOR,
         wrap_width,
     );
