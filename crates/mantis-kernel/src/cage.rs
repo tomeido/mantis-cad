@@ -7,6 +7,20 @@ const MAX_CURVE_POINTS: usize = 65_536;
 const SIZE_ERROR: &str = "CageEdit exceeds the mesh size limit.";
 
 pub const CAGE_CORNERS: [&str; 8] = ["000", "100", "010", "110", "001", "101", "011", "111"];
+pub const CAGE_EDGES: [(usize, usize); 12] = [
+    (0, 1),
+    (2, 3),
+    (4, 5),
+    (6, 7),
+    (0, 2),
+    (1, 3),
+    (4, 6),
+    (5, 7),
+    (0, 4),
+    (1, 5),
+    (2, 6),
+    (3, 7),
+];
 
 /// Rest cage corners are ordered by the x, y, and z high-side bits.
 pub fn cage_corners(bounds: BBox) -> [Vec3; 8] {
