@@ -196,6 +196,11 @@ pub enum GeometryDetails {
         diameter: bool,
         bounds: Option<Bounds3>,
     },
+    OrdinateDimension {
+        axis: String,
+        coordinate: Option<f64>,
+        bounds: Option<Bounds3>,
+    },
     AngularDimension {
         angle_degrees: Option<f64>,
         bounds: Option<Bounds3>,
@@ -234,6 +239,7 @@ impl GeometryDetails {
             GeometryDetails::AlignedDimension { .. } => "aligned_dimension",
             GeometryDetails::RadialDimension { .. } => "radial_dimension",
             GeometryDetails::AngularDimension { .. } => "angular_dimension",
+            GeometryDetails::OrdinateDimension { .. } => "ordinate_dimension",
             GeometryDetails::LeaderAnnotation { .. } => "leader_annotation",
             GeometryDetails::PlanarText { .. } => "planar_text",
             GeometryDetails::Curve { .. } => "curve",
@@ -252,6 +258,7 @@ impl GeometryDetails {
             | GeometryDetails::AlignedDimension { bounds, .. }
             | GeometryDetails::RadialDimension { bounds, .. }
             | GeometryDetails::AngularDimension { bounds, .. }
+            | GeometryDetails::OrdinateDimension { bounds, .. }
             | GeometryDetails::LeaderAnnotation { bounds, .. }
             | GeometryDetails::PlanarText { bounds, .. }
             | GeometryDetails::Mesh { bounds, .. } => *bounds,
@@ -271,6 +278,9 @@ impl GeometryDetails {
                 angle_degrees,
                 bounds,
             } => angle_degrees.is_some() && bounds.is_some(),
+            GeometryDetails::OrdinateDimension {
+                coordinate, bounds, ..
+            } => coordinate.is_some() && bounds.is_some(),
             GeometryDetails::LeaderAnnotation { bounds, .. }
             | GeometryDetails::PlanarText { bounds, .. } => bounds.is_some(),
             GeometryDetails::Mesh {
@@ -748,6 +758,7 @@ fn component_may_output_geometry(node: &Node, registry: &Registry) -> bool {
                 | ValueKind::AlignedDimension
                 | ValueKind::RadialDimension
                 | ValueKind::AngularDimension
+                | ValueKind::OrdinateDimension
                 | ValueKind::LeaderAnnotation
                 | ValueKind::PlanarText
         )
@@ -838,6 +849,30 @@ fn collect_geometry_value(
                 details: GeometryDetails::RadialDimension {
                     length: finite(dimension.length()),
                     diameter: dimension.diameter,
+                    bounds: Bounds3::from_bbox(dimension.bounds()),
+                },
+            })
+        }
+        Value::OrdinateDimension(dimension) => {
+            let mut hasher = Sha256::new();
+            hasher.update(b"mantis-ordinate-dimension-v1");
+            for point in [
+                dimension.plane.origin,
+                dimension.plane.x_axis,
+                dimension.plane.y_axis,
+                dimension.feature,
+                dimension.placement,
+            ] {
+                hash_vec3(&mut hasher, point);
+            }
+            hasher.update(dimension.axis_name().as_bytes());
+            Some(GeometryObject {
+                id: id(),
+                node_type: node_type.to_string(),
+                fingerprint: finish_hex(hasher),
+                details: GeometryDetails::OrdinateDimension {
+                    axis: dimension.axis_name().into(),
+                    coordinate: finite(dimension.coordinate()),
                     bounds: Bounds3::from_bbox(dimension.bounds()),
                 },
             })
@@ -986,6 +1021,7 @@ fn summarize_geometry(objects: &[GeometryObject]) -> GeometrySummary {
             }
             GeometryDetails::RadialDimension { .. }
             | GeometryDetails::AngularDimension { .. }
+            | GeometryDetails::OrdinateDimension { .. }
             | GeometryDetails::LeaderAnnotation { .. }
             | GeometryDetails::PlanarText { .. } => annotation_count += 1,
             GeometryDetails::Curve { length, .. } => {

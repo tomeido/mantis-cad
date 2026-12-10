@@ -124,6 +124,7 @@ pub(crate) fn finite_geometry(value: &Value) -> Result<(), String> {
         Value::AnnotationDot(dot) => dot.anchor.is_finite(),
         Value::RadialDimension(dimension) => dimension.is_valid(),
         Value::AngularDimension(dimension) => dimension.arc().has_valid_structure(),
+        Value::OrdinateDimension(dimension) => dimension.is_valid(),
         Value::LeaderAnnotation(leader) => leader.points().iter().all(|point| point.is_finite()),
         Value::PlanarText(text) => text.layout_corners().into_iter().all(Vec3::is_finite),
         Value::AlignedDimension(dimension) => dimension.is_valid(),

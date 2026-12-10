@@ -107,6 +107,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Place a horizontal or vertical CPlane dimension. Pick three points or enter XYZ coordinates.",
     },
     CommandSpec {
+        name: "DimOrdinate",
+        component: "ordinate_dimension",
+        example: "DimOrdinate X -4 3 0 -3 7 0",
+        help: "Measure an X or Y coordinate from the CPlane origin. Pick a measured point and label position, or enter their XYZ coordinates.",
+    },
+    CommandSpec {
         name: "DimRadius",
         component: "radial_dimension",
         example: "DimRadius 5 3 0",
@@ -1273,6 +1279,16 @@ impl CommandPalette {
                             message,
                         })
                 }
+                Ok((spec, options))
+                    if spec.name == "DimOrdinate" && ordinate_axis(&options).1.is_empty() =>
+                {
+                    viewport
+                        .start_ordinate_dimension(doc.editable(), ordinate_axis(&options).0)
+                        .map(|message| CommandResult {
+                            selection: selection.clone(),
+                            message,
+                        })
+                }
                 Ok((spec, options)) if spec.name == "DimAligned" && options.is_empty() => viewport
                     .start_aligned_dimension(doc.editable())
                     .map(|message| CommandResult {
@@ -1858,7 +1874,7 @@ pub fn visible_dxf(
                 points: leader.points().to_vec(),
                 text: leader.text.to_string(),
             }),
-            SceneGeom::Mesh(_) | SceneGeom::AnnotationDot(_) => {
+            SceneGeom::Mesh(_) | SceneGeom::AnnotationDot(_) | SceneGeom::OrdinateDimension(_) => {
                 omitted += 1;
                 continue;
             }
@@ -3344,6 +3360,84 @@ fn dimension_axis<'a>(args: &'a [&'a str]) -> (Option<mantis_graph::DimensionAxi
     }
 }
 
+fn ordinate_axis<'a>(args: &'a [&'a str]) -> (Option<mantis_graph::DimensionAxis>, &'a [&'a str]) {
+    use mantis_graph::DimensionAxis;
+    match args {
+        [axis, args @ ..]
+            if axis.eq_ignore_ascii_case("X") || axis.eq_ignore_ascii_case("XDatum") =>
+        {
+            (Some(DimensionAxis::Horizontal), args)
+        }
+        [axis, args @ ..]
+            if axis.eq_ignore_ascii_case("Y") || axis.eq_ignore_ascii_case("YDatum") =>
+        {
+            (Some(DimensionAxis::Vertical), args)
+        }
+        _ => (None, args),
+    }
+}
+
+fn execute_ordinate_dimension(
+    doc: &mut Document,
+    args: &[&str],
+    plane: Option<mantis_kernel::Plane>,
+    layer: Option<NodeId>,
+) -> Result<CommandResult, String> {
+    use mantis_graph::{DimensionAxis, OrdinateDimension};
+    use mantis_kernel::{Plane, Vec3};
+
+    let (axis, arguments) = ordinate_axis(args);
+    let coordinates = arguments
+        .iter()
+        .map(|coordinate| {
+            coordinate
+                .parse::<f64>()
+                .ok()
+                .filter(|value| value.abs() <= 1e9)
+                .ok_or("Dimension coordinates must be finite and within ±1,000,000,000.")
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let [x, y, z, lx, ly, lz] = coordinates.as_slice() else {
+        return Err("Enter two XYZ points for the measured point and label position.".into());
+    };
+    let feature = Vec3::new(*x, *y, *z);
+    let placement = Vec3::new(*lx, *ly, *lz);
+    let plane = plane.unwrap_or_else(Plane::world_xy);
+    let axis =
+        axis.unwrap_or_else(|| OrdinateDimension::axis_for_placement(plane, feature, placement));
+    OrdinateDimension::new(plane, axis, feature, placement)?;
+
+    let mut recipe = Recipe::default();
+    let id = recipe.add("ordinate_dimension");
+    recipe.param(
+        id,
+        "vertical",
+        ParamValue::Bool(axis == DimensionAxis::Vertical),
+    );
+    recipe.vector(id, 0, &coordinates[..3], "Measured point");
+    recipe.vector(id, 1, &coordinates[3..], "Label position");
+    if plane != Plane::world_xy() {
+        let frame = recipe.frame(
+            plane,
+            ["CPlane origin", "CPlane X direction", "CPlane Y direction"],
+        );
+        recipe.wire(frame, id, 2);
+    }
+    if let Some(layer) = layer {
+        recipe.param(
+            id,
+            crate::viewport::layers::LAYER_MEMBERSHIP,
+            ParamValue::Text(layer.to_hex()),
+        );
+    }
+    recipe.layout(doc);
+    doc.apply_ops(recipe.ops)?;
+    Ok(CommandResult {
+        selection: BTreeSet::from([id]),
+        message: "Placed ordinate dimension.".into(),
+    })
+}
+
 fn execute_linear_dimension(
     doc: &mut Document,
     command: &str,
@@ -3614,6 +3708,9 @@ fn execute_with_context(
     }
     if matches!(spec.name, "Dim" | "DimAligned") {
         return execute_linear_dimension(doc, spec.name, &args, construction_plane, layer);
+    }
+    if spec.name == "DimOrdinate" {
+        return execute_ordinate_dimension(doc, &args, construction_plane, layer);
     }
     if spec.name == "DimAngle" {
         return execute_angular_dimension(doc, selection, &args, layer);
@@ -5827,6 +5924,40 @@ mod tests {
     }
 
     #[test]
+    fn ordinate_dimension_commands_keep_their_datum_when_moved() {
+        let mut document = doc();
+        let plane = Plane {
+            origin: Vec3::new(10.0, 10.0, 10.0),
+            x_axis: Vec3::Y,
+            y_axis: Vec3::Z,
+        };
+        let selected = execute_viewport_command(
+            &mut document,
+            &BTreeSet::new(),
+            "DimOrdinate YDatum 18 7 12 22 5 17",
+            plane,
+            None,
+        )
+        .unwrap()
+        .selection;
+        let Value::OrdinateDimension(original) = first(&mut document, &selected) else {
+            panic!("expected an ordinate dimension");
+        };
+        assert_eq!(original.axis_name(), "Y");
+        assert_eq!(original.coordinate(), 2.0);
+        assert_eq!(original.feature, mantis_kernel::Vec3::new(10.0, 7.0, 12.0));
+        let moved = run(&mut document, &selected, "Move 2 0 4");
+        let Value::OrdinateDimension(moved) = first(&mut document, &moved) else {
+            panic!("expected a moved ordinate dimension");
+        };
+        assert_eq!(moved.coordinate(), original.coordinate());
+        assert_eq!(
+            moved.plane.origin,
+            mantis_kernel::Vec3::new(12.0, 10.0, 14.0)
+        );
+    }
+
+    #[test]
     fn radial_dimensions_follow_their_source_radius_and_undo_independently() {
         let mut document = doc();
         let circle = run(&mut document, &BTreeSet::new(), "Circle 3");
@@ -6625,8 +6756,8 @@ BLOCK_RECORD
         };
         assert_eq!(dimension.apex.x, 10.0);
         assert!((dimension.radians().to_degrees() - 270.0).abs() < 1e-9);
-        let viewport = crate::viewport::Viewport::default();
-        let (dxf, omitted) = visible_dxf(&mut document, &viewport.object_visibility).unwrap();
+        let visibility = crate::viewport::ObjectVisibility::default();
+        let (dxf, omitted) = visible_dxf(&mut document, &visibility).unwrap();
         assert_eq!(omitted, 0);
         let drawing = mantis_kernel::dxf::read_ascii(dxf.as_bytes()).unwrap();
         assert_eq!(drawing.entities[0].layer, "Angles");

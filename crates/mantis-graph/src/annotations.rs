@@ -1,3 +1,4 @@
+use crate::DimensionAxis;
 use mantis_kernel::{curve::IntersectingLines, BBox, Curve, Mat4, Plane, Vec3};
 use std::f64::consts::TAU;
 use std::sync::Arc;
@@ -419,10 +420,141 @@ impl RadialDimension {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OrdinateDimension {
+    pub plane: Plane,
+    pub axis: DimensionAxis,
+    pub feature: Vec3,
+    pub placement: Vec3,
+}
+
+impl OrdinateDimension {
+    pub fn new(
+        plane: Plane,
+        axis: DimensionAxis,
+        feature: Vec3,
+        placement: Vec3,
+    ) -> Result<Self, &'static str> {
+        if ![plane.origin, feature, placement]
+            .into_iter()
+            .all(Vec3::is_finite)
+            || (plane.x_axis.length_sq() - 1.0).abs() > 1e-8
+            || (plane.y_axis.length_sq() - 1.0).abs() > 1e-8
+            || plane.x_axis.dot(plane.y_axis).abs() > 1e-8
+            || ![plane.x_axis, plane.y_axis]
+                .into_iter()
+                .all(Vec3::is_finite)
+        {
+            return Err(
+                "An ordinate dimension needs a valid construction plane and finite points.",
+            );
+        }
+        let project = |point: Vec3| {
+            let local = point - plane.origin;
+            plane.point_at(local.dot(plane.x_axis), local.dot(plane.y_axis))
+        };
+        let dimension = Self {
+            plane,
+            axis,
+            feature: project(feature),
+            placement: project(placement),
+        };
+        if !dimension.is_valid() {
+            return Err("Place the ordinate label away from its measured point.");
+        }
+        Ok(dimension)
+    }
+
+    pub fn axis_for_placement(plane: Plane, feature: Vec3, placement: Vec3) -> DimensionAxis {
+        let offset = placement - feature;
+        if offset.dot(plane.y_axis).abs() >= offset.dot(plane.x_axis).abs() {
+            DimensionAxis::Horizontal
+        } else {
+            DimensionAxis::Vertical
+        }
+    }
+
+    fn axes(&self) -> (Vec3, Vec3) {
+        match self.axis {
+            DimensionAxis::Horizontal => (self.plane.x_axis, self.plane.y_axis),
+            DimensionAxis::Vertical => (self.plane.y_axis, self.plane.x_axis),
+        }
+    }
+
+    pub fn axis_name(&self) -> &'static str {
+        match self.axis {
+            DimensionAxis::Horizontal => "X",
+            DimensionAxis::Vertical => "Y",
+        }
+    }
+
+    pub fn coordinate(&self) -> f64 {
+        (self.feature - self.plane.origin).dot(self.axes().0)
+    }
+
+    pub fn points(&self) -> [Vec3; 3] {
+        let transverse = self.axes().1;
+        let offset = self.placement - self.feature;
+        [
+            self.feature,
+            self.feature + transverse * offset.dot(transverse),
+            self.placement,
+        ]
+    }
+
+    pub fn segments(&self) -> impl Iterator<Item = [Vec3; 2]> {
+        let [first, bend, last] = self.points();
+        [[first, bend], [bend, last]]
+            .into_iter()
+            .filter(|[start, end]| start != end)
+    }
+
+    pub fn is_valid(&self) -> bool {
+        self.coordinate().is_finite()
+            && self.points().into_iter().all(Vec3::is_finite)
+            && self.feature.distance(self.placement) > 1e-9
+    }
+
+    pub fn bounds(&self) -> BBox {
+        BBox::from_points(&self.points())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use mantis_kernel::Plane;
+
+    #[test]
+    fn ordinate_dimensions_measure_signed_cplane_coordinates() {
+        let plane = Plane {
+            origin: Vec3::new(10.0, 10.0, 10.0),
+            x_axis: Vec3::Y,
+            y_axis: Vec3::Z,
+        };
+        let feature = Vec3::new(18.0, 7.0, 12.0);
+        let label = Vec3::new(22.0, 5.0, 17.0);
+        let x = OrdinateDimension::new(plane, DimensionAxis::Horizontal, feature, label).unwrap();
+        let y = OrdinateDimension::new(plane, DimensionAxis::Vertical, feature, label).unwrap();
+        assert_eq!(x.coordinate(), -3.0);
+        assert_eq!(y.coordinate(), 2.0);
+        assert_eq!(
+            x.points(),
+            [
+                Vec3::new(10.0, 7.0, 12.0),
+                Vec3::new(10.0, 7.0, 17.0),
+                Vec3::new(10.0, 5.0, 17.0),
+            ]
+        );
+        assert_eq!(
+            OrdinateDimension::axis_for_placement(plane, feature, label),
+            DimensionAxis::Horizontal
+        );
+        assert!(
+            OrdinateDimension::new(plane, DimensionAxis::Vertical, feature, feature + Vec3::X)
+                .is_err()
+        );
+    }
 
     #[test]
     fn angular_dimensions_distinguish_minor_reflex_and_clockwise_arcs() {

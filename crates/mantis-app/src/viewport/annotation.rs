@@ -40,6 +40,10 @@ fn label(
                 format!("{prefix}{:.3}", dimension.length()),
             )
         }
+        SceneGeom::OrdinateDimension(dimension) => (
+            projection.point(dimension.placement)?,
+            format!("{} {:.3}", dimension.axis_name(), dimension.coordinate()),
+        ),
         SceneGeom::AngularDimension(dimension) => {
             let center = projection.point(dimension.apex)?;
             let anchor = projection.point(dimension.label())?;
@@ -93,6 +97,19 @@ fn project_segment(
 ) -> Option<[egui::Pos2; 2]> {
     let [start, end] = clip_segment_depth(start, end, projection.eye, projection.forward)?;
     Some([projection.point(start)?, projection.point(end)?])
+}
+
+pub(super) fn paint_ordinate_dimension(
+    dimension: mantis_graph::OrdinateDimension,
+    projection: &ViewportProjection,
+    painter: &egui::Painter,
+    color: egui::Color32,
+) {
+    for segment in dimension.segments() {
+        if let Some(points) = project_segment(projection, segment) {
+            painter.line_segment(points, egui::Stroke::new(1.0, color));
+        }
+    }
 }
 
 pub(super) fn paint_dimension(
@@ -314,6 +331,7 @@ pub(super) fn pick(
                 SceneGeom::AlignedDimension(dimension) => dimension.segments().into_iter().any(hit),
                 SceneGeom::RadialDimension(dimension) => dimension.segments().into_iter().any(hit),
                 SceneGeom::AngularDimension(dimension) => dimension.segments().any(hit),
+                SceneGeom::OrdinateDimension(dimension) => dimension.segments().any(hit),
                 SceneGeom::LeaderAnnotation(ref leader) => leader.segments().any(hit),
                 SceneGeom::PlanarText(ref text) => {
                     hit_planar_text(text, projection, painter, pointer)
@@ -338,6 +356,7 @@ pub(super) fn paint(
             SceneGeom::AlignedDimension(_)
                 | SceneGeom::RadialDimension(_)
                 | SceneGeom::AngularDimension(_)
+                | SceneGeom::OrdinateDimension(_)
         ) {
             egui::Color32::from_rgb(174, 205, 255)
         } else {
@@ -349,6 +368,9 @@ pub(super) fn paint(
             }
             SceneGeom::RadialDimension(dimension) => {
                 paint_radial_dimension(dimension, projection, painter, border)
+            }
+            SceneGeom::OrdinateDimension(dimension) => {
+                paint_ordinate_dimension(dimension, projection, painter, border)
             }
             SceneGeom::AngularDimension(dimension) => {
                 paint_angular_dimension(dimension, projection, painter, border)
