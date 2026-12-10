@@ -897,7 +897,7 @@ const COMMANDS: &[CommandSpec] = &[
         name: "BoundingBox",
         component: "bbox",
         example: "BoundingBox",
-        help: "selected geometry: minimum and maximum coordinates",
+        help: "Show minimum and maximum coordinates, or add Box to create bounds around selected objects. Use World or CPlane and optional Cumulative=No.",
     },
     CommandSpec {
         name: "Series",
@@ -4940,6 +4940,80 @@ fn create_cage(
     })
 }
 
+fn create_bounding_boxes(
+    doc: &mut Document,
+    selection: &BTreeSet<NodeId>,
+    args: &[&str],
+    construction_plane: Option<Plane>,
+    layer: Option<NodeId>,
+) -> Result<CommandResult, String> {
+    let mut individual = false;
+    let mut plane = None;
+    for option in args {
+        match option.to_ascii_lowercase().as_str() {
+            "box" | "meshes" | "output=meshes" => {}
+            "world" | "coordinatesystem=world" => plane = None,
+            "cplane" | "coordinatesystem=cplane" => plane = construction_plane,
+            "cumulative=yes" => individual = false,
+            "cumulative=no" | "individual" => individual = true,
+            _ => {
+                return Err(
+                    "Use BoundingBox Box with optional World, CPlane, or Cumulative=No.".into(),
+                )
+            }
+        }
+    }
+    let selected = ordered_selection(doc, selection);
+    if selected.is_empty() {
+        return Err("Select geometry to enclose with BoundingBox.".into());
+    }
+    if selected.len() > 256 {
+        return Err("Select at most 256 nodes for one command.".into());
+    }
+    let mut recipe = Recipe::default();
+    let sources = if individual {
+        selected
+    } else {
+        vec![recipe.merge(&selected)]
+    };
+    let frame = plane
+        .filter(|plane| *plane != Plane::world_xy())
+        .map(|plane| {
+            recipe.frame(
+                plane,
+                [
+                    "bounding plane origin",
+                    "bounding plane X",
+                    "bounding plane Y",
+                ],
+            )
+        });
+    let mut result = BTreeSet::new();
+    for source in sources {
+        let id = recipe.add("bounding_box_geometry");
+        recipe.wire(source, id, 0);
+        if let Some(frame) = frame {
+            recipe.wire(frame, id, 1);
+        }
+        if let Some(layer) = layer {
+            recipe.param(
+                id,
+                crate::viewport::layers::LAYER_MEMBERSHIP,
+                ParamValue::Text(layer.to_hex()),
+            );
+        }
+        result.insert(id);
+    }
+    recipe.layout(doc);
+    recipe.evaluate(doc, "BoundingBox")?;
+    doc.end_gesture();
+    doc.apply_ops(recipe.ops)?;
+    Ok(CommandResult {
+        message: format!("Created {} bounding object(s).", result.len()),
+        selection: result,
+    })
+}
+
 fn geometry_snapshot(value: &Value) -> Option<mantis_graph::geometry::GeometryData> {
     use mantis_graph::geometry::{GeometryData, GeometryRecord};
 
@@ -5189,6 +5263,9 @@ fn execute_with_context(
     }
     if spec.name == "Cage" {
         return create_cage(doc, selection, &args);
+    }
+    if spec.name == "BoundingBox" && !args.is_empty() {
+        return create_bounding_boxes(doc, selection, &args, construction_plane, layer);
     }
     if spec.name == "CageEdit"
         && args
@@ -11484,6 +11561,56 @@ BLOCK_RECORD
             panic!("Expected the exact deformed spline");
         };
         assert!((curve.point_at(1.0).z - 3.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn bounding_box_creates_cumulative_and_individual_world_boxes() {
+        let mut d = doc();
+        let first = run(&mut d, &BTreeSet::new(), "Box 2 2 2");
+        let second = run(&mut d, &first, "Copy 5 0 0");
+        let selection = first.union(&second).copied().collect();
+        let cumulative = run(&mut d, &selection, "BoundingBox Box");
+        let individual = run(&mut d, &selection, "BoundingBox World Cumulative=No");
+        d.evaluate();
+        assert_eq!(cumulative.len(), 1);
+        assert_eq!(individual.len(), 2);
+        let combined = d.last_eval.outputs[cumulative.first().unwrap()][0]
+            .as_mesh()
+            .unwrap();
+        assert_eq!(combined.positions.len(), 24);
+        assert_eq!(combined.bbox().max, mantis_kernel::Vec3::new(7.0, 2.0, 2.0));
+        assert!((combined.volume() - 28.0).abs() < 1e-9);
+        for id in individual {
+            let mesh = d.last_eval.outputs[&id][0].as_mesh().unwrap();
+            assert!((mesh.volume() - 8.0).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn bounding_box_on_an_inclined_construction_plane_is_a_closed_rectangle() {
+        use mantis_kernel::Vec3;
+
+        let mut d = doc();
+        let profile = run(&mut d, &BTreeSet::new(), "Rectangle 2 4");
+        let tilted = run(&mut d, &profile, "Rotate3D 0 0 0 1 0 0 45");
+        let plane =
+            Plane::world_xy().rotated_about(Vec3::ZERO, Vec3::X, std::f64::consts::FRAC_PI_4);
+        let result = execute_viewport_command(&mut d, &tilted, "BoundingBox CPlane", plane, None)
+            .unwrap()
+            .selection;
+        d.evaluate();
+        let outline = d.last_eval.outputs[result.first().unwrap()][0]
+            .as_curve()
+            .unwrap();
+        let mantis_kernel::Curve::Polyline { points, closed } = &*outline else {
+            panic!("Expected planar bounds as a closed rectangle");
+        };
+        assert!(*closed);
+        assert_eq!(points.len(), 4);
+        assert!((outline.length() - 12.0).abs() < 1e-9);
+        assert!(points
+            .iter()
+            .all(|point| point.dot(plane.normal()).abs() < 1e-9));
     }
 
     #[test]
