@@ -624,6 +624,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Twist selected curves or meshes around two XYZ axis points. Enter the angle in degrees and add Copy to retain the originals.",
     },
     CommandSpec {
+        name: "Taper",
+        component: "taper_mesh",
+        example: "Taper 0 0 0 0 0 10 2 1",
+        help: "Taper selected meshes around two XYZ axis points. Enter positive start and end distances. Add Copy to retain the originals.",
+    },
+    CommandSpec {
         name: "Scale",
         component: "scale",
         example: "Scale 2",
@@ -4745,6 +4751,7 @@ fn execute_with_context(
         spec.name,
         "Rotate3D"
             | "Twist"
+            | "Taper"
             | "Mirror"
             | "Scale"
             | "SetPt"
@@ -5104,6 +5111,7 @@ fn execute_with_context(
         "Offset" | "Extend" | "Section" | "Contour" | "Scale1D" | "Scale2D" | "SetPt" => {}
         "ScaleNU" => arity(&[3, 6])?,
         "Rotate3D" | "Twist" => arity(&[7])?,
+        "Taper" => arity(&[8])?,
         "SubCrv" => arity(&[2])?,
         "Rebuild" => arity(&[2, 3])?,
         "FitCrv" => arity(&[1, 2])?,
@@ -5559,6 +5567,7 @@ fn execute_with_context(
             | "Rotate"
             | "Rotate3D"
             | "Twist"
+            | "Taper"
             | "Scale"
             | "Scale1D"
             | "Scale2D"
@@ -6185,10 +6194,15 @@ fn execute_with_context(
                     recipe.param(source, "__preview", ParamValue::Bool(false));
                 }
             }
-            "Twist" => {
+            "Twist" | "Taper" => {
                 recipe.vector(id, 1, &nums[..3], "axis start");
                 recipe.vector(id, 2, &nums[3..6], "axis end");
-                recipe.number(id, 3, nums[6].to_radians(), "angle radians");
+                if spec.name == "Twist" {
+                    recipe.number(id, 3, nums[6].to_radians(), "angle radians");
+                } else {
+                    recipe.number(id, 3, nums[6], "start distance");
+                    recipe.number(id, 4, nums[7], "end distance");
+                }
             }
             "Mirror" | "ProjectToCPlane" | "Rotate3D" => {
                 let mirror = spec.name == "Mirror";
@@ -6323,6 +6337,7 @@ fn execute_with_context(
         "Rotate",
         "Rotate3D",
         "Twist",
+        "Taper",
         "Scale",
         "Scale1D",
         "Scale2D",
@@ -10378,6 +10393,7 @@ BLOCK_RECORD
                 | "Weld"
                 | "Unweld"
                 | "Twist"
+                | "Taper"
                 | "Smooth" => run(&mut d, &BTreeSet::new(), "Box 10 10 10"),
                 "ReduceMesh" => run(&mut d, &BTreeSet::new(), "Sphere 5"),
                 "Area" | "DimArea" | "DimVolume" | "Volume" | "Section" | "Contour"

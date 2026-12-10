@@ -1,10 +1,8 @@
+use crate::mesh_deform::{deform_mesh, validate_mesh};
 use crate::{Curve, Mat4, Mesh, Vec3};
-use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
 const MAX_TWIST_STEP: f64 = PI / 12.0;
-const MAX_VERTICES: usize = 500_000;
-const MAX_FACES: usize = 1_000_000;
 const MAX_CURVE_POINTS: usize = 65_536;
 const MESH_LIMIT: &str = "Twist exceeds the mesh size limit. Use a longer axis or smaller angle.";
 const CURVE_LIMIT: &str =
@@ -159,106 +157,25 @@ pub fn twist_curve(curve: &Curve, start: Vec3, end: Vec3, angle: f64) -> Result<
 /// at `end`. The rotation changes linearly along the complete axis.
 pub fn twist_mesh(mesh: &Mesh, start: Vec3, end: Vec3, angle: f64) -> Result<Mesh, String> {
     let axis = TwistAxis::new(start, end, angle)?;
-    if mesh.positions.len() > MAX_VERTICES || mesh.indices.len() > MAX_FACES {
-        return Err(MESH_LIMIT.into());
-    }
-    if mesh.positions.iter().any(|pos| !pos.is_finite())
-        || mesh
-            .indices
-            .iter()
-            .flatten()
-            .any(|index| *index as usize >= mesh.positions.len())
-    {
-        return Err("Twist needs a mesh with finite vertices and valid faces.".into());
-    }
     if angle == 0.0 {
+        validate_mesh(mesh, "Twist", MESH_LIMIT)?;
         return Ok(mesh.clone());
     }
-    let mut positions = mesh.positions.clone();
-    let mut rotations: Vec<_> = positions
-        .iter()
-        .map(|position| axis.rotation(*position))
-        .collect();
-    if rotations.iter().any(|rotation| !rotation.is_finite()) {
-        return Err("Twist exceeds the supported angle range.".into());
-    }
-    let mut indices = mesh.indices.clone();
-    for _ in 0..32 {
-        let mut midpoints = BTreeMap::new();
-        let mut faces = Vec::with_capacity(indices.len());
-        for [a, b, c] in indices {
-            let mut mids = [None; 3];
-            for (slot, (left, right)) in mids.iter_mut().zip([(a, b), (b, c), (c, a)]) {
-                let from = rotations[left as usize];
-                let to = rotations[right as usize];
-                if (from - to).abs() > MAX_TWIST_STEP {
-                    let key = (left.min(right), left.max(right));
-                    let midpoint = if let Some(&index) = midpoints.get(&key) {
-                        index
-                    } else {
-                        if positions.len() == MAX_VERTICES {
-                            return Err(MESH_LIMIT.into());
-                        }
-                        let index = positions.len() as u32;
-                        positions
-                            .push((positions[left as usize] + positions[right as usize]) * 0.5);
-                        rotations.push(from * 0.5 + to * 0.5);
-                        midpoints.insert(key, index);
-                        index
-                    };
-                    *slot = Some(midpoint);
-                }
-            }
-            split_triangle([a, b, c], mids, &mut faces);
-            if faces.len() > MAX_FACES {
-                return Err(MESH_LIMIT.into());
-            }
-        }
-        if midpoints.is_empty() {
-            for (point, rotation) in positions.iter_mut().zip(rotations) {
-                *point = axis.rotate(*point, rotation);
-            }
-            if positions.iter().any(|position| !position.is_finite()) {
-                return Err("Twist exceeds the supported coordinate range.".into());
-            }
-            let mut result = Mesh {
-                positions,
-                indices: faces,
-                normals: Vec::new(),
-            };
-            result.recompute_normals();
-            return Ok(result);
-        }
-        indices = faces;
-    }
-    Err(MESH_LIMIT.into())
-}
-
-fn split_triangle(mut vertices: [u32; 3], mut mids: [Option<u32>; 3], faces: &mut Vec<[u32; 3]>) {
-    match mids {
-        [None, None, None] => faces.push(vertices),
-        [Some(ab), Some(bc), Some(ca)] => {
-            let [a, b, c] = vertices;
-            faces.extend([[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]]);
-        }
-        _ => {
-            // Rotate the indices cyclically so the subdivided edges are first.
-            let rotation = if mids.iter().flatten().count() == 1 {
-                mids.iter().position(Option::is_some).unwrap()
+    deform_mesh(
+        mesh,
+        "Twist",
+        MESH_LIMIT,
+        |point| {
+            let rotation = axis.rotation(point);
+            if rotation.is_finite() {
+                Ok(rotation)
             } else {
-                (mids.iter().position(Option::is_none).unwrap() + 1) % 3
-            };
-            vertices.rotate_left(rotation);
-            mids.rotate_left(rotation);
-            let [a, b, c] = vertices;
-            let ab = mids[0].unwrap();
-            if let Some(bc) = mids[1] {
-                faces.extend([[a, ab, bc], [ab, b, bc], [a, bc, c]]);
-            } else {
-                faces.extend([[a, ab, c], [ab, b, c]]);
+                Err("Twist exceeds the supported angle range.".into())
             }
-        }
-    }
+        },
+        |_, _, from, to| (from - to).abs() > MAX_TWIST_STEP,
+        |point, rotation| axis.rotate(point, rotation),
+    )
 }
 
 #[cfg(test)]
