@@ -275,6 +275,10 @@ MantisCAD 도면에는 표시 방식과 좌표가 함께 저장됩니다. DXF로
 표시합니다. `DimArea`로 뷰포트에서 위치를 선택하거나
 `DimArea Text 1 0 3 0`처럼 글자 높이와 XYZ 위치를 입력합니다.
 원본 도형의 크기가 바뀌면 주석의 면적 값이 함께 갱신됩니다.
+
+`DimArea Leader`는 면적 주석을 화살표가 달린 지시선으로 배치합니다. 화살표와
+지시선의 점을 차례로 클릭한 뒤 Enter로 끝냅니다. `DimArea Leader 1 0 0 3 2 0 6 2 0`처럼
+두 개 이상의 XYZ 좌표를 입력할 수도 있습니다.
 [Rhino 면적 치수 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/dimension_commands.htm#DimArea)
 
 `DimAngle Points`는 꼭짓점, 두 방향을 정하는 점, 치수 원호 위치를 차례로 지정합니다.

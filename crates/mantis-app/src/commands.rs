@@ -99,7 +99,7 @@ const COMMANDS: &[CommandSpec] = &[
         name: "DimArea",
         component: "annotation_area_dimension",
         example: "DimArea Text 1 0 0 0",
-        help: "Label the area of one selected mesh or closed planar curve. Click the label position or enter height and XYZ coordinates.",
+        help: "Label the area of a selected mesh or closed planar curve. Use Text for a planar label or Leader for an arrow with multiple vertices.",
     },
     CommandSpec {
         name: "DimAligned",
@@ -1263,6 +1263,24 @@ impl CommandPalette {
                             selection: selection.clone(),
                             message,
                         })
+                }
+                Ok((spec, options))
+                    if spec.name == "DimArea" && area_leader_arguments(&options).is_some() =>
+                {
+                    let points = area_leader_arguments(&options).unwrap_or_default();
+                    if points.is_empty() {
+                        area_dimension_source(doc, selection)
+                            .and_then(|(source, label)| {
+                                viewport.start_area_leader(source.0, &label)
+                            })
+                            .map(|message| CommandResult {
+                                selection: selection.clone(),
+                                message,
+                            })
+                    } else {
+                        let layer = viewport.active_layer(&doc.graph);
+                        execute_area_leader(doc, selection, points, layer)
+                    }
                 }
                 Ok((spec, options)) if spec.name == "DimArea" => parse_area_dimension(&options)
                     .and_then(|(height, origin)| {
@@ -2940,17 +2958,8 @@ fn execute_annotation_text(
     })
 }
 
-fn execute_leader(
-    doc: &mut Document,
-    input: &str,
-    layer: Option<NodeId>,
-) -> Result<CommandResult, String> {
-    let (coordinates, text) = annotation_arguments(input)
-        .and_then(|arguments| arguments.split_once('|'))
-        .ok_or("Use Leader, the XYZ points, then | and the text.")?;
-    let coordinates = coordinates
-        .split(|ch: char| ch.is_whitespace() || ch == ',')
-        .filter(|token| !token.is_empty())
+fn parse_leader_coordinates<'a>(fields: impl Iterator<Item = &'a str>) -> Result<Vec<f64>, String> {
+    let coordinates = fields
         .map(|token| {
             token
                 .parse::<f64>()
@@ -2962,11 +2971,30 @@ fn execute_leader(
     if coordinates.len() % 3 != 0 {
         return Err("Every leader point needs X, Y and Z coordinates.".into());
     }
-    let points = coordinates
+    Ok(coordinates)
+}
+
+fn leader_points(coordinates: &[f64]) -> Vec<Vec3> {
+    coordinates
         .chunks_exact(3)
-        .map(|position| mantis_kernel::Vec3::new(position[0], position[1], position[2]))
-        .collect();
-    let leader = mantis_graph::LeaderAnnotation::new(points, text)?;
+        .map(|point| Vec3::new(point[0], point[1], point[2]))
+        .collect()
+}
+
+fn execute_leader(
+    doc: &mut Document,
+    input: &str,
+    layer: Option<NodeId>,
+) -> Result<CommandResult, String> {
+    let (coordinates, text) = annotation_arguments(input)
+        .and_then(|arguments| arguments.split_once('|'))
+        .ok_or("Use Leader, the XYZ points, then | and the text.")?;
+    let coordinates = parse_leader_coordinates(
+        coordinates
+            .split(|ch: char| ch.is_whitespace() || ch == ',')
+            .filter(|token| !token.is_empty()),
+    )?;
+    let leader = mantis_graph::LeaderAnnotation::new(leader_points(&coordinates), text)?;
     let mut recipe = Recipe::default();
     let id = recipe.add("annotation_leader");
     recipe.param(id, "text", ParamValue::Text(leader.text.to_string()));
@@ -3111,6 +3139,38 @@ fn area_dimension_source(
     Ok(((source, port), mantis_graph::area_annotation_label(*value)?))
 }
 
+fn area_leader_arguments<'a>(args: &'a [&'a str]) -> Option<&'a [&'a str]> {
+    let (mode, points) = args.split_first()?;
+    mode.eq_ignore_ascii_case("leader").then_some(points)
+}
+
+fn add_area_measurement(recipe: &mut Recipe, source: (NodeId, u16)) -> NodeId {
+    let measurement = recipe.add("area");
+    recipe.ops.push(GraphOp::Connect {
+        from: source,
+        to: (measurement, 0),
+    });
+    measurement
+}
+
+fn execute_area_leader(
+    doc: &mut Document,
+    selection: &BTreeSet<NodeId>,
+    args: &[&str],
+    layer: Option<NodeId>,
+) -> Result<CommandResult, String> {
+    let (source, label) = area_dimension_source(doc, selection)?;
+    let coordinates = parse_leader_coordinates(args.iter().copied())?;
+    mantis_graph::LeaderAnnotation::new(leader_points(&coordinates), &label)?;
+    let mut recipe = Recipe::default();
+    let dimension = recipe.add("annotation_area_leader");
+    let measurement = add_area_measurement(&mut recipe, source);
+    let points = recipe.coordinate_points(&coordinates);
+    recipe.wire(measurement, dimension, 0);
+    recipe.wire(points, dimension, 1);
+    complete_area_annotation(doc, recipe, dimension, layer)
+}
+
 fn place_area_dimension(
     doc: &mut Document,
     source: (NodeId, u16),
@@ -3120,11 +3180,7 @@ fn place_area_dimension(
     layer: Option<NodeId>,
 ) -> Result<CommandResult, String> {
     let mut recipe = Recipe::default();
-    let measurement = recipe.add("area");
-    recipe.ops.push(GraphOp::Connect {
-        from: source,
-        to: (measurement, 0),
-    });
+    let measurement = add_area_measurement(&mut recipe, source);
     let dimension = recipe.add("annotation_area_dimension");
     recipe.wire(measurement, dimension, 0);
     for (index, (name, vector)) in ["Origin", "Width axis", "Height axis"]
@@ -3139,6 +3195,15 @@ fn place_area_dimension(
             name,
         );
     }
+    complete_area_annotation(doc, recipe, dimension, layer)
+}
+
+fn complete_area_annotation(
+    doc: &mut Document,
+    mut recipe: Recipe,
+    dimension: NodeId,
+    layer: Option<NodeId>,
+) -> Result<CommandResult, String> {
     if let Some(layer) = layer {
         recipe.param(
             dimension,
@@ -4008,6 +4073,9 @@ fn execute_with_context(
         return execute_annotation_text(doc, selection, input, kind);
     }
     if spec.name == "DimArea" {
+        if let Some(points) = area_leader_arguments(&args) {
+            return execute_area_leader(doc, selection, points, layer);
+        }
         let (height, origin) = parse_area_dimension(&args)?;
         let origin = origin.ok_or("Enter the X, Y and Z coordinates of the area label.")?;
         let (source, _) = area_dimension_source(doc, selection)?;
@@ -7602,6 +7670,50 @@ BLOCK_RECORD
         assert_eq!(viewport.camera.target, Vec3::new(8.0, 9.0, 0.0));
         viewport.zoom_command(&line, &["Extents"]).unwrap();
         assert_ne!(viewport.camera.target, Vec3::new(12.0, 5.0, 0.0));
+    }
+
+    #[test]
+    fn area_leaders_preserve_vertices_and_update_with_the_source() {
+        let mut document = doc();
+        let source = run(&mut document, &BTreeSet::new(), "Circle 2");
+        let before = document.graph.clone();
+        assert!(execute(&mut document, &source, "DimArea Leader 1 0 0 1 0 0").is_err());
+        assert_eq!(document.graph, before);
+        let selected = run(&mut document, &source, "DimArea Leader 1 0 0 3 2 0 6 2 0");
+        let Value::LeaderAnnotation(leader) = first(&mut document, &selected) else {
+            panic!("expected an area leader");
+        };
+        assert_eq!(&*leader.text, "Area 12.566");
+        assert_eq!(
+            leader.points(),
+            &[Vec3::X, Vec3::new(3.0, 2.0, 0.0), Vec3::new(6.0, 2.0, 0.0)]
+        );
+        let circle = *source.first().unwrap();
+        let radius = document
+            .graph
+            .edges
+            .iter()
+            .find(|edge| edge.to == (circle, 1))
+            .unwrap()
+            .from
+            .0;
+        document
+            .apply_ops(vec![GraphOp::SetParam {
+                id: radius,
+                key: "value".into(),
+                value: ParamValue::Number(3.0),
+            }])
+            .unwrap();
+        let Value::LeaderAnnotation(updated) = first(&mut document, &selected) else {
+            panic!("expected an updated area leader");
+        };
+        assert_eq!(&*updated.text, "Area 28.274");
+        assert_eq!(updated.points(), leader.points());
+        document.undo_pending().unwrap();
+        assert_eq!(
+            first(&mut document, &selected),
+            Value::LeaderAnnotation(leader)
+        );
     }
 
     #[test]
