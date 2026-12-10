@@ -1576,6 +1576,70 @@ pub fn visible_mesh_stl(
     visible_mesh(doc, visibility)?.to_binary_stl()
 }
 
+pub fn import_stl(
+    doc: &mut Document,
+    filename: &str,
+    bytes: &[u8],
+) -> Result<CommandResult, String> {
+    use mantis_graph::geometry::{GeometryData, GeometryRecord};
+
+    if !doc.editable() {
+        return Err("STL import requires an editable workspace.".into());
+    }
+    let mut mesh = mantis_kernel::Mesh::from_stl(bytes)?;
+    let triangles = mesh.triangle_count();
+    mesh.normals.clear(); // Imported geometry recomputes normals on evaluation.
+    let name: String = std::path::Path::new(filename)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or_default()
+        .trim()
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(80)
+        .collect();
+    let name = if name.is_empty() {
+        "STL mesh".into()
+    } else {
+        name
+    };
+    let data = GeometryRecord {
+        name: name.clone(),
+        layer: String::new(),
+        geometry: GeometryData::Mesh { mesh },
+        source: None,
+    }
+    .to_json()?;
+    let x = doc
+        .graph
+        .nodes
+        .values()
+        .map(|node| node.pos.0 + 260.)
+        .fold(0., f32::max);
+    let id = new_node_id();
+    doc.apply_ops(vec![
+        GraphOp::AddNode {
+            id,
+            type_name: "imported_geometry".into(),
+            pos: (x, 0.),
+        },
+        GraphOp::SetParam {
+            id,
+            key: "data".into(),
+            value: ParamValue::Text(data),
+        },
+        GraphOp::SetParam {
+            id,
+            key: "label".into(),
+            value: ParamValue::Text(name.clone()),
+        },
+    ])?;
+    Ok(CommandResult {
+        selection: [id].into_iter().collect(),
+        message: format!("Imported {name} with {triangles} triangles."),
+    })
+}
+
 #[cfg(target_arch = "wasm32")]
 pub fn download_obj(payload: &str) -> Result<(), String> {
     download_text(payload, "mantis-model.obj")
@@ -4604,6 +4668,29 @@ mod tests {
             .unwrap();
         assert!(visible_nodes(&d, &viewport).contains(sphere.first().unwrap()));
         assert!(viewport.object_visibility.is_empty());
+    }
+
+    #[test]
+    fn stl_import_inserts_one_undoable_mesh_and_rejects_truncated_input() {
+        let mut d = doc();
+        run(&mut d, &BTreeSet::new(), "Point 1 2 3");
+        let original = d.graph.clone();
+        let mesh = mantis_kernel::Mesh::box_mesh(&mantis_kernel::Plane::world_xy(), 2., 3., 4.);
+        let bytes = mesh.to_binary_stl().unwrap();
+        assert!(import_stl(&mut d, "Box.stl", &bytes[..bytes.len() - 1]).is_err());
+        assert_eq!(d.graph, original);
+
+        let result = import_stl(&mut d, "Box.stl", &bytes).unwrap();
+        let output = first(&mut d, &result.selection);
+        let imported = output.as_mesh().unwrap();
+        assert_eq!(imported.triangle_count(), 12);
+        assert_eq!(imported.vertex_count(), 8);
+        assert!((imported.volume() - 24.).abs() < 1e-12);
+        let edited = d.graph.clone();
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, original);
+        d.redo_pending().unwrap();
+        assert_eq!(d.graph, edited);
     }
 
     #[test]
