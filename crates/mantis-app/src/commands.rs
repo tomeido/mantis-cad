@@ -723,7 +723,7 @@ const COMMANDS: &[CommandSpec] = &[
         name: "CageEdit",
         component: "cage_edit_geometry",
         example: "CageEdit 8 0 0 1",
-        help: "Create an eight-point box cage, or use Reuse to share an existing cage. Add Local and a falloff distance for partial deformation, Rigid to preserve shape, and Copy last to keep originals.",
+        help: "Create an eight-point box cage, use Reuse to share an existing cage, or use Point with a corner number and XYZ position. Add Local for falloff, Rigid to preserve shape, or Copy to keep originals.",
     },
     CommandSpec {
         name: "Stretch",
@@ -921,10 +921,16 @@ const VIEW_COMMANDS: &[CommandSpec] = &[
         help: "Show the control points of one selected curve. Drag a control point to edit the curve in the current view.",
     },
     CommandSpec {
+        name: "CagePointsOn",
+        component: "",
+        example: "CagePointsOn",
+        help: "Show the eight controls of one selected CageEdit result. Drag a corner in the current view to update linked objects.",
+    },
+    CommandSpec {
         name: "PointsOff",
         component: "",
         example: "PointsOff",
-        help: "Hide the curve control points.",
+        help: "Hide the curve or cage control points.",
     },
     CommandSpec {
         name: "BlockManager",
@@ -1515,12 +1521,16 @@ impl CommandPalette {
                         selection: selection.clone(),
                         message,
                     }),
-                Ok((spec, options)) if matches!(spec.name, "PointsOn" | "PointsOff") => viewport
-                    .control_points_command(spec.name, &options, selection)
-                    .map(|message| CommandResult {
-                        selection: selection.clone(),
-                        message,
-                    }),
+                Ok((spec, options))
+                    if matches!(spec.name, "PointsOn" | "CagePointsOn" | "PointsOff") =>
+                {
+                    viewport
+                        .control_points_command(doc, spec.name, &options, selection)
+                        .map(|message| CommandResult {
+                            selection: selection.clone(),
+                            message,
+                        })
+                }
                 Ok((spec, options)) if spec.name == "MaxViewport" => viewport
                     .maximize_command(&options)
                     .map(|message| CommandResult {
@@ -2629,6 +2639,20 @@ impl Recipe {
             }
         }
         id
+    }
+    fn cage_corner(&mut self, index: usize, coordinates: [f64; 3]) -> NodeId {
+        let point = self.add("point_xyz");
+        let label = format!("Cage corner {}", mantis_kernel::cage::CAGE_CORNERS[index]);
+        self.param(point, "label", ParamValue::Text(label));
+        self.param(point, "__preview", ParamValue::Bool(false));
+        for (port, (value, label)) in coordinates
+            .into_iter()
+            .zip(["cage X", "cage Y", "cage Z"])
+            .enumerate()
+        {
+            self.number(point, port as u16, value, label);
+        }
+        point
     }
     fn frame(&mut self, plane: Plane, labels: [&str; 3]) -> NodeId {
         let frame = self.add("plane_axes");
@@ -4685,6 +4709,126 @@ fn is_cage_result(node: &mantis_graph::Node) -> bool {
     )
 }
 
+pub(crate) fn cage_corner_sources(
+    graph: &mantis_graph::Graph,
+    cage: NodeId,
+) -> Option<Vec<(NodeId, u16)>> {
+    graph.nodes.get(&cage).filter(|node| is_cage_result(node))?;
+    let mut corners = [None; 8];
+    for edge in &graph.edges {
+        if edge.to.0 == cage && (3..=10).contains(&edge.to.1) {
+            corners[usize::from(edge.to.1 - 3)] = Some(edge.from);
+        }
+    }
+    corners.into_iter().collect()
+}
+
+fn move_cage_point(
+    doc: &mut Document,
+    selection: &BTreeSet<NodeId>,
+    args: &[&str],
+) -> Result<CommandResult, String> {
+    let [_, corner, x, y, z] = args else {
+        return Err(
+            "Select a CageEdit result and use CageEdit Point <corner 1 to 8> <x> <y> <z>.".into(),
+        );
+    };
+    if selection.len() != 1 {
+        return Err("Select one CageEdit result to move a cage point.".into());
+    }
+    let cage = *selection.first().unwrap();
+    let index = corner
+        .parse::<usize>()
+        .ok()
+        .filter(|index| (1..=8).contains(index))
+        .ok_or("CageEdit Point needs a corner from 1 to 8.")?
+        - 1;
+    let coordinates = [x, y, z].map(|value| value.parse::<f64>().ok().filter(|v| v.is_finite()));
+    let [Some(x), Some(y), Some(z)] = coordinates else {
+        return Err("CageEdit Point needs three finite coordinates.".into());
+    };
+    let coordinates = [x, y, z];
+    let corners = cage_corner_sources(&doc.graph, cage)
+        .ok_or("Select one result with an active eight-point cage.")?;
+    let source = corners[index];
+    let links = doc
+        .graph
+        .edges
+        .iter()
+        .filter(|edge| {
+            edge.from == source
+                && (3..=10).contains(&edge.to.1)
+                && doc.graph.nodes.get(&edge.to.0).is_some_and(is_cage_result)
+        })
+        .map(|edge| edge.to)
+        .collect::<Vec<_>>();
+    let mut recipe = Recipe::default();
+    let source_node = &doc.graph.nodes[&source.0];
+    let sliders = (source.1 == 0 && source_node.type_name == "point_xyz")
+        .then(|| {
+            (0..3)
+                .map(|axis| {
+                    let edge = doc
+                        .graph
+                        .edges
+                        .iter()
+                        .find(|edge| edge.to == (source.0, axis))?;
+                    let node = doc.graph.nodes.get(&edge.from.0)?;
+                    let private = doc
+                        .graph
+                        .edges
+                        .iter()
+                        .filter(|wire| wire.from.0 == node.id)
+                        .count()
+                        == 1;
+                    (edge.from.1 == 0 && node.type_name == "number_slider" && private)
+                        .then_some(node)
+                })
+                .collect::<Option<Vec<_>>>()
+        })
+        .flatten();
+    if let Some(sliders) = sliders {
+        for (slider, value) in sliders.into_iter().zip(coordinates) {
+            let min = slider
+                .params
+                .get("min")
+                .and_then(ParamValue::as_number)
+                .unwrap_or(0.0);
+            let max = slider
+                .params
+                .get("max")
+                .and_then(ParamValue::as_number)
+                .unwrap_or(10.0);
+            if value < min {
+                recipe.param(slider.id, "min", ParamValue::Number(value));
+            }
+            if value > max {
+                recipe.param(slider.id, "max", ParamValue::Number(value));
+            }
+            recipe.param(slider.id, "value", ParamValue::Number(value));
+        }
+    } else {
+        let point = recipe.cage_corner(index, coordinates);
+        recipe.ops.extend(links.iter().map(|&to| GraphOp::Connect {
+            from: (point, 0),
+            to,
+        }));
+        recipe.layout(doc);
+    }
+    let (_, evaluated) = recipe.evaluate(doc, "CageEdit Point")?;
+    for (id, _) in links {
+        if let Some(error) = evaluated.errors.get(&id) {
+            return Err(format!("CageEdit Point: {error}"));
+        }
+    }
+    doc.end_gesture();
+    doc.apply_ops(recipe.ops)?;
+    Ok(CommandResult {
+        message: format!("Moved cage corner {}.", index + 1),
+        selection: selection.clone(),
+    })
+}
+
 fn geometry_snapshot(value: &Value) -> Option<mantis_graph::geometry::GeometryData> {
     use mantis_graph::geometry::{GeometryData, GeometryRecord};
 
@@ -4931,6 +5075,13 @@ fn execute_with_context(
     }
     if spec.name == "ExtractOriginalCaptives" {
         return extract_original_captives(doc, selection, &args);
+    }
+    if spec.name == "CageEdit"
+        && args
+            .first()
+            .is_some_and(|arg| arg.eq_ignore_ascii_case("point"))
+    {
+        return move_cage_point(doc, selection, &args);
     }
     if spec.name == "ReplaceBlock" {
         return replace_block::execute(doc, selection, &args);
@@ -5962,7 +6113,7 @@ fn execute_with_context(
             .ok_or("CageEdit Reuse needs a linked rest box and all eight cage control points.")?
     } else if cage_edit {
         use mantis_kernel::{
-            cage::{cage_bounds, cage_corners, CAGE_CORNERS},
+            cage::{cage_bounds, cage_corners},
             BBox, Vec3,
         };
         let bounds = selected.iter().try_fold(BBox::EMPTY, |bounds, &node| {
@@ -5982,19 +6133,8 @@ fn execute_with_context(
         let minimum = recipe.vector_node(&min, "cage rest minimum");
         let maximum = recipe.vector_node(&max, "cage rest maximum");
         let handles: [NodeId; 8] = std::array::from_fn(|index| {
-            let point = recipe.add("point_xyz");
-            let corner = format!("Cage corner {}", CAGE_CORNERS[index]);
-            recipe.param(point, "label", ParamValue::Text(corner));
-            recipe.param(point, "__preview", ParamValue::Bool(false));
             let Vec3 { x, y, z } = points[index];
-            for (port, (value, label)) in [x, y, z]
-                .into_iter()
-                .zip(["cage X", "cage Y", "cage Z"])
-                .enumerate()
-            {
-                recipe.number(point, port as u16, value, label);
-            }
-            point
+            recipe.cage_corner(index, [x, y, z])
         });
         [minimum, maximum]
             .into_iter()
@@ -11120,6 +11260,83 @@ BLOCK_RECORD
             let expected = mantis_kernel::Vec3::new(x, 1.0, z);
             assert!(points.iter().any(|point| point.distance(expected) < 1e-9));
         }
+    }
+
+    #[test]
+    fn cage_points_command_shows_corners_and_moves_shared_cage_geometry_in_one_edit() {
+        use crate::viewport::ViewportPanel;
+
+        let mut d = doc();
+        let line = run(&mut d, &BTreeSet::new(), "Line 0 0 0 2 2 2");
+        let first = run(&mut d, &line, "CageEdit 8 0 0 1");
+        let other = run(&mut d, &BTreeSet::new(), "Line 0 2 0 2 2 2");
+        let selected = first.union(&other).copied().collect();
+        let second = run(&mut d, &selected, "CageEdit Reuse");
+        d.evaluate();
+        let mut viewport = ViewportPanel::new();
+        viewport.rebuild_scene(&d, &first);
+        assert_eq!(
+            viewport
+                .control_points_command(&d, "CagePointsOn", &[], &first)
+                .unwrap(),
+            "Showing 8 cage control points."
+        );
+
+        let before = d.graph.clone();
+        assert_eq!(run(&mut d, &first, "CageEdit Point 8 2 2 3.5"), first);
+        assert_eq!(d.graph.edges, before.edges);
+        assert_eq!(d.graph.nodes.len(), before.nodes.len());
+        d.evaluate();
+        for id in first.union(&second) {
+            let bounds = d.last_eval.outputs[id][0].geometry_bounds(None).unwrap();
+            assert!((bounds.max.z - 3.5).abs() < 1e-9);
+        }
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, before);
+    }
+
+    #[test]
+    fn moving_a_cage_point_preserves_an_independent_use_of_its_coordinate() {
+        let mut d = doc();
+        let line = run(&mut d, &BTreeSet::new(), "Line 0 0 0 2 2 2");
+        let caged = run(&mut d, &line, "CageEdit 8 0 0 1");
+        let cage = *caged.first().unwrap();
+        let original = cage_corner_sources(&d.graph, cage).unwrap()[7];
+        let z = d
+            .graph
+            .edges
+            .iter()
+            .find(|edge| edge.to == (original.0, 2))
+            .unwrap()
+            .from;
+        let independent = new_node_id();
+        d.apply_ops(vec![
+            GraphOp::AddNode {
+                id: independent,
+                type_name: "point_xyz".into(),
+                pos: (0.0, 0.0),
+            },
+            GraphOp::Connect {
+                from: z,
+                to: (independent, 2),
+            },
+        ])
+        .unwrap();
+        d.evaluate();
+        let before = d.last_eval.outputs[&independent][0].clone();
+
+        run(&mut d, &caged, "CageEdit Point 8 0 2 3.5");
+        let replaced = cage_corner_sources(&d.graph, cage).unwrap()[7];
+        assert_ne!(replaced, original);
+        d.evaluate();
+        assert_eq!(d.last_eval.outputs[&independent][0], before);
+        assert_eq!(
+            d.last_eval.outputs[&replaced.0][0],
+            Value::Vector(mantis_kernel::Vec3::new(0.0, 2.0, 3.5))
+        );
+
+        run(&mut d, &caged, "CageEdit Point 8 1 2 3.5");
+        assert_eq!(cage_corner_sources(&d.graph, cage).unwrap()[7], replaced);
     }
 
     #[test]

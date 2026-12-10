@@ -7,10 +7,10 @@
 mod annotation;
 mod boundary_selection;
 mod construction_plane;
+mod control_grips;
 mod curvature_graph;
 mod curve_chain_selection;
 mod curve_ends;
-mod curve_grips;
 mod curve_snap;
 mod draft_angle;
 mod drawing;
@@ -28,9 +28,9 @@ mod transform_handles;
 use crate::commands::{MeasurementDimension, RevisionCloudPointOptions};
 use crate::state::Document;
 pub use construction_plane::{ConstructionPlanes, NamedConstructionPlanes};
+use control_grips::{ControlGrips, ControlMode};
 use curvature_graph::CurvatureGraph;
 use curve_ends::CurveEnds;
-use curve_grips::CurveGrips;
 use draft_angle::DraftAngle;
 pub(crate) use drawing::AngleSource;
 pub(crate) use drawing::CoordinateAxes;
@@ -1553,7 +1553,7 @@ pub struct ViewportPanel {
     draft_angle: Option<DraftAngle>,
     curvature_graph: Option<CurvatureGraph>,
     curve_ends: Option<CurveEnds>,
-    curve_grips: CurveGrips,
+    control_grips: ControlGrips,
     drawing: Drawing,
     transform_handles: TransformHandles,
     selection_bbox: BBox,
@@ -1586,7 +1586,7 @@ impl ViewportPanel {
             draft_angle: None,
             curvature_graph: None,
             curve_ends: None,
-            curve_grips: CurveGrips::default(),
+            control_grips: ControlGrips::default(),
             drawing: Drawing::default(),
             transform_handles: TransformHandles::default(),
             selection_bbox: BBox::EMPTY,
@@ -1617,7 +1617,7 @@ impl ViewportPanel {
         if let Some(ends) = &mut self.curve_ends {
             ends.refresh(&items);
         }
-        self.curve_grips.refresh(&items, selection);
+        self.control_grips.refresh(doc, &items, selection);
         self.selection_bbox = selection_bounds(&items, selection);
         let plane = self.construction_plane();
         self.drawing
@@ -1691,6 +1691,7 @@ impl ViewportPanel {
 
     pub fn control_points_command(
         &mut self,
+        doc: &Document,
         command: &str,
         options: &[&str],
         selection: &BTreeSet<NodeId>,
@@ -1699,12 +1700,19 @@ impl ViewportPanel {
             return Err(format!("{command} takes no arguments."));
         }
         if command == "PointsOff" {
-            self.curve_grips.cancel();
-            return Ok("Curve control points hidden.".into());
+            self.control_grips.cancel();
+            return Ok("Control points hidden.".into());
         }
+        let (mode, kind) = if command == "CagePointsOn" {
+            (ControlMode::Cage, "cage")
+        } else {
+            (ControlMode::Curve, "curve")
+        };
         self.cancel_drawing();
-        let count = self.curve_grips.start(&self.scene, selection)?;
-        Ok(format!("Showing {count} curve control points."))
+        let count = self
+            .control_grips
+            .start(mode, doc, &self.scene, selection)?;
+        Ok(format!("Showing {count} {kind} control points."))
     }
 
     pub fn change_object_visibility(
@@ -2454,12 +2462,12 @@ impl ViewportPanel {
             || self.layer_pick
             || self.construction_plane_face.is_some()
         {
-            self.curve_grips.cancel();
+            self.control_grips.cancel();
         }
         let can_cancel = zooming
             || self.construction_plane_face.is_some()
             || self.layer_pick
-            || ((self.drawing.tool != Tool::Select || self.curve_grips.enabled)
+            || ((self.drawing.tool != Tool::Select || self.control_grips.enabled())
                 && ui.ctx().memory(|memory| memory.focused().is_none()));
         if can_cancel
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
@@ -2470,8 +2478,8 @@ impl ViewportPanel {
                 self.construction_plane_face = None;
             } else if self.layer_pick {
                 self.layer_pick = false;
-            } else if self.curve_grips.enabled {
-                self.curve_grips.cancel();
+            } else if self.control_grips.enabled() {
+                self.control_grips.cancel();
             } else {
                 self.drawing.cancel();
             }
@@ -2496,14 +2504,15 @@ impl ViewportPanel {
             })
         };
         let drawing = self.drawing.tool != Tool::Select;
-        let (moving_control, control_edit) =
-            self.curve_grips.interact(ui, &response, &project, editable);
+        let (moving_control, control_edit) = self
+            .control_grips
+            .interact(ui, &response, &project, editable);
         let transform_frame = (editable
             && !zooming
             && face_selection.is_none()
             && !picking_layer
             && !drawing
-            && !self.curve_grips.enabled
+            && !self.control_grips.enabled()
             && self.drawing_settings.show_move_handles
             && !self.selection_bbox.is_empty())
         .then_some((self.selection_bbox, plane));
@@ -2701,8 +2710,8 @@ impl ViewportPanel {
         if let Some(ends) = &self.curve_ends {
             ends.paint(&painter, &ViewportProjection::new(&self.camera, rect));
         }
-        if self.curve_grips.enabled {
-            self.curve_grips
+        if self.control_grips.enabled() {
+            self.control_grips
                 .paint(&painter, &ViewportProjection::new(&self.camera, rect));
         }
         annotation::paint(
@@ -2727,8 +2736,8 @@ impl ViewportPanel {
                 CPLANE_FACE_HINT
             } else if self.layer_pick {
                 layers::PICK_LAYER_HINT
-            } else if self.curve_grips.enabled {
-                self.curve_grips.hint(editable)
+            } else if self.control_grips.enabled() {
+                self.control_grips.hint(editable)
             } else if self.drawing.tool != Tool::Select {
                 if response.hovered() && self.drawing.intersection_search_pending(drawing_settings) {
                     "Finding curve intersections · Esc cancel"
@@ -2938,7 +2947,7 @@ impl ViewportPanel {
         self.layer_pick = false;
         self.drawing.cancel();
         self.transform_handles.cancel();
-        self.curve_grips.cancel();
+        self.control_grips.cancel();
     }
 
     pub fn construction_plane(&self) -> Plane {

@@ -1,22 +1,34 @@
 use super::{SceneGeom, SceneItem, ViewportProjection};
+use crate::commands::cage_corner_sources;
+use crate::state::Document;
 use crate::viewport::drawing::Draw;
-use mantis_graph::NodeId;
+use mantis_graph::{NodeId, Value};
 use mantis_kernel::{Curve, Vec3};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
 #[derive(Default)]
-pub(super) struct CurveGrips {
-    pub enabled: bool,
+pub(super) struct ControlGrips {
+    mode: Option<ControlMode>,
     controls: Option<Controls>,
     drag: Option<GripDrag>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum ControlMode {
+    Curve,
+    Cage,
+}
+
+enum ControlTarget {
+    Curve(Arc<Curve>),
+    Cage,
+}
+
 struct Controls {
     node: NodeId,
-    curve: Arc<Curve>,
+    target: ControlTarget,
     vertices: Vec<Vec3>,
-    closed: bool,
 }
 
 struct GripDrag {
@@ -27,14 +39,20 @@ struct GripDrag {
     destination: Vec3,
 }
 
-impl CurveGrips {
+impl ControlGrips {
+    pub fn enabled(&self) -> bool {
+        self.mode.is_some()
+    }
+
     pub fn start(
         &mut self,
+        mode: ControlMode,
+        doc: &Document,
         scene: &[SceneItem],
         selection: &BTreeSet<NodeId>,
     ) -> Result<usize, String> {
-        self.enabled = true;
-        if let Err(error) = self.refresh_selection(scene, selection) {
+        self.mode = Some(mode);
+        if let Err(error) = self.refresh_selection(mode, doc, scene, selection) {
             self.cancel();
             return Err(error);
         }
@@ -44,8 +62,11 @@ impl CurveGrips {
             .map_or(0, |controls| controls.vertices.len()))
     }
 
-    pub fn refresh(&mut self, scene: &[SceneItem], selection: &BTreeSet<NodeId>) {
-        if self.enabled && self.refresh_selection(scene, selection).is_err() {
+    pub fn refresh(&mut self, doc: &Document, scene: &[SceneItem], selection: &BTreeSet<NodeId>) {
+        if self
+            .mode
+            .is_some_and(|mode| self.refresh_selection(mode, doc, scene, selection).is_err())
+        {
             self.controls = None;
             self.drag = None;
         }
@@ -56,40 +77,84 @@ impl CurveGrips {
     }
 
     pub fn hint(&self, editable: bool) -> &'static str {
-        if self.controls.is_none() {
-            "Select one unlocked curve · Esc hides control points"
-        } else if editable {
-            "Drag a control point in the current view · Esc hides control points"
-        } else {
-            "Curve control points · Esc hides control points"
+        match (&self.controls, self.mode, editable) {
+            (None, Some(ControlMode::Cage), _) => {
+                "Select one unlocked cage result · Esc hides control points"
+            }
+            (None, _, _) => "Select one unlocked curve · Esc hides control points",
+            (Some(_), _, true) => {
+                "Drag a control point in the current view · Esc hides control points"
+            }
+            (Some(_), Some(ControlMode::Cage), false) => {
+                "Cage control points · Esc hides control points"
+            }
+            (Some(_), _, false) => "Curve control points · Esc hides control points",
         }
     }
 
     fn refresh_selection(
         &mut self,
+        mode: ControlMode,
+        doc: &Document,
         scene: &[SceneItem],
         selection: &BTreeSet<NodeId>,
     ) -> Result<(), String> {
+        let message = match mode {
+            ControlMode::Curve => "Select one visible, unlocked curve.",
+            ControlMode::Cage => "Select one visible, unlocked CageEdit result.",
+        };
         let mut items = scene.iter().filter(|item| selection.contains(&item.node));
         let Some(item) = items.next().filter(|item| !item.locked) else {
-            return Err("Select one visible, unlocked curve.".into());
+            return Err(message.into());
         };
-        if selection.len() != 1 || items.next().is_some() {
-            return Err("Select one curve to edit its control points.".into());
+        if selection.len() != 1 {
+            return Err(message.into());
         }
-        let SceneGeom::Curve(curve) = &item.geom else {
-            return Err("Select a curve to display its control points.".into());
+        let (target, vertices) = match mode {
+            ControlMode::Curve => {
+                let SceneGeom::Curve(curve) = &item.geom else {
+                    return Err(message.into());
+                };
+                if items.next().is_some() {
+                    return Err(message.into());
+                }
+                if self.controls.as_ref().is_some_and(|controls| {
+                    controls.node == item.node && matches!(&controls.target, ControlTarget::Curve(current) if Arc::ptr_eq(curve, current))
+                }) {
+                    return Ok(());
+                }
+                (
+                    ControlTarget::Curve(Arc::clone(curve)),
+                    curve.editable_control_vertices()?,
+                )
+            }
+            ControlMode::Cage => {
+                let sources = cage_corner_sources(doc.display_graph(), item.node).ok_or(message)?;
+                let vertices = sources
+                    .into_iter()
+                    .map(|(source, port)| {
+                        let point = doc.last_eval.outputs.get(&source)?.get(usize::from(port))?;
+                        match point {
+                            Value::Vector(point) if point.is_finite() => Some(*point),
+                            _ => None,
+                        }
+                    })
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or("The cage needs eight evaluated control points.")?;
+                if self.controls.as_ref().is_some_and(|controls| {
+                    controls.node == item.node
+                        && matches!(controls.target, ControlTarget::Cage)
+                        && controls.vertices == vertices
+                }) {
+                    return Ok(());
+                }
+                (ControlTarget::Cage, vertices)
+            }
         };
-        if self.controls.as_ref().is_some_and(|controls| {
-            controls.node == item.node && Arc::ptr_eq(curve, &controls.curve)
-        }) {
-            return Ok(());
-        }
         self.controls = Some(Controls {
             node: item.node,
-            curve: Arc::clone(curve),
-            vertices: curve.editable_control_vertices()?,
-            closed: curve.is_closed(),
+            target,
+            vertices,
         });
         self.drag = None;
         Ok(())
@@ -133,10 +198,20 @@ impl CurveGrips {
             }
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
             if response.drag_stopped_by(primary) {
-                let action = (drag.destination != drag.original).then(|| Draw::MoveControlPoint {
-                    sources: BTreeSet::from([controls.node]),
-                    index: drag.index,
-                    position: drag.destination,
+                let action = (drag.destination != drag.original).then(|| {
+                    let sources = BTreeSet::from([controls.node]);
+                    match &controls.target {
+                        ControlTarget::Curve(_) => Draw::MoveControlPoint {
+                            sources,
+                            index: drag.index,
+                            position: drag.destination,
+                        },
+                        ControlTarget::Cage => Draw::MoveCagePoint {
+                            sources,
+                            index: drag.index,
+                            position: drag.destination,
+                        },
+                    }
                 });
                 self.drag = None;
                 return (true, action);
@@ -175,13 +250,27 @@ impl CurveGrips {
                 )
             })
             .collect::<Vec<_>>();
-        let edges = pixels
-            .iter()
-            .zip(pixels.iter().cycle().skip(1))
-            .take(pixels.len() - usize::from(!controls.closed));
-        for ((a, _), (b, _)) in edges {
+        let draw_edge = |(left, right): (usize, usize)| {
+            let (a, _) = pixels[left];
+            let (b, _) = pixels[right];
             if let (Some(a), Some(b)) = (a, b) {
-                painter.line_segment([*a, *b], egui::Stroke::new(1.0, marker.gamma_multiply(0.7)));
+                painter.line_segment([a, b], egui::Stroke::new(1.0, marker.gamma_multiply(0.7)));
+            }
+        };
+        match &controls.target {
+            ControlTarget::Curve(curve) => {
+                let count = pixels.len();
+                (0..count - usize::from(!curve.is_closed()))
+                    .map(|i| (i, (i + 1) % count))
+                    .for_each(draw_edge);
+            }
+            ControlTarget::Cage => {
+                for axis in [1, 2, 4] {
+                    (0..8)
+                        .filter(|index| index & axis == 0)
+                        .map(|index| (index, index | axis))
+                        .for_each(&draw_edge);
+                }
             }
         }
         for (position, color) in pixels {
