@@ -1,6 +1,7 @@
 use crate::{
+    curve_deform::{deform_curve_polyline, in_section},
     mesh_deform::{deform_mesh, validate_mesh},
-    Curve, Mesh, Plane, Vec3,
+    Curve, Mat4, Mesh, Plane, Vec3,
 };
 use std::f64::consts::{PI, TAU};
 
@@ -179,6 +180,43 @@ pub fn bend_line(
     })
 }
 
+/// Bend an editable curve around the spine, preserving rigid cross-section profiles.
+pub fn bend_curve(
+    curve: &Curve,
+    start: Vec3,
+    end: Vec3,
+    reference: Vec3,
+    angle: f64,
+) -> Result<Curve, String> {
+    if let Curve::Line { a, b } = curve {
+        return bend_line(*a, *b, start, end, reference, angle);
+    }
+    let spine = BendSpine::new(start, end, reference, angle)?;
+    if angle == 0.0 {
+        return Ok(curve.clone());
+    }
+    let sampled = deform_curve_polyline(
+        curve,
+        "Bend",
+        |point| spine.phase(point),
+        |point, phase| spine.point(point, phase),
+    )?;
+    let first = curve.point_at(0.0);
+    let relative = first - start;
+    let anchor = start + spine.axis * relative.dot(spine.axis);
+    if !in_section(
+        curve,
+        &|point| (angle * (point - anchor).dot(spine.axis) / spine.length).abs() <= 1e-12,
+        &|axis, radius| (angle * axis.dot(spine.axis) * radius / spine.length).abs() <= 1e-12,
+    ) {
+        return Ok(sampled);
+    }
+    let phase = spine.phase(first)?;
+    let offset = spine.point(anchor, phase) - anchor;
+    let transform = Mat4::translation(offset) * Mat4::rotation_axis(anchor, spine.binormal, phase);
+    Ok(curve.transformed(&transform))
+}
+
 fn sinc(angle: f64) -> f64 {
     if angle == 0.0 {
         1.0
@@ -191,6 +229,56 @@ fn sinc(angle: f64) -> f64 {
 mod tests {
     use super::*;
     use crate::{solid::check_mesh_topology, Plane};
+
+    #[test]
+    fn bend_rotates_a_cross_section_circle_as_an_analytic_circle() {
+        let start = Vec3::ZERO;
+        let end = Vec3::Z * 4.0;
+        let source = Curve::Circle {
+            plane: Plane::world_xy_at(Vec3::Z * 2.0),
+            radius: 0.25,
+        };
+        let bent = bend_curve(&source, start, end, Vec3::X, PI / 2.0).unwrap();
+        let Curve::Circle { plane, radius } = bent else {
+            panic!("a cross-section circle should stay circular");
+        };
+        let spine_radius = 8.0 / PI;
+        let fraction = std::f64::consts::FRAC_1_SQRT_2;
+        let center = Vec3::new(
+            spine_radius * (1.0 - fraction),
+            0.0,
+            spine_radius * fraction,
+        );
+        assert!(plane.origin.distance(center) < 1e-9);
+        assert!(plane.normal().distance(Vec3::new(fraction, 0.0, fraction)) < 1e-9);
+        assert!((radius - 0.25).abs() < 1e-9);
+    }
+
+    #[test]
+    fn bend_samples_a_curve_that_crosses_sections_and_preserves_closure() {
+        let start = Vec3::ZERO;
+        let end = Vec3::Z * 4.0;
+        let source = Curve::Circle {
+            plane: Plane {
+                origin: Vec3::Z * 2.0,
+                x_axis: Vec3::Z,
+                y_axis: Vec3::Y,
+            },
+            radius: 0.5,
+        };
+        let spine = BendSpine::new(start, end, Vec3::X, PI / 2.0).unwrap();
+        let bent = bend_curve(&source, start, end, Vec3::X, PI / 2.0).unwrap();
+        let Curve::Polyline { points, closed } = bent else {
+            panic!("a curve that crosses sections should be sampled");
+        };
+        assert!(closed && points.len() >= 128);
+        for t in [0.0, 0.25, 0.5, 0.75] {
+            let point = source.point_at(t);
+            let expected = spine.point(point, spine.phase(point).unwrap());
+            assert!(points.iter().any(|actual| actual.distance(expected) < 1e-9));
+        }
+        assert!(points[0].distance(*points.last().unwrap()) > 1e-9);
+    }
 
     #[test]
     fn bends_axial_lines_into_exact_arcs_with_the_correct_direction() {

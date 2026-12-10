@@ -633,7 +633,7 @@ const COMMANDS: &[CommandSpec] = &[
         name: "Bend",
         component: "bend_geometry",
         example: "Bend 0 0 0 0 0 10 1 0 0 45",
-        help: "Bend selected meshes or straight lines along a circular spine. Enter the start, end and side points as XYZ triples, then the angle in degrees. Add Copy to retain the originals.",
+        help: "Bend selected meshes or curves along a circular spine. Enter the start, end and side points as XYZ triples, then the angle in degrees. Add Copy to retain the originals.",
     },
     CommandSpec {
         name: "Scale",

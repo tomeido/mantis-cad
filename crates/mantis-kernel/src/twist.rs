@@ -1,12 +1,10 @@
+use crate::curve_deform::{deform_curve_polyline, in_section};
 use crate::mesh_deform::{deform_mesh, validate_mesh};
 use crate::{Curve, Mat4, Mesh, Vec3};
 use std::f64::consts::PI;
 
 const MAX_TWIST_STEP: f64 = PI / 12.0;
-const MAX_CURVE_POINTS: usize = 65_536;
 const MESH_LIMIT: &str = "Twist exceeds the mesh size limit. Use a longer axis or smaller angle.";
-const CURVE_LIMIT: &str =
-    "Twist exceeds the curve sampling limit. Use a longer axis or smaller angle.";
 
 struct TwistAxis {
     start: Vec3,
@@ -48,84 +46,13 @@ impl TwistAxis {
     }
 
     fn has_constant_rotation(&self, curve: &Curve, rotation: f64) -> bool {
-        let same = |point| (self.rotation(point) - rotation).abs() <= 1e-12;
-        match curve {
-            Curve::Line { a, b } => same(*a) && same(*b),
-            Curve::Polyline { points, .. } => points.iter().copied().all(same),
-            Curve::Circle { plane, radius } | Curve::Arc { plane, radius, .. } => {
-                same(plane.origin)
-                    && [plane.x_axis, plane.y_axis].iter().all(|axis| {
-                        (self.angle * axis.dot(self.direction) * radius / self.length).abs()
-                            <= 1e-12
-                    })
-            }
-            Curve::Nurbs(spline) => spline.control_points.iter().copied().all(same),
-            Curve::PolyCurve(curve) => curve
-                .segments()
-                .iter()
-                .all(|segment| self.has_constant_rotation(segment, rotation)),
-        }
-    }
-
-    fn sample_curve(&self, curve: &Curve, output: &mut Vec<Vec3>) -> Result<(), String> {
-        match curve {
-            Curve::Line { a, b } => self.sample_interval(|t| a.lerp(*b, t), output),
-            Curve::Polyline { points, closed } => {
-                let pairs = points.iter().zip(points.iter().cycle().skip(1));
-                for (a, b) in pairs.take(points.len().saturating_sub(usize::from(!*closed))) {
-                    self.sample_interval(|t| a.lerp(*b, t), output)?;
-                }
-                Ok(())
-            }
-            Curve::PolyCurve(curve) => {
-                for segment in curve.segments() {
-                    self.sample_curve(segment, output)?;
-                }
-                Ok(())
-            }
-            _ => {
-                let mut parameters: Vec<_> = (0..=128).map(|i| f64::from(i) / 128.0).collect();
-                if let Curve::Nurbs(spline) = curve {
-                    let first = spline.knots[spline.degree];
-                    let last = spline.knots[spline.control_points.len()];
-                    parameters.extend(
-                        spline
-                            .knots
-                            .iter()
-                            .copied()
-                            .filter(|k| first < *k && *k < last)
-                            .map(|k| (k - first) / (last - first)),
-                    );
-                    parameters.sort_by(f64::total_cmp);
-                    parameters.dedup();
-                }
-                for pair in parameters.windows(2) {
-                    self.sample_interval(
-                        |t| curve.point_at(pair[0] + t * (pair[1] - pair[0])),
-                        output,
-                    )?;
-                }
-                Ok(())
-            }
-        }
-    }
-
-    fn sample_interval(
-        &self,
-        point_at: impl Fn(f64) -> Vec3,
-        output: &mut Vec<Vec3>,
-    ) -> Result<(), String> {
-        let span = (self.rotation(point_at(1.0)) - self.rotation(point_at(0.0))).abs();
-        let count = (span / MAX_TWIST_STEP).ceil().max(1.0);
-        if !span.is_finite() || count >= (MAX_CURVE_POINTS - output.len()) as f64 {
-            return Err(CURVE_LIMIT.into());
-        }
-        let count = count as usize;
-        for i in 0..count {
-            let point = point_at(i as f64 / count as f64);
-            output.push(self.rotate(point, self.rotation(point)));
-        }
-        Ok(())
+        in_section(
+            curve,
+            &|point| (self.rotation(point) - rotation).abs() <= 1e-12,
+            &|axis, radius| {
+                (self.angle * axis.dot(self.direction) * radius / self.length).abs() <= 1e-12
+            },
+        )
     }
 }
 
@@ -140,17 +67,12 @@ pub fn twist_curve(curve: &Curve, start: Vec3, end: Vec3, angle: f64) -> Result<
     if rotation.is_finite() && axis.has_constant_rotation(curve, rotation) {
         return Ok(curve.transformed(&Mat4::rotation_axis(start, axis.direction, rotation)));
     }
-    let closed = curve.is_closed();
-    let mut points = Vec::new();
-    axis.sample_curve(curve, &mut points)?;
-    if !closed {
-        let end = curve.point_at(1.0);
-        points.push(axis.rotate(end, axis.rotation(end)));
-    }
-    if points.len() < 2 || points.iter().any(|point| !point.is_finite()) {
-        return Err("Twist needs a curve with finite points.".into());
-    }
-    Ok(Curve::Polyline { points, closed })
+    deform_curve_polyline(
+        curve,
+        "Twist",
+        |point| Ok(axis.rotation(point)),
+        |point, rotation| axis.rotate(point, rotation),
+    )
 }
 
 /// Twist a mesh around a straight axis, applying `angle` at `start` and zero
