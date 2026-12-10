@@ -224,6 +224,10 @@ fn endpoint_targets(items: &[SceneItem]) -> Vec<SnapTarget> {
         match &item.geom {
             SceneGeom::Point(point) => add(*point),
             SceneGeom::AnnotationDot(dot) => add(dot.anchor),
+            SceneGeom::AlignedDimension(dimension) => {
+                add(dimension.start);
+                add(dimension.end);
+            }
             SceneGeom::Curve(curve) => visit_endpoints(curve, &mut add),
             SceneGeom::Mesh(_) => {}
         }

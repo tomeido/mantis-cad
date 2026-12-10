@@ -1,7 +1,7 @@
 use super::intersection_snaps::IntersectionSnaps;
 use super::snapping::{self, Snap, SnapTarget, SNAP_DISTANCE};
-use super::{selection_bounds, DrawingSettings, SceneItem, ViewportProjection};
-use mantis_graph::NodeId;
+use super::{annotation, selection_bounds, DrawingSettings, SceneItem, ViewportProjection};
+use mantis_graph::{AlignedDimension, NodeId};
 use mantis_kernel::{Curve, KnotSpacing, Mat4, Plane, Vec3};
 use std::collections::BTreeSet;
 
@@ -72,6 +72,7 @@ pub(super) enum Tool {
     Rectangle,
     Circle,
     InterpCrv,
+    AlignedDimension,
     Move,
     Copy,
     Rotate,
@@ -107,6 +108,7 @@ impl Tool {
 pub enum Draw {
     Point(Vec3),
     Line(Vec3, Vec3),
+    AlignedDimension(AlignedDimension),
     Polyline(Vec<Vec3>, bool),
     InterpolatedCurve(Vec<Vec3>, bool),
     Translation {
@@ -187,6 +189,13 @@ impl Draw {
                 format!("SetControlPoint {} {x} {y} {z}", index + 1)
             }
             Self::Line(a, b) => format!("Line {} {} {} {} {} {}", a.x, a.y, a.z, b.x, b.y, b.z),
+            Self::AlignedDimension(dimension) => {
+                let mut command = String::from("DimAligned");
+                for Vec3 { x, y, z } in [dimension.start, dimension.end, dimension.placement] {
+                    let _ = write!(command, " {x} {y} {z}");
+                }
+                command
+            }
             Self::Polyline(ref points, closed) | Self::InterpolatedCurve(ref points, closed) => {
                 let mut command = String::from(match self {
                     Self::Polyline(..) => "Polyline",
@@ -326,7 +335,7 @@ impl Drawing {
         plane: Plane,
         settings: &mut DrawingSettings,
     ) {
-        if self.tool.transforms_objects() && !editable {
+        if !editable && (self.tool.transforms_objects() || self.tool == Tool::AlignedDimension) {
             self.cancel();
         }
         let can_transform = editable && items.iter().any(|item| selection.contains(&item.node));
@@ -340,6 +349,7 @@ impl Drawing {
             Tool::Rectangle => "Rectangle",
             Tool::Circle => "Circle",
             Tool::InterpCrv => "InterpCrv",
+            Tool::AlignedDimension => "DimAligned",
             Tool::Move => "Move",
             Tool::Copy => "Copy",
             Tool::Rotate => "Rotate",
@@ -358,6 +368,9 @@ impl Drawing {
                 ui.selectable_value(&mut self.tool, Tool::Rectangle, "Rectangle");
                 ui.selectable_value(&mut self.tool, Tool::Circle, "Circle");
                 ui.selectable_value(&mut self.tool, Tool::InterpCrv, "InterpCrv");
+                ui.add_enabled_ui(editable, |ui| {
+                    ui.selectable_value(&mut self.tool, Tool::AlignedDimension, "DimAligned");
+                });
                 ui.add_enabled_ui(can_transform, |ui| {
                     ui.selectable_value(&mut self.tool, Tool::Move, "Move");
                     ui.selectable_value(&mut self.tool, Tool::Copy, "Copy");
@@ -559,6 +572,13 @@ impl Drawing {
             (Tool::Point, _) => "Click a point · Esc cancel",
             (Tool::Line, true) => "Click the line start · Esc cancel",
             (Tool::Line, false) => "Click the line end · Esc cancel",
+            (Tool::AlignedDimension, true) => "Click the first measured point · Esc cancel",
+            (Tool::AlignedDimension, false) if self.points.len() == 1 => {
+                "Click the second measured point · Esc cancel"
+            }
+            (Tool::AlignedDimension, false) => {
+                "Click where the dimension line belongs · Esc cancel"
+            }
             (Tool::Rectangle, true) => "Click the first corner · Esc cancel",
             (Tool::Rectangle, false) => "Click the opposite corner · Esc cancel",
             (Tool::Circle, true) => "Click the center · Esc cancel",
@@ -658,6 +678,16 @@ impl Drawing {
                     return Err("Choose a different line endpoint.");
                 }
                 Draw::Line(start, point)
+            }
+            (Tool::AlignedDimension, Some(start)) => {
+                let Some(&end) = self.points.get(1) else {
+                    if point.distance(start) <= 1e-9 {
+                        return Err("Choose a different second measured point.");
+                    }
+                    self.points.push(point);
+                    return Ok(None);
+                };
+                Draw::AlignedDimension(AlignedDimension::new(start, end, point)?)
             }
             (Tool::Move | Tool::Copy, Some(start)) => {
                 let displacement = point - start;
@@ -954,7 +984,13 @@ impl Drawing {
             );
         }
         let start = self.points.first().copied();
+        if let (Tool::AlignedDimension, [start, end]) = (self.tool, self.points.as_slice()) {
+            if let Ok(dimension) = AlignedDimension::new(*start, *end, point) {
+                annotation::paint_dimension(dimension, project, painter, color);
+            }
+        }
         let points: Vec<Vec3> = match (self.tool, start) {
+            (Tool::AlignedDimension, Some(start)) if self.points.len() == 1 => vec![start, point],
             (Tool::Mirror, Some(start)) => {
                 vec![start, start + planar_offset(start, point, plane.normal())]
             }

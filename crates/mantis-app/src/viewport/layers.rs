@@ -163,7 +163,11 @@ fn check_new_name(graph: &Graph, label: &str, except: Option<NodeId>) -> Result<
 
 pub(crate) fn contains_geometry(value: &Value, depth: usize) -> bool {
     match value {
-        Value::Mesh(_) | Value::Curve(_) | Value::Vector(_) | Value::AnnotationDot(_) => true,
+        Value::Mesh(_)
+        | Value::Curve(_)
+        | Value::Vector(_)
+        | Value::AnnotationDot(_)
+        | Value::AlignedDimension(_) => true,
         Value::List(items) if depth < 8 => {
             items.iter().any(|item| contains_geometry(item, depth + 1))
         }

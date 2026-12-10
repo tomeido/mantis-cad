@@ -1,5 +1,6 @@
-use super::{SceneGeom, SceneItem, ViewportProjection};
-use mantis_graph::NodeId;
+use super::{clip_segment_depth, screen_segment_hit, SceneGeom, SceneItem, ViewportProjection};
+use mantis_graph::{AlignedDimension, NodeId};
+use mantis_kernel::Vec3;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -11,22 +12,80 @@ fn label(
     projection: &ViewportProjection,
     painter: &egui::Painter,
 ) -> Option<(egui::Rect, Arc<egui::Galley>)> {
-    let SceneGeom::AnnotationDot(dot) = &item.geom else {
-        return None;
+    let (anchor, text) = match &item.geom {
+        SceneGeom::AnnotationDot(dot) => (projection.point(dot.anchor)?, dot.text.to_string()),
+        SceneGeom::AlignedDimension(dimension) => {
+            let [first, second] = dimension.extension_ends();
+            let midpoint = projection.point(first + (second - first) * 0.5)?;
+            let offset =
+                project_segment(projection, [first, second]).map_or(egui::Vec2::ZERO, |[a, b]| {
+                    let normal = (b - a).rot90().normalized();
+                    if normal.y > 0.0 {
+                        -normal
+                    } else {
+                        normal
+                    }
+                });
+            (
+                midpoint + offset * 16.0,
+                format!("{:.3}", dimension.length()),
+            )
+        }
+        _ => return None,
     };
-    let anchor = projection.point(dot.anchor)?;
     if !projection.rect.contains(anchor) {
         return None;
     }
     let wrap_width = (projection.rect.width() - PADDING.x * 2.0).clamp(1.0, 240.0);
     let text = painter.layout(
-        dot.text.to_string(),
+        text,
         egui::FontId::proportional(14.0),
         TEXT_COLOR,
         wrap_width,
     );
     let bounds = egui::Rect::from_center_size(anchor, text.size() + PADDING * 2.0);
     Some((bounds, text))
+}
+
+fn project_segment(
+    projection: &ViewportProjection,
+    [start, end]: [Vec3; 2],
+) -> Option<[egui::Pos2; 2]> {
+    let [start, end] = clip_segment_depth(start, end, projection.eye, projection.forward)?;
+    Some([projection.point(start)?, projection.point(end)?])
+}
+
+pub(super) fn paint_dimension(
+    dimension: AlignedDimension,
+    projection: &ViewportProjection,
+    painter: &egui::Painter,
+    color: egui::Color32,
+) {
+    let stroke = egui::Stroke::new(1.25, color);
+    for line in dimension.segments() {
+        if let Some(screen) = project_segment(projection, line) {
+            painter.line_segment(screen, stroke);
+        }
+    }
+    let [first, second] = dimension.extension_ends();
+    let (Some(a), Some(b)) = (projection.point(first), projection.point(second)) else {
+        return;
+    };
+    let distance = a.distance(b);
+    if distance < 10.0 {
+        return;
+    }
+    for [tip, other] in [[a, b], [b, a]] {
+        let direction = (other - tip) / distance;
+        let size = (distance * 0.24).min(8.0);
+        let base = tip + direction * size;
+        let wing = direction.rot90() * (size * 0.38);
+        painter.add(egui::Shape::convex_polygon(
+            vec![tip, base + wing, base - wing],
+            color,
+            egui::Stroke::NONE,
+        ));
+    }
 }
 
 pub(super) fn pick(
@@ -43,8 +102,18 @@ pub(super) fn pick(
         .rev()
         .filter(|item| !item.locked)
         .find_map(|item| {
-            let (bounds, _) = label(item, projection, painter)?;
-            bounds.contains(pointer).then_some(item.node)
+            if label(item, projection, painter).is_some_and(|(bounds, _)| bounds.contains(pointer))
+            {
+                return Some(item.node);
+            }
+            if let SceneGeom::AlignedDimension(dimension) = item.geom {
+                return dimension
+                    .segments()
+                    .into_iter()
+                    .any(|[a, b]| screen_segment_hit(projection, pointer, a, b, 5.0).is_some())
+                    .then_some(item.node);
+            }
+            None
         })
 }
 
@@ -55,13 +124,18 @@ pub(super) fn paint(
     selection: &BTreeSet<NodeId>,
 ) {
     for item in items {
-        let Some((bounds, text)) = label(item, projection, painter) else {
-            continue;
-        };
         let border = if !item.locked && selection.contains(&item.node) {
             egui::Color32::from_rgb(232, 150, 60)
+        } else if matches!(item.geom, SceneGeom::AlignedDimension(_)) {
+            egui::Color32::from_rgb(174, 205, 255)
         } else {
             egui::Color32::from_rgb(110, 124, 141)
+        };
+        if let SceneGeom::AlignedDimension(dimension) = item.geom {
+            paint_dimension(dimension, projection, painter, border);
+        }
+        let Some((bounds, text)) = label(item, projection, painter) else {
+            continue;
         };
         painter.rect_filled(bounds, 5.0, egui::Color32::from_rgb(33, 41, 52));
         painter.rect_stroke(
@@ -116,6 +190,38 @@ mod tests {
             item.locked = true;
             assert_eq!(
                 pick(std::slice::from_ref(&item), &zoomed, &painter, edge),
+                None
+            );
+        });
+    }
+
+    #[test]
+    fn aligned_dimension_picks_extension_and_dimension_lines() {
+        let dimension = AlignedDimension::new(Vec3::ZERO, Vec3::X * 4.0, Vec3::Y * 2.0).unwrap();
+        let item = SceneItem {
+            node: NodeId(2),
+            geom: SceneGeom::AlignedDimension(dimension),
+            locked: false,
+        };
+        let camera = Camera {
+            view: CameraView::Top,
+            ..Camera::default()
+        };
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let projection = ViewportProjection::new(&camera, rect);
+        let context = egui::Context::default();
+        let _ = context.run(egui::RawInput::default(), |context| {
+            let painter = context.layer_painter(egui::LayerId::background());
+            for point in [Vec3::Y, Vec3::new(2.0, 2.0, 0.0)] {
+                let screen = projection.point(point).unwrap();
+                assert_eq!(
+                    pick(std::slice::from_ref(&item), &projection, &painter, screen),
+                    Some(item.node)
+                );
+            }
+            let screen = projection.point(Vec3::new(2.0, 1.0, 0.0)).unwrap();
+            assert_eq!(
+                pick(std::slice::from_ref(&item), &projection, &painter, screen),
                 None
             );
         });

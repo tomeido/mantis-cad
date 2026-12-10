@@ -63,6 +63,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Change the text of the selected annotation dot.",
     },
     CommandSpec {
+        name: "DimAligned",
+        component: "aligned_dimension",
+        example: "DimAligned 0 0 0 3 4 0 0 4 0",
+        help: "Measure between two points. Use three XYZ points or pick the points and the line position.",
+    },
+    CommandSpec {
         name: "Line",
         component: "line",
         example: "Line 0 0 0 10 0 0",
@@ -1136,6 +1142,12 @@ impl CommandPalette {
         }
         if run && self.open {
             let result = match parse(&self.input) {
+                Ok((spec, options)) if spec.name == "DimAligned" && options.is_empty() => viewport
+                    .start_aligned_dimension(doc.editable())
+                    .map(|message| CommandResult {
+                        selection: selection.clone(),
+                        message,
+                    }),
                 Ok((spec, options)) if spec.name == "Layer" => viewport
                     .layer_command(doc, selection, &options)
                     .map(|(selection, message)| CommandResult { selection, message }),
@@ -1617,7 +1629,7 @@ pub fn visible_dxf(
         let geometry = match item.geom {
             SceneGeom::Curve(curve) => DxfGeometry::Curve((*curve).clone()),
             SceneGeom::Point(point) => DxfGeometry::Point(point),
-            SceneGeom::Mesh(_) | SceneGeom::AnnotationDot(_) => {
+            SceneGeom::Mesh(_) | SceneGeom::AnnotationDot(_) | SceneGeom::AlignedDimension(_) => {
                 omitted += 1;
                 continue;
             }
@@ -2550,6 +2562,49 @@ fn execute_with_context(
     let (spec, mut args) = parse(input)?;
     if matches!(spec.name, "Dot" | "SetDotText") {
         return execute_annotation_dot(doc, selection, input, spec.name, layer);
+    }
+    if spec.name == "DimAligned" {
+        let coordinates = args
+            .iter()
+            .map(|coordinate| {
+                coordinate
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|value| value.abs() <= 1e9)
+                    .ok_or("Dimension coordinates must be finite and within ±1,000,000,000.")
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let [ax, ay, az, bx, by, bz, px, py, pz] = coordinates.as_slice() else {
+            return Err("Use DimAligned followed by the XYZ coordinates of two points and the dimension line position.".into());
+        };
+        use mantis_kernel::Vec3;
+        mantis_graph::AlignedDimension::new(
+            Vec3::new(*ax, *ay, *az),
+            Vec3::new(*bx, *by, *bz),
+            Vec3::new(*px, *py, *pz),
+        )?;
+        let mut recipe = Recipe::default();
+        let dimension = recipe.add("aligned_dimension");
+        for (port, (point, label)) in coordinates
+            .chunks_exact(3)
+            .zip(["Start", "End", "Dimension line"])
+            .enumerate()
+        {
+            recipe.vector(dimension, port as u16, point, label);
+        }
+        if let Some(layer) = layer {
+            recipe.param(
+                dimension,
+                crate::viewport::layers::LAYER_MEMBERSHIP,
+                ParamValue::Text(layer.to_hex()),
+            );
+        }
+        recipe.layout(doc);
+        doc.apply_ops(recipe.ops)?;
+        return Ok(CommandResult {
+            selection: BTreeSet::from([dimension]),
+            message: "Placed aligned dimension.".into(),
+        });
     }
     if matches!(spec.name, "Block" | "Insert") {
         return execute_named_block(doc, selection, spec.name, &args, layer);
@@ -4495,6 +4550,38 @@ mod tests {
         assert_eq!(
             first(&mut document, &edited),
             expected(moved_anchor, "Only the copy")
+        );
+    }
+
+    #[test]
+    fn aligned_dimensions_measure_in_3d_and_update_after_scaling() {
+        let mut document = doc();
+        let empty = BTreeSet::new();
+        for input in [
+            "DimAligned 0 0 0 0 0 0 0 0 1",
+            "DimAligned 0 0 0 0 0 1 0 0 2",
+        ] {
+            assert!(execute(&mut document, &empty, input).is_err());
+        }
+        assert!(document.graph.nodes.is_empty());
+        let original = run(&mut document, &empty, "DimAligned 1 2 3 4 6 3 1 2 5");
+        let Value::AlignedDimension(dimension) = first(&mut document, &original) else {
+            panic!("expected aligned dimension");
+        };
+        assert_eq!(dimension.length(), 5.0);
+        assert_eq!(
+            dimension.extension_ends(),
+            [Vec3::new(1.0, 2.0, 5.0), Vec3::new(4.0, 6.0, 5.0)]
+        );
+        let scaled = run(&mut document, &original, "Scale 2");
+        let Value::AlignedDimension(scaled_dimension) = first(&mut document, &scaled) else {
+            panic!("expected scaled dimension");
+        };
+        assert_eq!(scaled_dimension.length(), 10.0);
+        document.undo_pending().unwrap();
+        assert_eq!(
+            first(&mut document, &original),
+            Value::AlignedDimension(dimension)
         );
     }
 
