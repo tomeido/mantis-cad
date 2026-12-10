@@ -81,19 +81,33 @@ pub fn mesh_border(mesh: &Mesh, tolerance: f64) -> Result<Vec<Curve>, String> {
 pub fn mesh_wireframe(mesh: &Mesh, all_edges: bool, tolerance: f64) -> Result<Vec<Curve>, String> {
     tolerance_valid(tolerance)?;
     let mesh = welded_mesh(mesh, tolerance, false, MAX_TRIANGLES)?;
+    Ok(feature_segments(&mesh, all_edges, None)
+        .into_iter()
+        .map(|[a, b]| Curve::Line { a, b })
+        .collect())
+}
+
+pub(super) fn feature_segments(
+    mesh: &Mesh,
+    all_edges: bool,
+    direction: Option<Vec3>,
+) -> Vec<[Vec3; 2]> {
     let smooth_dot = 1.0_f64.to_radians().cos();
-    Ok(index_edges(&mesh)
+    index_edges(mesh)
         .into_iter()
         .filter(|(_, uses)| {
+            let dot = uses.first_normal.dot(uses.second_normal);
             all_edges
                 || uses.faces != 2
-                || uses.first_normal.dot(uses.second_normal).abs() < smooth_dot
+                || dot.abs() < smooth_dot
+                || direction.is_some_and(|direction| {
+                    let first = uses.first_normal.dot(direction);
+                    let second = uses.second_normal.dot(direction) * dot.signum();
+                    first * second < -1e-20
+                })
         })
-        .map(|((a, b), _)| Curve::Line {
-            a: mesh.positions[a as usize],
-            b: mesh.positions[b as usize],
-        })
-        .collect())
+        .map(|((a, b), _)| [mesh.positions[a as usize], mesh.positions[b as usize]])
+        .collect()
 }
 
 #[cfg(test)]

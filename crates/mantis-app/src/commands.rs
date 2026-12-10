@@ -502,6 +502,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Create curves from mesh borders and creases. Add all to include triangulation edges.",
     },
     CommandSpec {
+        name: "Make2D",
+        component: "mesh_make_2d",
+        example: "Make2D 10 0 World",
+        help: "Draw selected meshes as visible orthographic curves on world XY. Optional drawing offset X Y; choose World or CPlane for the view.",
+    },
+    CommandSpec {
         name: "Section",
         component: "mesh_section",
         example: "Section 1 z",
@@ -2234,6 +2240,35 @@ impl Recipe {
         }
         self.wire(id, to, port);
     }
+    fn frame(&mut self, plane: mantis_kernel::Plane) -> NodeId {
+        let frame = self.add("plane_axes");
+        for (port, (point, label)) in [plane.origin, plane.x_axis, plane.y_axis]
+            .into_iter()
+            .zip(["CPlane origin", "CPlane X direction", "CPlane Y direction"])
+            .enumerate()
+        {
+            self.vector(frame, port as u16, &[point.x, point.y, point.z], label);
+        }
+        self.param(frame, "__preview", ParamValue::Bool(false));
+        frame
+    }
+    fn evaluate(
+        &self,
+        doc: &Document,
+        command: &str,
+    ) -> Result<(mantis_graph::Graph, mantis_graph::EvalOutput), String> {
+        let mut trial = doc.graph.clone();
+        trial
+            .apply_all(&self.ops)
+            .map_err(|(index, error)| format!("{command} operation {index}: {error}"))?;
+        let evaluated = Evaluator::new().evaluate(&trial, &doc.registry);
+        for id in &self.added {
+            if let Some(error) = evaluated.errors.get(id) {
+                return Err(format!("{command}: {error}"));
+            }
+        }
+        Ok((trial, evaluated))
+    }
     fn coordinate_points(&mut self, coordinates: &[f64]) -> NodeId {
         let points: Vec<_> = coordinates
             .chunks_exact(3)
@@ -2603,16 +2638,7 @@ fn execute_named_block(
         recipe.number(instance, 3, scale, "scale");
     }
 
-    let mut trial = doc.graph.clone();
-    trial
-        .apply_all(&recipe.ops)
-        .map_err(|(index, error)| format!("{command} operation {index}: {error}"))?;
-    let evaluated = Evaluator::new().evaluate(&trial, &doc.registry);
-    for id in &recipe.added {
-        if let Some(error) = evaluated.errors.get(id) {
-            return Err(format!("{command}: {error}"));
-        }
-    }
+    recipe.evaluate(doc, command)?;
     recipe.layout(doc);
     doc.end_gesture();
     doc.apply_ops(recipe.ops)?;
@@ -3255,15 +3281,7 @@ fn execute_linear_dimension(
             ParamValue::Bool(axis == DimensionAxis::Vertical),
         );
         if plane != Plane::world_xy() {
-            let frame = recipe.add("plane_axes");
-            for (port, (Vec3 { x, y, z }, label)) in [plane.origin, plane.x_axis, plane.y_axis]
-                .into_iter()
-                .zip(["CPlane origin", "CPlane X direction", "CPlane Y direction"])
-                .enumerate()
-            {
-                recipe.vector(frame, port as u16, &[x, y, z], label);
-            }
-            recipe.param(frame, "__preview", ParamValue::Bool(false));
+            let frame = recipe.frame(plane);
             recipe.wire(frame, dimension, 3);
         }
         dimension
@@ -3290,6 +3308,69 @@ fn execute_linear_dimension(
     Ok(CommandResult {
         selection: BTreeSet::from([id]),
         message: "Placed dimension.".into(),
+    })
+}
+
+fn execute_make_2d(
+    doc: &mut Document,
+    selection: &BTreeSet<NodeId>,
+    args: &[&str],
+    construction_plane: Option<mantis_kernel::Plane>,
+    layer: Option<NodeId>,
+) -> Result<CommandResult, String> {
+    use mantis_kernel::Plane;
+    let (args, local) = layout_frame(args);
+    let offset = match args {
+        [] => None,
+        [x, y] => {
+            let parse_xy = |coordinate: &str| {
+                coordinate
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|value| value.is_finite())
+                    .ok_or("Make2D drawing offset must use finite X and Y coordinates.")
+            };
+            Some([parse_xy(x)?, parse_xy(y)?, 0.0])
+        }
+        _ => return Err("Make2D accepts an optional XY offset and a World or CPlane view.".into()),
+    };
+    let selected = ordered_selection(doc, selection);
+    if !(1..=32).contains(&selected.len()) {
+        return Err("Select one to 32 mesh objects for Make2D.".into());
+    }
+    let mut recipe = Recipe::default();
+    let source = recipe.merge(&selected);
+    let id = recipe.add("mesh_make_2d");
+    recipe.wire(source, id, 0);
+    if let Some(plane) = construction_plane.filter(|plane| local && *plane != Plane::world_xy()) {
+        let frame = recipe.frame(plane);
+        recipe.wire(frame, id, 1);
+    }
+    if let Some(offset) = offset {
+        recipe.vector(id, 2, &offset, "drawing offset");
+    }
+    if let Some(layer) = layer {
+        recipe.param(
+            id,
+            crate::viewport::layers::LAYER_MEMBERSHIP,
+            ParamValue::Text(layer.to_hex()),
+        );
+    }
+    let (_, evaluated) = recipe.evaluate(doc, "Make2D")?;
+    let Some(Value::List(curves)) = evaluated.outputs.get(&id).and_then(|ports| ports.first())
+    else {
+        return Err("Make2D did not return a drawing.".into());
+    };
+    if curves.is_empty() {
+        return Err("Select a view with visible mesh edges.".into());
+    }
+    let message = format!("Drew {} visible Make2D curves.", curves.len());
+    recipe.layout(doc);
+    doc.end_gesture();
+    doc.apply_ops(recipe.ops)?;
+    Ok(CommandResult {
+        selection: BTreeSet::from([id]),
+        message,
     })
 }
 
@@ -3343,6 +3424,9 @@ fn execute_with_context(
     }
     if spec.name == "DimAngle" {
         return execute_angular_dimension(doc, selection, &args, layer);
+    }
+    if spec.name == "Make2D" {
+        return execute_make_2d(doc, selection, &args, construction_plane, layer);
     }
     if matches!(spec.name, "Block" | "Insert") {
         return execute_named_block(doc, selection, spec.name, &args, layer);
@@ -5065,16 +5149,7 @@ fn execute_with_context(
             recipe.param(*source, "__preview", ParamValue::Bool(false));
         }
     }
-    let mut trial = doc.graph.clone();
-    trial
-        .apply_all(&recipe.ops)
-        .map_err(|(i, e)| format!("Command operation {i}: {e}"))?;
-    let evaluated = Evaluator::new().evaluate(&trial, &doc.registry);
-    for id in &recipe.added {
-        if let Some(error) = evaluated.errors.get(id) {
-            return Err(format!("{}: {error}", spec.name));
-        }
-    }
+    let (trial, evaluated) = recipe.evaluate(doc, spec.name)?;
     for (&id, &layer) in &result_layers {
         if evaluated
             .outputs
@@ -6824,6 +6899,47 @@ mod tests {
     }
 
     #[test]
+    fn make_2d_uses_the_construction_plane_and_keeps_sources_linked() {
+        use mantis_kernel::{Plane, Vec3};
+        let mut d = doc();
+        let source = run(&mut d, &BTreeSet::new(), "Box 2 3 5");
+        let original = d.graph.clone();
+        let side = Plane::from_points(Vec3::ZERO, Vec3::Y, Vec3::Z).unwrap();
+        let result = execute_with_target(
+            &mut d,
+            &source,
+            "Make2D 10 0 CPlane",
+            None,
+            None,
+            Some(side),
+        )
+        .unwrap();
+        let Value::List(lines) = first(&mut d, &result.selection) else {
+            panic!("expected a list of Make2D curves");
+        };
+        assert_eq!(lines.len(), 4);
+        let mut lengths = Vec::new();
+        for line in lines {
+            let line = line.as_curve().unwrap();
+            assert_eq!(line.bbox().min.z, 0.0);
+            assert_eq!(line.bbox().max.z, 0.0);
+            lengths.push(line.length());
+        }
+        lengths.sort_unstable_by(f64::total_cmp);
+        assert_eq!(lengths, [3.0, 3.0, 5.0, 5.0]);
+        assert!(d.graph.nodes[source.first().unwrap()].preview());
+        assert!(d
+            .graph
+            .edges
+            .iter()
+            .any(|edge| source.contains(&edge.from.0) && result.selection.contains(&edge.to.0)));
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, original);
+        assert!(execute(&mut d, &source, "Make2D NaN 0").is_err());
+        assert_eq!(d.graph, original);
+    }
+
+    #[test]
     fn mesh_boolean_and_plane_commands_are_editable_and_undoable() {
         let mut d = doc();
         let body = run(&mut d, &BTreeSet::new(), "Box 2 2 2");
@@ -8009,7 +8125,7 @@ mod tests {
                 | "Unweld"
                 | "Smooth" => run(&mut d, &BTreeSet::new(), "Box 10 10 10"),
                 "ReduceMesh" => run(&mut d, &BTreeSet::new(), "Sphere 5"),
-                "Area" | "Volume" | "Section" | "Contour" | "ExtractWireframe" => {
+                "Area" | "Volume" | "Section" | "Contour" | "ExtractWireframe" | "Make2D" => {
                     run(&mut d, &BTreeSet::new(), "Box 1 2 3")
                 }
                 "Revolve" => run(&mut d, &BTreeSet::new(), "Line 5 0 0 5 0 10"),

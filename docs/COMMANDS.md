@@ -85,6 +85,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 메시 경계 복제 | `DupBorder` | 열린 메시의 테두리를 편집 가능한 폴리라인으로 복제 |
 | 와이어프레임 추출 | `ExtractWireframe`, `ExtractWireframe all` | 메시 테두리와 꺾인 모서리, 또는 모든 삼각형 에지를 직선으로 복제 |
 | 메시 단면 | `Section 1 z` | Z 좌표 1에서 메시와 평면의 교차 폴리라인 생성 |
+| 2D 도면 | `Make2D 10 0 World`, `Make2D CPlane` | 선택한 메시를 가시선으로 투영하고 월드 XY에 배치 |
 | 등간격 단면 | `Contour 1 z` | Z축을 따라 간격 1로 교차 폴리라인 생성 |
 | 파이프 | `Pipe 0.5` | 선택한 경로 곡선, 관반지름 |
 | 평면 | `PlanarSrf`, `PlanarSrf 128` | 닫힌 경계로 면을 만들고 내부 루프는 구멍으로 처리 |
@@ -625,6 +626,12 @@ Loft의 단면 순서는 노드 위치의 위→아래, 같은 높이에서는 �
 균일 배율을 적용합니다. 두 명령 모두 `copy`를 추가하면 원본을 함께 표시합니다.
 
 `DupBorder`는 인접한 면이 하나인 메시 에지를 이어 외곽선과 개구부를 복제합니다.
+`Make2D`는 선택한 메시의 가시 경계, 꺾인 모서리, 윤곽선을 직교 투영합니다.
+다른 면에 가려진 구간과 평면 내부의 삼각형 대각선은 생략합니다.
+기본 시점은 현재 작업 평면의 법선 방향입니다. `World`를 끝에 붙이면 월드 XY 기준 평면도를 얻습니다.
+`Make2D 10 0 World`는 투영한 도면을 월드 XY에서 X 방향으로 10만큼 옮깁니다.
+결과는 원본 메시와 연결된 편집 가능한 직선 목록입니다. 입력은 메시 32개와 삼각형 12,000개까지 지원합니다.
+
 `ExtractWireframe`은 경계와 꺾인 모서리를 각각 직선으로 꺼냅니다. 면 사이 각도가 1도
 미만인 내부 에지는 기본값에서 생략하며, `all`을 추가하면 삼각분할 대각선도 포함됩니다.
 두 명령 모두 원본 메시를 남기며 삼각형 8,192개까지 처리합니다.
@@ -852,6 +859,7 @@ Sweep1은 단면의 방향을 레일을 따라 운반해 메시를 만듭니다.
 [Rotate3D](https://docs.mcneel.com/rhino/8/help/en-us/commands/rotate3d.htm),
 [Mirror](https://docs.mcneel.com/rhino/8/help/en-us/commands/mirror.htm),
 [Contour·Section](https://docs.mcneel.com/rhino/8/help/en-us/commands/contour.htm),
+[Make2D](https://docs.mcneel.com/rhino/8/help/en-us/commands/make2d.htm),
 [DupBorder](https://docs.mcneel.com/rhino/8/help/en-us/commands/dupborder.htm),
 [ExtractWireframe](https://docs.mcneel.com/rhino/8/help/en-us/commands/extractwireframe.htm),
 [ProjectToCPlane](https://docs.mcneel.com/rhino/8mac/help/en-us/commands/projecttocplane.htm),
