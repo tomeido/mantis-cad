@@ -1,8 +1,8 @@
 use crate::{Mesh, Vec3};
 use std::collections::BTreeMap;
 
-const MAX_VERTICES: usize = 500_000;
-const MAX_FACES: usize = 1_000_000;
+pub(crate) const MAX_VERTICES: usize = 500_000;
+pub(crate) const MAX_FACES: usize = 1_000_000;
 
 pub(crate) fn validate_mesh(mesh: &Mesh, name: &str, size_error: &str) -> Result<(), String> {
     if mesh.positions.len() > MAX_VERTICES || mesh.indices.len() > MAX_FACES {

@@ -214,6 +214,7 @@ const FROZEN_TYPE_NAMES: &[&str] = &[
     "flow_mesh",
     "flow_geometry",
     "shear_geometry",
+    "stretch_mesh",
     "scale",
     "scale_axes",
     "orient_two",
