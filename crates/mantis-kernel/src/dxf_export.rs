@@ -2,7 +2,7 @@
 
 #[path = "dxf_export/dimension.rs"]
 mod dimension;
-use dimension::BlockRecord;
+use dimension::{BlockRecord, DimensionPicture};
 
 use super::{object_plane, DxfEntity, DxfGeometry, DxfText, MAX_DXF_BYTES, MAX_ENTITIES};
 use crate::{Curve, Vec3};
@@ -19,7 +19,8 @@ pub fn write_ascii(entities: &[DxfEntity]) -> Result<String, String> {
     let dimensions = entities
         .iter()
         .filter_map(|entity| match &entity.geometry {
-            DxfGeometry::LinearDimension(dimension) => Some(dimension),
+            DxfGeometry::LinearDimension(dimension) => Some(DimensionPicture::Linear(dimension)),
+            DxfGeometry::RadialDimension(dimension) => Some(DimensionPicture::Radial(dimension)),
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -87,6 +88,10 @@ pub fn write_ascii(entities: &[DxfEntity]) -> Result<String, String> {
             DxfGeometry::SingleLineText(text) => writer.single_line_text(layer, text)?,
             DxfGeometry::LinearDimension(dimension) => {
                 writer.linear_dimension(layer, dimension, &blocks[dimension_block])?;
+                dimension_block += 1;
+            }
+            DxfGeometry::RadialDimension(dimension) => {
+                writer.radial_dimension(layer, dimension, &blocks[dimension_block])?;
                 dimension_block += 1;
             }
         }
@@ -547,6 +552,40 @@ DIMENSION
         };
         assert_eq!(aligned.start.distance(aligned.end), 5.0);
         assert!(aligned.plane.is_none());
+    }
+
+    #[test]
+    fn dxf_export_round_trips_diameter_and_radius_with_picture_blocks() {
+        use crate::dxf::DxfRadialDimension;
+        let center = Vec3::new(1.0, 2.0, 3.0);
+        let rim = Vec3::new(1.0, 5.0, 7.0);
+        let label = Vec3::new(1.0, 6.0, 4.0);
+        let entities = [false, true].map(|diameter| DxfEntity {
+            layer: "Circles".into(),
+            geometry: DxfGeometry::RadialDimension(DxfRadialDimension {
+                center,
+                rim,
+                label,
+                diameter,
+            }),
+        });
+        let output = write_ascii(&entities).unwrap();
+        assert!(output.contains("100\nAcDbRadialDimension\n"));
+        assert!(output.contains("100\nAcDbDiametricDimension\n"));
+        assert!(output.contains("1\nR5\n") && output.contains("1\nØ10\n"));
+        assert!(output.contains("70\n163\n") && output.contains("70\n164\n"));
+        let read = crate::dxf::read_ascii(output.as_bytes()).unwrap();
+        assert_eq!(read.entities.len(), 2);
+        for (entity, diameter) in read.entities.iter().zip([false, true]) {
+            assert_eq!(entity.layer, "Circles");
+            let DxfGeometry::RadialDimension(dimension) = &entity.geometry else {
+                panic!("expected radial or diameter dimension");
+            };
+            assert_eq!(dimension.diameter, diameter);
+            assert_eq!(dimension.center, center);
+            assert_eq!(dimension.rim, rim);
+            assert!(dimension.label.distance(label) < 1e-9);
+        }
     }
 
     #[test]
