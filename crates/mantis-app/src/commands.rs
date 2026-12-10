@@ -576,6 +576,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Close simple planar openings in selected meshes. Optionally supply a tolerance.",
     },
     CommandSpec {
+        name: "RevCloud",
+        component: "curve_revision_cloud",
+        example: "RevCloud Curve Divide 12 Angle 120",
+        help: "Draw circular revision-cloud arcs along a selected planar curve. Set the division count and arc angle, or use Flip to reverse the bulge.",
+    },
+    CommandSpec {
         name: "Hatch",
         component: "planar_hatch_lines",
         example: "Hatch Lines 1 45",
@@ -4021,6 +4027,89 @@ struct CommandPlanes {
     view: Option<crate::viewport::DrawingView>,
 }
 
+fn execute_revision_cloud(
+    doc: &mut Document,
+    selection: &BTreeSet<NodeId>,
+    args: &[&str],
+    construction_plane: Option<Plane>,
+    layer: Option<NodeId>,
+) -> Result<CommandResult, String> {
+    let mut args = match args {
+        [mode, rest @ ..] if mode.eq_ignore_ascii_case("curve") => rest,
+        _ => args,
+    };
+    let usage = "Use RevCloud Curve [Divide count] [Angle degrees] [Flip].";
+    let mut count = None;
+    let mut angle = None;
+    let mut flipped = false;
+    while let Some((option, rest)) = args.split_first() {
+        args = rest;
+        if option.eq_ignore_ascii_case("flip") && !flipped {
+            flipped = true;
+        } else if option.eq_ignore_ascii_case("divide") && count.is_none() {
+            let (value, rest) = args.split_first().ok_or(usage)?;
+            count = Some(value.parse::<usize>().map_err(|_| usage)?);
+            args = rest;
+        } else if option.eq_ignore_ascii_case("angle") && angle.is_none() {
+            let (value, rest) = args.split_first().ok_or(usage)?;
+            angle = Some(value.parse::<f64>().map_err(|_| usage)?);
+            args = rest;
+        } else {
+            return Err(usage.into());
+        }
+    }
+
+    let source = selection
+        .first()
+        .copied()
+        .filter(|source| {
+            selection.len() == 1
+                && doc
+                    .graph
+                    .nodes
+                    .get(source)
+                    .is_some_and(|node| node.preview())
+        })
+        .ok_or("Select one visible planar curve for RevCloud.")?;
+    let count = count.unwrap_or(12);
+    let angle = angle.unwrap_or(120.0);
+    if !(2..=mantis_kernel::ops::MAX_REVISION_CLOUD_SEGMENTS).contains(&count) {
+        return Err(format!(
+            "RevCloud needs 2 to {} divisions.",
+            mantis_kernel::ops::MAX_REVISION_CLOUD_SEGMENTS
+        ));
+    }
+    if !(90.0..=180.0).contains(&angle) {
+        return Err("RevCloud angle must be from 90 to 180 degrees.".into());
+    }
+    let mut recipe = Recipe::default();
+    let cloud = recipe.add("curve_revision_cloud");
+    recipe.wire(source, cloud, 0);
+    recipe.number(cloud, 1, count as f64, "Cloud divisions");
+    recipe.number(cloud, 2, angle, "Cloud arc angle");
+    let flip = recipe.add("bool_toggle");
+    recipe.param(flip, "value", ParamValue::Bool(flipped));
+    recipe.wire(flip, cloud, 3);
+    if let Some(plane) = construction_plane.filter(|plane| *plane != Plane::world_xy()) {
+        let frame = recipe.frame(plane, ["Cloud origin", "Cloud X axis", "Cloud Y axis"]);
+        recipe.wire(frame, cloud, 4);
+    }
+    if let Some(layer) = layer {
+        recipe.param(
+            cloud,
+            crate::viewport::layers::LAYER_MEMBERSHIP,
+            ParamValue::Text(layer.to_hex()),
+        );
+    }
+    recipe.evaluate(doc, "RevCloud")?;
+    recipe.layout(doc);
+    doc.apply_ops(recipe.ops)?;
+    Ok(CommandResult {
+        selection: BTreeSet::from([cloud]),
+        message: format!("Drew a revision cloud with {count} arcs."),
+    })
+}
+
 fn parse_line_hatch(args: &[&str]) -> Result<(f64, f64), String> {
     let usage = "Use Hatch Lines or Hatch Cross with optional spacing and angle, or Hatch Solid.";
     let values = args
@@ -4310,6 +4399,9 @@ fn execute_with_context(
     }
     if spec.name == "DimAngle" {
         return execute_angular_dimension(doc, selection, &args, layer);
+    }
+    if spec.name == "RevCloud" {
+        return execute_revision_cloud(doc, selection, &args, construction_plane, layer);
     }
     if spec.name == "Hatch" {
         return execute_hatch(doc, selection, &args, construction_plane, layer);
@@ -7195,6 +7287,71 @@ mod tests {
     }
 
     #[test]
+    fn revision_cloud_tracks_the_original_curve_and_supports_flip() {
+        let mut document = doc();
+        let circle = run(&mut document, &BTreeSet::new(), "Circle 5");
+        let before = document.graph.clone();
+        assert!(execute(&mut document, &circle, "RevCloud Curve Divide 2").is_err());
+        assert!(execute(&mut document, &circle, "RevCloud Curve Angle 45").is_err());
+        assert_eq!(document.graph, before);
+        let cloud = run(&mut document, &circle, "RevCloud Curve Divide 8 Angle 120");
+        let shape = |doc: &mut Document| {
+            let Value::Curve(value) = first(doc, &cloud) else {
+                panic!("expected a revision cloud");
+            };
+            let mantis_kernel::Curve::PolyCurve(poly) = value.as_ref() else {
+                panic!("expected a polycurve made of arcs");
+            };
+            assert!(poly.is_closed());
+            assert_eq!(poly.segments().len(), 8);
+            (poly.segments()[0].point_at(0.5).length(), value.length())
+        };
+        let initial = shape(&mut document);
+        assert!(initial.0 > 5.0);
+        assert!(document.graph.nodes[circle.first().unwrap()].preview());
+
+        let cloud_node = *cloud.first().unwrap();
+        let flip = document
+            .graph
+            .edges
+            .iter()
+            .find(|edge| edge.to == (cloud_node, 3))
+            .unwrap()
+            .from
+            .0;
+        document
+            .apply_ops(vec![GraphOp::SetParam {
+                id: flip,
+                key: "value".into(),
+                value: ParamValue::Bool(true),
+            }])
+            .unwrap();
+        assert!(shape(&mut document).0 < 5.0);
+        document.undo_pending().unwrap();
+        assert_eq!(shape(&mut document), initial);
+
+        let circle_node = *circle.first().unwrap();
+        let radius = document
+            .graph
+            .edges
+            .iter()
+            .find(|edge| edge.to == (circle_node, 1))
+            .unwrap()
+            .from
+            .0;
+        document
+            .apply_ops(vec![GraphOp::SetParam {
+                id: radius,
+                key: "value".into(),
+                value: ParamValue::Number(10.0),
+            }])
+            .unwrap();
+        let updated = shape(&mut document);
+        assert!((updated.0 - initial.0 * 2.0).abs() < 1e-10);
+        assert!((updated.1 - initial.1 * 2.0).abs() < 1e-10);
+    }
+
+    #[test]
     fn crosshatch_creates_both_stroke_directions_in_one_action() {
         let mut document = doc();
         let boundary = run(&mut document, &BTreeSet::new(), "Rectangle 10 8");
@@ -9746,6 +9903,7 @@ BLOCK_RECORD
                 "SetPt" | "Align" => run(&mut d, &BTreeSet::new(), "Point 2 3 4"),
                 "DimCurveLength" => run(&mut d, &BTreeSet::new(), "Line 0 0 0 3 4 0"),
                 "Hatch" => run(&mut d, &BTreeSet::new(), "Rectangle 10 8"),
+                "RevCloud" => run(&mut d, &BTreeSet::new(), "Circle 5"),
                 "SetDotText" => run(&mut d, &BTreeSet::new(), "Dot 0 0 0 Initial note"),
                 "SetText" => run(&mut d, &BTreeSet::new(), "Text 2 0 0 0 | Initial text"),
                 "SetLeaderText" => run(

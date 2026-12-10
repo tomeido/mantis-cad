@@ -118,6 +118,7 @@ const FROZEN_TYPE_NAMES: &[&str] = &[
     "divide_curve",
     "eval_curve",
     "curve_length",
+    "curve_revision_cloud",
     "curve_radius",
     "rebuild_curve",
     "refit_curve",
