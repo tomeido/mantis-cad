@@ -28,6 +28,69 @@ impl Curve {
         }
         Ok(result)
     }
+
+    /// Simplify repeated interior knots while respecting one total tolerance.
+    pub fn remove_multiple_knots(
+        &self,
+        tolerance: f64,
+        remove_fully_multiple: bool,
+    ) -> Result<Self, String> {
+        if !tolerance.is_finite() || tolerance < 0.0 {
+            return Err("RemoveMultiKnot needs a finite, nonnegative tolerance.".into());
+        }
+        let spline = match self {
+            Self::Nurbs(spline) => Cow::Borrowed(spline),
+            Self::Polyline { points, closed } => Cow::Owned(super::insert_knot::linear_spline(
+                polyline_effective(points, *closed),
+            )?),
+            _ => return Err("Select a NURBS curve or polyline with interior knots.".into()),
+        };
+        let (start, end) = knot_domain(&spline)?;
+        let mut changes = Vec::new();
+        let interior = &spline.knots[spline.degree + 1..spline.control_points.len()];
+        for run in interior.chunk_by(|a, b| a == b) {
+            let knot = run[0];
+            if knot <= start || knot >= end {
+                continue;
+            }
+            let full = run.len() >= spline.degree;
+            if full && !remove_fully_multiple {
+                continue;
+            }
+            let remaining = usize::from(spline.degree > 1);
+            let removals = run.len().saturating_sub(remaining);
+            if removals > 0 {
+                changes.push((knot, removals));
+            }
+        }
+        let attempts: usize = changes.iter().map(|(_, count)| count).sum();
+        if attempts == 0 {
+            return Err("The curve has no eligible repeated interior knots.".into());
+        }
+        let step_tolerance = tolerance / attempts as f64;
+        let was_closed = self.is_closed();
+        let mut simplified = spline.into_owned();
+        let original_count = simplified.control_points.len();
+        for (knot, count) in changes {
+            for _ in 0..count {
+                let Ok(removed) = remove_known_knot(&simplified, knot, step_tolerance) else {
+                    break;
+                };
+                let candidate = Curve::Nurbs(removed);
+                if !candidate.has_valid_structure() || (was_closed && !candidate.is_closed()) {
+                    break;
+                }
+                let Curve::Nurbs(removed) = candidate else {
+                    unreachable!()
+                };
+                simplified = removed;
+            }
+        }
+        if simplified.control_points.len() == original_count {
+            return Err("No eligible knots can be removed within the total tolerance.".into());
+        }
+        Ok(Self::Nurbs(simplified))
+    }
 }
 
 fn remove_from_spline(
@@ -37,15 +100,8 @@ fn remove_from_spline(
 ) -> Result<NurbsCurve, String> {
     let degree = spline.degree;
     let count = spline.control_points.len();
-    if !spline.has_valid_data() || degree > 64 || count <= degree + 1 {
-        return Err("RemoveKnot needs a valid curve with an interior knot.".into());
-    }
-    let start = spline.knots[degree];
-    let end = spline.knots[count];
+    let (start, end) = knot_domain(spline)?;
     let extent = end - start;
-    if !extent.is_finite() || extent <= 0.0 {
-        return Err("RemoveKnot needs a finite knot domain.".into());
-    }
     let distance = |knot: f64| ((knot - start) / extent - parameter).abs();
     let u = spline.knots[degree + 1..count]
         .iter()
@@ -54,7 +110,26 @@ fn remove_from_spline(
         .min_by(|&a, &b| distance(a).total_cmp(&distance(b)))
         .filter(|&knot| distance(knot) <= 1e-8)
         .ok_or("No interior knot exists at this normalized parameter.")?;
+    remove_known_knot(spline, u, tolerance)
+}
 
+fn knot_domain(spline: &NurbsCurve) -> Result<(f64, f64), String> {
+    let degree = spline.degree;
+    let count = spline.control_points.len();
+    if !spline.has_valid_data() || degree > 64 || count <= degree + 1 {
+        return Err("Knot removal needs a valid curve with an interior knot.".into());
+    }
+    let start = spline.knots[degree];
+    let end = spline.knots[count];
+    let extent = end - start;
+    if !extent.is_finite() || extent <= 0.0 {
+        return Err("Knot removal needs a finite knot domain.".into());
+    }
+    Ok((start, end))
+}
+
+fn remove_known_knot(spline: &NurbsCurve, u: f64, tolerance: f64) -> Result<NurbsCurve, String> {
+    let degree = spline.degree;
     let first = spline.knots.partition_point(|&knot| knot < u);
     let end = spline.knots.partition_point(|&knot| knot <= u);
     let multiplicity = end - first;
@@ -179,6 +254,33 @@ mod tests {
         for step in 0..=64 {
             let t = f64::from(step) / 64.0;
             assert!(restored.point_at(t).distance(original.point_at(t)) < 1e-12);
+        }
+    }
+
+    #[test]
+    fn batch_removal_simplifies_duplicates_and_can_preserve_fully_multiple_knots() {
+        let source = Curve::Nurbs(
+            NurbsCurve::from_points(&[Vec3::ZERO, Vec3::Y, Vec3::X, Vec3::X + Vec3::Y], 3, false)
+                .unwrap(),
+        );
+        let mut refined = source.clone();
+        for knot in [0.25, 0.25, 0.75, 0.75, 0.75] {
+            refined = refined.insert_knot(knot).unwrap();
+        }
+        for (full, expected) in [(false, 3), (true, 1)] {
+            let simplified = refined.remove_multiple_knots(1e-10, full).unwrap();
+            let Curve::Nurbs(spline) = &simplified else {
+                panic!("expected NURBS")
+            };
+            assert_eq!(spline.knots.iter().filter(|&&knot| knot == 0.25).count(), 1);
+            assert_eq!(
+                spline.knots.iter().filter(|&&knot| knot == 0.75).count(),
+                expected
+            );
+            for step in 0..=64 {
+                let t = f64::from(step) / 64.0;
+                assert!(simplified.point_at(t).distance(source.point_at(t)) < 1e-11);
+            }
         }
     }
 

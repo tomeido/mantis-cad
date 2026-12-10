@@ -629,6 +629,11 @@ NURBS와 폴리라인의 내부 매듭은 `RemoveKnot`으로 제거합니다. �
 `Copy`를 붙이면 원본도 표시합니다.
 [Rhino RemoveKnot 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/removeknot.htm)
 
+`RemoveMultiKnot`은 같은 위치에 반복된 내부 매듭을 전체 형상 공차 안에서 줄입니다.
+기본 동작은 곡선 차수만큼 반복된 매듭을 보존합니다. `RemoveMultiKnot 0.01 Full`은
+완전 중복 매듭도 제거 대상으로 포함합니다.
+[Rhino RemoveMultiKnot 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/insertcontrolpoint.htm#RemoveMultiKnot)
+
 `Rebuild 12 3`은 선택한 곡선을 제어점 12개와 차수 3의 균일 NURBS 곡선으로
 근사합니다. 닫힌 곡선은 주기 스플라인으로 만들고 열린 곡선은 양 끝점을 유지합니다.
 `Rebuild 12 3 1`은 열린 곡선의 양 끝 접선 방향도 유지합니다. 차수는 1–11이며
