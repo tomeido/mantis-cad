@@ -194,6 +194,20 @@ impl Parameter {
     }
 }
 
+fn design_parameters(graph: &Graph, filtered: &[NodeId]) -> Vec<(NodeId, Parameter)> {
+    let mut sliders: Vec<_> = filtered
+        .iter()
+        .filter_map(|&id| Some((id, Parameter::from_node(graph.nodes.get(&id)?)?)))
+        .collect();
+    // Match the graph's columns and rows. Recipe nodes have randomly assigned IDs.
+    sliders.sort_unstable_by(|(a, _), (b, _)| {
+        let (ax, ay) = graph.nodes[a].pos;
+        let (bx, by) = graph.nodes[b].pos;
+        ax.total_cmp(&bx).then(ay.total_cmp(&by)).then(a.cmp(b))
+    });
+    sliders
+}
+
 impl DesignPanel {
     /// Returns true when a feature was chosen and the graph should locate it.
     pub fn ui(
@@ -205,8 +219,6 @@ impl DesignPanel {
     ) -> bool {
         self.topology.refresh(doc.display_graph());
         let mut focus = false;
-        ui.heading("Model");
-        ui.weak("Features and shared design parameters");
         if !doc.editable() {
             ui.label(
                 egui::RichText::new("History view · read only").color(ui.visuals().warn_fg_color),
@@ -229,17 +241,15 @@ impl DesignPanel {
 
         egui::ScrollArea::vertical().id_salt("model_navigator_scroll").show(ui, |ui| {
             egui::CollapsingHeader::new("Design parameters").default_open(true).show(ui, |ui| {
-                let mut count = 0;
-                for id in &filtered {
-                    let Some(mut parameter) = doc.display_graph().nodes.get(id)
-                        .and_then(Parameter::from_node) else { continue };
-                    count += 1;
+                let sliders = design_parameters(doc.display_graph(), &filtered);
+                let has_sliders = !sliders.is_empty();
+                for (id, mut parameter) in sliders {
                     ui.push_id(("design_parameter", id.0), |ui| {
                         ui.horizontal(|ui| {
-                            if ui.selectable_label(selection.contains(id), "↗")
+                            if ui.selectable_label(selection.contains(&id), "↗")
                                 .on_hover_text("Select parameter and locate it in the graph").clicked()
                             {
-                                select(selection, *id, ui.input(|i| i.modifiers.shift || i.modifiers.command));
+                                select(selection, id, ui.input(|i| i.modifiers.shift || i.modifiers.command));
                                 focus = true;
                             }
                             let response = ui.add_enabled(doc.editable(),
@@ -247,7 +257,7 @@ impl DesignPanel {
                                     .hint_text("Name this parameter…").char_limit(120)
                                     .desired_width(ui.available_width()));
                             if response.changed() {
-                                doc.param_drag(*id, "label", ParamValue::Text(parameter.label.clone()));
+                                doc.param_drag(id, "label", ParamValue::Text(parameter.label.clone()));
                             }
                             if response.lost_focus() {
                                 doc.end_param_drag();
@@ -259,7 +269,7 @@ impl DesignPanel {
                                 .clamping(egui::SliderClamping::Edits));
                         if response.changed() {
                             if let Some(value) = parameter.edited_value(value) {
-                                doc.param_drag(*id, "value", ParamValue::Number(value));
+                                doc.param_drag(id, "value", ParamValue::Number(value));
                             }
                         }
                         if response.drag_stopped() || response.lost_focus() {
@@ -269,13 +279,20 @@ impl DesignPanel {
                         ui.add_space(3.0);
                     });
                 }
-                if count == 0 {
+                for (id, spacing) in crate::facade::module_spacings(doc) {
+                    if ui.selectable_label(selection.contains(&id), format!("Bay spacing    {spacing:.2} mm"))
+                        .on_hover_text("Select the spacing measurement in the graph").clicked() {
+                        select(selection, id, false);
+                        focus = true;
+                    }
+                }
+                if !has_sliders {
                     ui.weak(if query.is_empty() { "Number sliders appear here." } else { "No matching parameters." });
                 }
             });
             ui.separator();
             egui::CollapsingHeader::new(format!("Features ({}/{})", filtered.len(), self.topology.nodes.len()))
-                .id_salt("model_features").default_open(true).show(ui, |ui| {
+                .id_salt("model_features").default_open(filtered.len() <= 8).show(ui, |ui| {
                     ui.weak("Dependency order · checkbox controls preview");
                     if filtered.is_empty() {
                         ui.weak(if query.is_empty() { "Create geometry to start your model." } else { "No matching features." });
@@ -427,6 +444,34 @@ mod tests {
         assert_eq!(selection, BTreeSet::from([NodeId(2), NodeId(3)]));
         select(&mut selection, NodeId(2), true);
         assert_eq!(selection, BTreeSet::from([NodeId(3)]));
+    }
+
+    #[test]
+    fn design_parameters_follow_canvas_order_even_when_node_ids_run_backward() {
+        let mut doc = Document::new(Identity::generate("design-parameter-order"));
+        let controls = [
+            (4, (0.0, 100.0), "Floors"),
+            (3, (0.0, 200.0), "Floor height (mm)"),
+            (2, (0.0, 300.0), "Bays"),
+            (1, (240.0, 50.0), "Other facade"),
+        ];
+        for (id, pos, name) in controls {
+            doc.apply_op(GraphOp::AddNode {
+                id: NodeId(id),
+                type_name: "number_slider".into(),
+                pos,
+            })
+            .unwrap();
+            doc.set_param(NodeId(id), "label", ParamValue::Text(name.into()))
+                .unwrap();
+        }
+        let filtered = [NodeId(1), NodeId(2), NodeId(3), NodeId(4)];
+        let sliders = design_parameters(doc.display_graph(), &filtered);
+        let labels: Vec<_> = sliders
+            .iter()
+            .map(|(_, slider)| slider.label.as_str())
+            .collect();
+        assert_eq!(labels, controls.map(|(_, _, name)| name));
     }
 
     #[test]

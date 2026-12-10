@@ -6,7 +6,13 @@ mod app;
 mod cad_io;
 mod chain_panel;
 mod commands;
+#[cfg(not(target_arch = "wasm32"))]
+mod delivery;
+#[cfg(not(target_arch = "wasm32"))]
+mod delivery_panel;
 mod design_panel;
+mod facade;
+mod facade_panel;
 #[cfg(not(target_arch = "wasm32"))]
 mod grasshopper;
 mod key_backup;

@@ -88,6 +88,20 @@ MantisCAD의 문서(document)는 3D 형상이 아니라 **"컴포넌트가 적�
 
 ## 사용 방법
 
+### 건축 파사드를 만들어 Grasshopper로 전달하기
+
+1. **Facade grid…**를 엽니다. 기본 기준선은 XY 평면의 (0, 0)에서 (18000, 0)까지이며 단위는 mm입니다. 좌표를 입력하거나 **Pick two points in viewport**로 기존 곡선의 바닥 끝점에 맞출 수 있습니다.
+2. 4층, 층고 3000 mm, 6베이의 미리보기를 확인하고 **Create grid**를 누릅니다. **Design → Model**에서 `Bays`를 9로 바꾸면 폭 18 m를 유지하면서 간격이 3000 mm에서 2000 mm로 바뀝니다. **Nodes**에서 선을 만드는 정의를 직접 편집할 수 있습니다. **F**는 전체 형상을 화면에 맞춥니다.
+3. Windows 등 데스크톱 앱에서 **File → Export GHX…**로 현재 보고 있는 정의를 새 파일에 씁니다. 지원 범위 밖의 노드가 있으면 노드 편집기에서 해당 위치를 확인합니다. 동료는 Rhino의 문서 단위를 mm로 설정하고 Grasshopper에서 GHX를 열어 같은 슬라이더를 조정합니다. 돌아온 GHX는 빈 작업공간에서 **CAD… → Import → Choose file…**로 선택한 뒤 **Import file**을 누릅니다. 작업 중인 프로젝트와 이력은 **Ctrl/⌘+S**로 `.mantis`에 저장합니다.
+
+### 서명한 설계 버전 납품과 검증
+
+데스크톱의 **File → Version proof…**에서 납품할 커밋 번호를 고르고 **Export GHX and receipt…**를 누릅니다. 첫 커밋은 같은 창의 **Commit these edits**로 만들 수 있습니다. 선택한 리비전으로 GHX를 생성하고 블록과 실제 파일의 SHA-256을 `.ghx.receipt.json`에 기록합니다. 이후의 미커밋 편집은 작업공간에 남습니다.
+
+공개 시간 증명이 필요할 때만 **Delivery files → Request timestamp**를 사용합니다. 이 동작에는 PATH에서 실행할 수 있는 선택형 `ots`가 필요합니다. 예를 들어 별도 Python 환경에 `pip install opentimestamps-client`로 설치할 수 있습니다. 요청 직후에는 확인 대기 상태이며, 나중에 **Refresh proof**로 같은 영수증의 `.ots`를 갱신합니다. 캘린더에는 해시가 전달됩니다. 독립적인 Bitcoin 검증에는 동기화된 Bitcoin Core 노드에 대한 클라이언트 접근이 필요합니다. [OpenTimestamps 클라이언트](https://github.com/opentimestamps/opentimestamps-client)
+
+GHX·영수증·시간 증명을 같은 폴더에 원래 파일명으로 전달합니다. 수신자는 **Delivery files → Choose delivered GHX… → Verify delivery**에서 파일과 시간 증명을 확인합니다. **Add .mantis history…**로 서명 이력도 제공하면 해당 커밋에서 GHX를 재생성해 정확한 바이트까지 대조합니다. GHX를 수정해 다시 저장하면 새 납품 파일로 취급합니다. Windows 성능 목표와 Rhino 8 왕복 절차는 [출시 검사](docs/PERFORMANCE.md)에 있습니다.
+
 ### 프로젝트 열기·저장과 3D 선택
 
 **File → Open .mantis…** 또는 **Ctrl/⌘+O**로 프로젝트를 열고,

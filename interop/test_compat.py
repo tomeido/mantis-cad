@@ -14,6 +14,7 @@ import rhino3dm as rhino
 import common
 import ocp_bridge as ocp
 import rhino_bridge as bridge
+from grasshopper.check_facade_bake import check_bake
 
 
 def p(x=0, y=0, z=0):
@@ -27,6 +28,26 @@ class CompatibilityTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp.cleanup()
+
+    def test_baked_facade_checks_endpoint_tolerance_and_rejects_duplicates(self):
+        path = self.root / "facade.3dm"
+        segments = [((18000, 0, z), (0, 0, z)) for z in range(0, 15001, 3000)]
+        segments += [((x, 0, 0), (x, 0, 15000)) for x in range(0, 16001, 2000)]
+
+        def write(last):
+            model = rhino.File3dm()
+            model.Settings.ModelUnitSystem = rhino.UnitSystem.Millimeters
+            for start, end in [*segments, last]:
+                model.Objects.AddLine(rhino.Point3d(*start), rhino.Point3d(*end))
+            self.assertTrue(model.Write(str(path), 8))
+
+        write(((18000, 0, 0), (18000, 0.009, 15000)))
+        self.assertAlmostEqual(check_bake(path, 5)["max_endpoint_error_mm"], 0.009)
+        for invalid in (((18000, 0, 0), (18000, 0.011, 15000)), segments[0]):
+            with self.subTest(invalid=invalid):
+                write(invalid)
+                with self.assertRaisesRegex(ValueError, "Unexpected or duplicate facade line"):
+                    check_bake(path, 5)
 
     def box(self, origin=None, size=None):
         return ocp.brep({"operation": "box", "parameters": {

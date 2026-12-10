@@ -33,6 +33,8 @@ pub fn decode(payload: &[u8]) -> Result<WorkspaceSnapshotV1, String> {
             remote: None,
             view: ViewMetadataV1 {
                 show_chain: true,
+                show_nodes: true,
+                show_design: true,
                 ..Default::default()
             },
         });

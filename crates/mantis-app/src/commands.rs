@@ -458,13 +458,13 @@ fn parse(input: &str) -> Result<(&'static CommandSpec, Vec<&str>), String> {
 }
 
 #[derive(Default)]
-struct Recipe {
-    ops: Vec<GraphOp>,
+pub(super) struct Recipe {
+    pub(super) ops: Vec<GraphOp>,
     added: Vec<NodeId>,
 }
 
 impl Recipe {
-    fn add(&mut self, component: &str) -> NodeId {
+    pub(super) fn add(&mut self, component: &str) -> NodeId {
         let id = new_node_id();
         self.added.push(id);
         self.ops.push(GraphOp::AddNode {
@@ -474,14 +474,14 @@ impl Recipe {
         });
         id
     }
-    fn param(&mut self, id: NodeId, key: &str, value: ParamValue) {
+    pub(super) fn param(&mut self, id: NodeId, key: &str, value: ParamValue) {
         self.ops.push(GraphOp::SetParam {
             id,
             key: key.into(),
             value,
         });
     }
-    fn wire(&mut self, from: NodeId, to: NodeId, port: u16) {
+    pub(super) fn wire(&mut self, from: NodeId, to: NodeId, port: u16) {
         self.ops.push(GraphOp::Connect {
             from: (from, 0),
             to: (to, port),
@@ -518,7 +518,7 @@ impl Recipe {
         }
         source
     }
-    fn layout(&mut self, doc: &Document) {
+    pub(super) fn layout(&mut self, doc: &Document) {
         let added: BTreeSet<_> = self.added.iter().copied().collect();
         let mut depths: BTreeMap<NodeId, usize> = self.added.iter().map(|id| (*id, 0)).collect();
         for _ in 0..self.added.len() {

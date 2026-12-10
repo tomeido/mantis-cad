@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise WASM startup, pending reload recovery, and save failure handling.
+"""Exercise WASM startup, pending reload recovery, workspace files, and save failures.
 
 This intentionally uses only the Python standard library. GitHub's Ubuntu
 runner image already provides a matched Google Chrome and ChromeDriver pair,
@@ -16,6 +16,8 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 
@@ -341,13 +343,15 @@ def contains_shape(ops: list[dict[str, Any]], component: str, radius: int) -> bo
     )
 
 
-def run_history_shortcut(base_url: str, session_id: str, *, redo: bool = False) -> None:
-    """Send the application's Undo/Redo shortcut to the focused canvas."""
+def run_canvas_shortcut(
+    base_url: str, session_id: str, key: str, *, shift: bool = False
+) -> None:
+    """Send a real Ctrl shortcut to the focused canvas."""
 
     execute_script(
         base_url, session_id, 'document.getElementById("mantis_canvas").focus();'
     )
-    keys = ["\ue009", "\ue008", "z"] if redo else ["\ue009", "z"]
+    keys = ["\ue009", "\ue008", key] if shift else ["\ue009", key]
     actions = [
         {"type": "keyDown", "value": key} for key in keys
     ] + [
@@ -355,8 +359,66 @@ def run_history_shortcut(base_url: str, session_id: str, *, redo: bool = False) 
     ]
     webdriver_request(
         base_url, "POST", f"session/{session_id}/actions",
-        {"actions": [{"type": "key", "id": "history", "actions": actions}]},
+        {"actions": [{"type": "key", "id": "canvas", "actions": actions}]},
     )
+
+
+def run_history_shortcut(base_url: str, session_id: str, *, redo: bool = False) -> None:
+    run_canvas_shortcut(base_url, session_id, "z", shift=redo)
+
+
+def exercise_workspace_roundtrip(
+    base_url: str, session_id: str, timeout: float
+) -> dict[str, Any]:
+    """Download and reopen the real workspace after a page reload."""
+    def devtools(command: str, **params: Any) -> dict[str, Any]:
+        return webdriver_request(
+            base_url, "POST", f"session/{session_id}/goog/cdp/execute",
+            {"cmd": command, "params": params},
+        )
+
+    before = wait_for_workspace(
+        base_url, session_id, timeout, "model to export", lambda state: bool(state["pending"])
+    )
+    reload_app(base_url, session_id, timeout)
+    wait_for_workspace(
+        base_url, session_id, timeout, "restored model before export", lambda state: state == before
+    )
+
+    with TemporaryDirectory(prefix="mantis-download-") as directory:
+        devtools("Browser.setDownloadBehavior", behavior="allow", downloadPath=directory)
+        run_canvas_shortcut(base_url, session_id, "s")
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            files = list(Path(directory).glob("*.mantis"))
+            if len(files) == 1:
+                break
+            time.sleep(0.1)
+        else:
+            raise WebDriverError("Ctrl+S did not download exactly one workspace")
+
+        # Arm interception before the key dispatch. The picker can open within
+        # the first paint after keydown, before a late observer sees it.
+        devtools("Page.setInterceptFileChooserDialog", enabled=True)
+        root = devtools("DOM.getDocument")["root"]["nodeId"]
+        run_canvas_shortcut(base_url, session_id, "o")
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            match = devtools("DOM.querySelector", nodeId=root, selector='input[type="file"]')
+            if match["nodeId"]:
+                break
+            time.sleep(0.1)
+        else:
+            raise WebDriverError("Ctrl+O did not open a workspace file input")
+        devtools("DOM.setFileInputFiles", nodeId=match["nodeId"], files=[str(files[0])])
+        after = wait_for_workspace(
+            base_url, session_id, timeout, "separate imported workspace",
+            lambda state: state["activeId"] != before["activeId"],
+        )
+        if any(after[key] != before[key] for key in ("head", "blocks", "pending", "recovery")):
+            raise WebDriverError("portable workspace changed document data")
+        devtools("Page.setInterceptFileChooserDialog", enabled=False)
+        return {"blocks": after["blocks"], "pendingOperations": len(after["pending"])}
 
 
 def exercise_pending_reload(
@@ -764,6 +826,9 @@ def main() -> int:
         )
         state["transactionStartSaveFailure"] = exercise_save_failure(
             args.webdriver, session_id, args.timeout, failure="transaction-start"
+        )
+        state["workspaceFileRoundtrip"] = exercise_workspace_roundtrip(
+            args.webdriver, session_id, args.timeout
         )
         logs.extend(browser_logs(args.webdriver, session_id))
         severe_script_logs = [

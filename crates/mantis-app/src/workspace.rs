@@ -81,7 +81,7 @@ impl CameraMetadataV1 {
     fn validate(&self) -> Result<(), String> {
         if self.target.iter().any(|value| !value.is_finite())
             || !self.distance.is_finite()
-            || !(0.05..=400.0).contains(&self.distance)
+            || !crate::viewport::CAMERA_DISTANCE_RANGE.contains(&self.distance)
             || !self.yaw.is_finite()
             || !self.pitch.is_finite()
             || self.pitch.abs() > 1.55
@@ -98,10 +98,19 @@ pub struct ViewMetadataV1 {
     pub viewed_block: Option<usize>,
     #[serde(default)]
     pub show_chain: bool,
+    // The node editor was always visible before panel preferences were saved.
+    #[serde(default = "previously_visible")]
+    pub show_nodes: bool,
+    #[serde(default = "previously_visible")]
+    pub show_design: bool,
     #[serde(default)]
     pub selected_nodes: Vec<NodeId>,
     #[serde(default)]
     pub camera: CameraMetadataV1,
+}
+
+fn previously_visible() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -224,6 +233,8 @@ impl WorkspaceSnapshotV1 {
             remote,
             view: ViewMetadataV1 {
                 show_chain: true,
+                show_nodes: true,
+                show_design: true,
                 ..Default::default()
             },
         })
@@ -829,7 +840,7 @@ mod tests {
         };
         catalog.workspaces[0].view.camera = CameraMetadataV1 {
             target: [1.25, -3.5, 8.0],
-            distance: 42.0,
+            distance: 42_000.0,
             yaw: -0.75,
             pitch: 0.3,
         };
