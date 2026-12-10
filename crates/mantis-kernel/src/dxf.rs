@@ -1116,6 +1116,14 @@ fn hatch_edge_path(
                 };
                 (edge, ((sweep.abs() * 64.0 / TAU).ceil() as usize).max(4))
             }
+            4 => {
+                let count = fields.flags(96)? as usize;
+                if count == 0 {
+                    return Ok(None);
+                }
+                let edge = hatch_spline(fields, plane, scale, count)?;
+                (edge, (count * 8).clamp(8, 1024))
+            }
             _ => return Ok(None),
         };
         if !edge.has_valid_structure() || points.len() + samples > budget {
@@ -1136,6 +1144,32 @@ fn hatch_edge_path(
         return Err("Solid hatch boundary edges must form a closed loop.".into());
     }
     Ok(Some(points))
+}
+
+fn hatch_spline(
+    fields: Fields<'_>,
+    plane: Plane,
+    scale: f64,
+    count: usize,
+) -> Result<Curve, String> {
+    let degree = fields.flags(94)? as usize;
+    if count > MAX_POLYLINE_VERTICES || degree > crate::curve::MAX_DEGREE {
+        return Err("Hatch spline exceeds the supported degree or control-point limit.".into());
+    }
+    let control_points = point_records(fields)
+        .take(count + 1)
+        .map(|point| {
+            Ok(plane.point_at(
+                point.scaled(10, None, scale)?,
+                point.scaled(20, None, scale)?,
+            ))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let knots = spline_values(fields, 40)?;
+    if fields.flags(95)? as usize != knots.len() || control_points.len() != count {
+        return Err("Hatch spline knot or control-point count is invalid.".into());
+    }
+    checked_spline(degree, control_points, knots, spline_values(fields, 42)?)
 }
 
 fn hatch_arc_angles(fields: Fields<'_>, ratio: f64) -> Result<(f64, f64), String> {
@@ -1275,24 +1309,33 @@ fn spline(fields: Fields<'_>, scale: f64) -> Result<Curve, String> {
     if control_points.len() > MAX_POLYLINE_VERTICES || degree > crate::curve::MAX_DEGREE {
         return Err("Spline exceeds the supported degree or control-point limit.".into());
     }
-    let list = |code| {
-        fields
-            .0
-            .iter()
-            .filter(|group| group.code == code)
-            .take(MAX_POLYLINE_VERTICES + 13)
-            .map(|group| real(code, group.value))
-            .collect::<Result<Vec<_>, _>>()
-    };
-    let knots = list(40)?;
-    let mut weights = list(41)?;
-    if weights.is_empty() {
-        weights.resize(control_points.len(), 1.0);
-    }
+    let knots = spline_values(fields, 40)?;
     if fields.flags(72)? as usize != knots.len()
         || fields.flags(73)? as usize != control_points.len()
     {
         return Err("Spline knot or control-point count is invalid.".into());
+    }
+    checked_spline(degree, control_points, knots, spline_values(fields, 41)?)
+}
+
+fn spline_values(fields: Fields<'_>, code: i16) -> Result<Vec<f64>, String> {
+    fields
+        .0
+        .iter()
+        .filter(|group| group.code == code)
+        .take(MAX_POLYLINE_VERTICES + crate::curve::MAX_DEGREE + 2)
+        .map(|group| real(code, group.value))
+        .collect()
+}
+
+fn checked_spline(
+    degree: usize,
+    control_points: Vec<Vec3>,
+    knots: Vec<f64>,
+    mut weights: Vec<f64>,
+) -> Result<Curve, String> {
+    if weights.is_empty() {
+        weights.resize(control_points.len(), 1.0);
     }
     let curve = NurbsCurve {
         degree,
@@ -1573,7 +1616,7 @@ mod tests {
         assert!(
             matches!(read_ascii(open_loop.as_bytes()), Err(error) if error.contains("closed loop"))
         );
-        let unsupported = input.replacen("72\n2", "72\n4", 1);
+        let unsupported = input.replacen("72\n2", "72\n5", 1);
         let drawing = read_ascii(unsupported.as_bytes()).unwrap();
         assert_eq!(drawing.skipped, 1);
         assert!(matches!(
@@ -1614,6 +1657,44 @@ mod tests {
                 .iter()
                 .all(|p| p.z == 3.0 && p.y >= y - 1e-10));
         }
+    }
+
+    #[test]
+    fn solid_hatch_imports_rational_spline_edges_with_ocs_placement() {
+        let weight = std::f64::consts::FRAC_1_SQRT_2;
+        let input = drawing(4, &format!(concat!(
+            "0\nHATCH\n8\nCurved fill\n10\n0\n20\n0\n30\n3\n210\n0\n220\n1\n230\n0\n2\nSOLID\n70\n1\n91\n1\n",
+            "92\n1\n93\n2\n72\n4\n94\n2\n73\n1\n74\n0\n95\n6\n96\n3\n40\n0\n40\n0\n40\n0\n40\n1\n40\n1\n40\n1\n",
+            "10\n5\n20\n0\n42\n1\n10\n5\n20\n5\n42\n{}\n10\n0\n20\n5\n42\n1\n97\n0\n",
+            "72\n1\n10\n0\n20\n5\n11\n5\n21\n0\n97\n0\n75\n0\n76\n1\n98\n0\n0\nPOINT\n10\n0\n20\n0\n",
+        ), weight));
+        let drawing = read_ascii(input.as_bytes()).unwrap();
+        assert_eq!(drawing.skipped, 0);
+        assert_eq!(drawing.entities[0].layer, "Curved fill");
+        let DxfGeometry::SolidHatch(fills) = &drawing.entities[0].geometry else {
+            panic!("expected a filled rational spline boundary");
+        };
+        let [mesh] = fills.as_slice() else {
+            panic!("expected one filled segment");
+        };
+        let expected_area = 25.0 * (std::f64::consts::FRAC_PI_4 - 0.5);
+        assert!(
+            (mesh.area() - expected_area).abs() < 0.03,
+            "{}",
+            mesh.area()
+        );
+        assert!(mesh
+            .positions
+            .iter()
+            .all(|point| (point.y - 3.0).abs() < 1e-10));
+        let invalid_count = input.replacen("96\n3", "96\n4", 1);
+        assert!(
+            matches!(read_ascii(invalid_count.as_bytes()), Err(error) if error.contains("control-point count"))
+        );
+        let missing_control_points = input.replacen("96\n3", "96\n0", 1);
+        let drawing = read_ascii(missing_control_points.as_bytes()).unwrap();
+        assert_eq!(drawing.skipped, 1);
+        assert_eq!(drawing.entities.len(), 1);
     }
 
     #[test]
