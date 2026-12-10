@@ -739,6 +739,35 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         Arc::new(FnComponent {
+            type_name: "orient_on_surface",
+            label: "Orient on Surface",
+            category: "Transform",
+            inputs: || {
+                vec![
+                    geo_in(),
+                    PortSpec::item("surface mesh", ValueKind::Mesh),
+                    PortSpec::item("target XYZ", ValueKind::Vector),
+                    plane_in(),
+                    PortSpec::item_default("uniform scale", ValueKind::Number, Value::Number(1.0)),
+                    PortSpec::item_default("flip", ValueKind::Bool, Value::Bool(false)),
+                    PortSpec::item_default("rotation", ValueKind::Number, Value::Number(0.0)),
+                ]
+            },
+            outputs: geo_out,
+            eval: |inputs, _| {
+                let geometry = util::any(inputs, 0, "geometry")?;
+                let mesh = util::mesh(inputs, 1, "surface mesh")?;
+                let target = util::vector(inputs, 2, "target XYZ")?;
+                let plane = util::plane(inputs, 3, "plane")?;
+                let scale = util::finite(inputs, 4, "uniform scale")?;
+                let flip = util::boolean(inputs, 5, "flip")?;
+                let rotation = util::finite(inputs, 6, "rotation")?;
+                let transform = mantis_kernel::mesh_pull::MeshPull::new(&mesh, 1e-8)?
+                    .orient_plane(&plane, target, scale, flip, rotation)?;
+                checked_transform(geometry, &transform, "OrientOnSrf")
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "orient_on_curve",
             label: "Orient on Curve",
             category: "Transform",

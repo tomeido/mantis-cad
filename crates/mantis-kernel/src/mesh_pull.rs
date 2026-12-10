@@ -1,7 +1,7 @@
 //! Closest-point projection onto mesh faces, edges, and vertices.
 
 use crate::math::EPS;
-use crate::{Curve, Mesh, Vec3};
+use crate::{rotation_frame::Frame, Curve, Mat4, Mesh, Plane, Vec3};
 
 const MAX_TRIANGLES: usize = 8192;
 const MAX_SAMPLES: usize = 2048;
@@ -104,7 +104,7 @@ impl MeshPull {
         })
     }
 
-    fn nearest(&mut self, point: Vec3) -> Result<(Vec3, usize), String> {
+    fn nearest(&mut self, point: Vec3) -> Result<(Vec3, &Triangle), String> {
         if !point.is_finite() {
             return Err("Cannot pull a point outside the numeric range.".into());
         }
@@ -116,16 +116,62 @@ impl MeshPull {
             .iter()
             .map(|triangle| {
                 let hit = triangle.closest(point, self.tolerance);
-                (hit, triangle.component, hit.distance(point))
+                (hit, triangle, hit.distance(point))
             })
             .filter(|(hit, _, distance)| hit.is_finite() && distance.is_finite())
             .min_by(|a, b| a.2.total_cmp(&b.2))
-            .map(|(hit, component, _)| (hit, component))
+            .map(|(hit, triangle, _)| (hit, triangle))
             .ok_or_else(|| "Cannot pull this geometry within the numeric range.".into())
     }
 
     pub fn point(&mut self, point: Vec3) -> Result<Vec3, String> {
         self.nearest(point).map(|(hit, _)| hit)
+    }
+
+    /// Orient a base plane to the closest face at the supplied world point.
+    /// Uniform scaling acts about the base point before placement.
+    pub fn orient_plane(
+        &mut self,
+        source: &Plane,
+        target: Vec3,
+        scale: f64,
+        flip: bool,
+        rotation: f64,
+    ) -> Result<Mat4, String> {
+        if !scale.is_finite() || scale <= 0.0 || !rotation.is_finite() {
+            return Err("OrientOnSrf needs a positive finite scale and finite rotation.".into());
+        }
+        let source_normal = source.normal();
+        let source_x = source.x_axis.normalized();
+        if !source.origin.is_finite()
+            || !source_normal.is_finite()
+            || !source_x.is_finite()
+            || source_normal == Vec3::ZERO
+            || source_x == Vec3::ZERO
+        {
+            return Err("OrientOnSrf needs a valid source plane.".into());
+        }
+        let (point, triangle) = self.nearest(target)?;
+        let normal = triangle.normal * if flip { -1.0 } else { 1.0 };
+        let heading = if normal.cross(source_x).length() > EPS {
+            source_x
+        } else {
+            source.y_axis
+        };
+        let start = Frame::new(source_normal, source_x);
+        let face = Frame::new(normal, heading);
+        let roll = Mat4::rotation_axis(Vec3::ZERO, normal, rotation);
+        let end = Frame::new(normal, roll.transform_vector(face.normal));
+        let placement = start.transform_to(&end, source.origin, point);
+        let mapping = if scale == 1.0 {
+            placement
+        } else {
+            placement * Mat4::scaling_uniform(source.origin, scale)
+        };
+        if mapping.0.iter().flatten().any(|value| !value.is_finite()) {
+            return Err("OrientOnSrf exceeds the supported coordinate range.".into());
+        }
+        Ok(mapping)
     }
 
     /// Sample a curve and pull every sample to the closest mesh location.
@@ -144,7 +190,8 @@ impl MeshPull {
         }
         let mut runs: Vec<(usize, Vec<Vec3>)> = Vec::new();
         for t in parameters {
-            let (point, component) = self.nearest(source.point_at(t))?;
+            let (point, triangle) = self.nearest(source.point_at(t))?;
+            let component = triangle.component;
             if runs.last().is_none_or(|(id, _)| *id != component) {
                 runs.push((component, vec![point]));
             } else {
@@ -179,5 +226,36 @@ impl MeshPull {
                 })
             })
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn orient_a_base_plane_to_the_closest_mesh_face() {
+        let mesh = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::Y * 4.0, Vec3::Z * 4.0],
+            indices: vec![[0, 1, 2]],
+            normals: Vec::new(),
+        };
+        let mut target = MeshPull::new(&mesh, 1e-7).unwrap();
+        let source = Plane::world_xy_at(Vec3::new(2.0, 3.0, 4.0));
+        let near = Vec3::new(1.0, 1.0, 1.0);
+        let result = target.orient_plane(&source, near, 2.0, false, 0.0).unwrap();
+        assert!(
+            result
+                .transform_point(source.origin)
+                .distance(Vec3::new(0.0, 1.0, 1.0))
+                < 1e-9
+        );
+        assert!(result.transform_vector(Vec3::Z).distance(Vec3::X * 2.0) < 1e-9);
+        assert!(result.transform_vector(Vec3::X).distance(Vec3::Y * 2.0) < 1e-9);
+        let flipped = target
+            .orient_plane(&source, near, 1.0, true, std::f64::consts::FRAC_PI_2)
+            .unwrap();
+        assert!(flipped.transform_vector(Vec3::Z).distance(-Vec3::X) < 1e-9);
+        assert!(flipped.transform_vector(Vec3::X).distance(-Vec3::Z) < 1e-9);
     }
 }

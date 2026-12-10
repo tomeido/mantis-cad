@@ -145,17 +145,6 @@ fn at(path: &Curve, t: f64) -> Result<Vec3, String> {
     Ok(tangent)
 }
 
-fn between(from: &Frame, to: &Frame, source: Vec3, target: Vec3) -> Mat4 {
-    let mut transform = Mat4::identity();
-    for (index, axis) in [Vec3::X, Vec3::Y, Vec3::Z].into_iter().enumerate() {
-        let column = to.world(from.local(axis));
-        transform.0[index] = [column.x, column.y, column.z, 0.0];
-    }
-    let offset = target - transform.transform_vector(source);
-    transform.0[3] = [offset.x, offset.y, offset.z, 1.0];
-    transform
-}
-
 fn freeform(
     path: &Curve,
     stations: &[(f64, Vec3)],
@@ -199,7 +188,7 @@ fn freeform(
     Ok(frames
         .iter()
         .zip(stations)
-        .map(|(frame, &(_, point))| between(&start, frame, base, point))
+        .map(|(frame, &(_, point))| start.transform_to(frame, base, point))
         .collect())
 }
 
@@ -252,7 +241,7 @@ impl Curve {
         let rolled =
             Mat4::rotation_axis(Vec3::ZERO, tangent, rotation).transform_vector(end.normal);
         let end = Frame::new(tangent, rolled);
-        let transform = between(&start, &end, source.origin, point);
+        let transform = start.transform_to(&end, source.origin, point);
         if transform
             .0
             .iter()
@@ -317,7 +306,7 @@ impl Curve {
                 frames
                     .iter()
                     .zip(stations)
-                    .map(|(frame, (_, point))| between(&frames[0], frame, base, point))
+                    .map(|(frame, (_, point))| frames[0].transform_to(frame, base, point))
                     .collect()
             }
         };
