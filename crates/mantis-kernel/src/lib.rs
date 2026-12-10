@@ -4,6 +4,7 @@
 //! Everything here must compile for wasm32-unknown-unknown.
 
 mod area;
+pub mod bend;
 pub mod curve;
 pub mod curve_corner;
 pub mod curve_extend;
