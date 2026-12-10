@@ -1076,7 +1076,8 @@ fn hatch_edge_path(
                 fields.scaled(code + 10, None, scale)?,
             ))
         };
-        let (edge, samples) = match Fields(std::slice::from_ref(kind)).flags(72)? {
+        let kind = Fields(std::slice::from_ref(kind)).flags(72)?;
+        let (edge, samples) = match kind {
             1 => (
                 Curve::Line {
                     a: point(10)?,
@@ -1084,34 +1085,36 @@ fn hatch_edge_path(
                 },
                 1,
             ),
-            2 => {
-                let radius = fields.scaled(40, None, scale)?;
-                let start = fields.number(50, None)?;
-                let end = fields.number(51, None)?;
-                let difference = end - start;
-                let sweep = if difference.abs() >= 360.0 {
-                    360.0
+            2 | 3 => {
+                let mut edge_plane = Plane {
+                    origin: point(10)?,
+                    ..plane
+                };
+                let (radius, ratio) = if kind == 2 {
+                    (fields.scaled(40, None, scale)?, 1.0)
                 } else {
-                    difference.rem_euclid(360.0)
+                    let major = plane.x_axis * fields.scaled(11, None, scale)?
+                        + plane.y_axis * fields.scaled(21, None, scale)?;
+                    let ratio = fields.number(40, None)?;
+                    edge_plane.x_axis = major.normalized();
+                    edge_plane.y_axis = plane.normal().cross(edge_plane.x_axis);
+                    if edge_plane.x_axis == Vec3::ZERO || !(0.0 < ratio && ratio <= 1.0) {
+                        return Err("Solid hatch ellipse needs a nonzero major axis and a minor-to-major ratio in (0, 1].".into());
+                    }
+                    (major.length(), ratio)
                 };
-                let direction = match fields.number(73, None)? {
-                    0.0 => -1.0,
-                    1.0 => 1.0,
-                    _ => return Err("Solid hatch arc direction must be 0 or 1.".into()),
+                let (start, sweep) = hatch_arc_angles(fields, ratio)?;
+                let edge = if ratio == 1.0 {
+                    Curve::Arc {
+                        plane: edge_plane,
+                        radius,
+                        start_angle: start,
+                        end_angle: start + sweep,
+                    }
+                } else {
+                    Curve::elliptic_arc(&edge_plane, radius, radius * ratio, start, start + sweep)
                 };
-                // Clockwise angles in edge records are measured clockwise
-                // from the positive OCS X axis.
-                let start_angle = direction * start.rem_euclid(360.0).to_radians();
-                let edge = Curve::Arc {
-                    plane: Plane {
-                        origin: point(10)?,
-                        ..plane
-                    },
-                    radius,
-                    start_angle,
-                    end_angle: start_angle + direction * sweep.to_radians(),
-                };
-                (edge, ((sweep * 64.0 / 360.0).ceil() as usize).max(4))
+                (edge, ((sweep.abs() * 64.0 / TAU).ceil() as usize).max(4))
             }
             _ => return Ok(None),
         };
@@ -1133,6 +1136,39 @@ fn hatch_edge_path(
         return Err("Solid hatch boundary edges must form a closed loop.".into());
     }
     Ok(Some(points))
+}
+
+fn hatch_arc_angles(fields: Fields<'_>, ratio: f64) -> Result<(f64, f64), String> {
+    let first = fields.number(50, None)?;
+    let last = fields.number(51, None)?;
+    let difference = last - first;
+    let direction = match fields.number(73, None)? {
+        0.0 => -1.0,
+        1.0 => 1.0,
+        _ => return Err("Solid hatch arc direction must be 0 or 1.".into()),
+    };
+    // Hatch ellipse edges store the direction of each endpoint ray. Convert
+    // that angle to the parameter of its point on the ellipse.
+    let parameter = |angle: f64| {
+        let angle = angle.rem_euclid(360.0).to_radians();
+        if ratio == 1.0 {
+            angle
+        } else {
+            angle.sin().atan2(ratio * angle.cos())
+        }
+    };
+    if difference == 0.0 {
+        return Err("Solid hatch arc angles coincide.".into());
+    }
+    let start = parameter(first);
+    let sweep = if difference.abs() >= 360.0 {
+        TAU
+    } else if ratio == 1.0 {
+        difference.rem_euclid(360.0).to_radians()
+    } else {
+        (parameter(last) - start).rem_euclid(TAU)
+    };
+    Ok((direction * start, direction * sweep))
 }
 
 fn lightweight_polyline(fields: Fields<'_>, scale: f64) -> Result<Curve, String> {
@@ -1537,7 +1573,7 @@ mod tests {
         assert!(
             matches!(read_ascii(open_loop.as_bytes()), Err(error) if error.contains("closed loop"))
         );
-        let unsupported = input.replacen("72\n2", "72\n3", 1);
+        let unsupported = input.replacen("72\n2", "72\n4", 1);
         let drawing = read_ascii(unsupported.as_bytes()).unwrap();
         assert_eq!(drawing.skipped, 1);
         assert!(matches!(
@@ -1547,6 +1583,37 @@ mod tests {
                 ..
             }]
         ));
+    }
+
+    #[test]
+    fn solid_hatch_imports_elliptic_edge_ray_angles_in_both_directions() {
+        let angle = 0.5_f64.atan().to_degrees();
+        let x = 4.0 * std::f64::consts::FRAC_1_SQRT_2;
+        let y = 2.0 * std::f64::consts::FRAC_1_SQRT_2;
+        for (first, last, ccw, chord_x) in [
+            (angle, 180.0 - angle, 1, -x),
+            (180.0 + angle, 360.0 - angle, 0, x),
+        ] {
+            let input = drawing(4, &format!(concat!(
+                "0\nHATCH\n8\nElliptic\n10\n0\n20\n0\n30\n3\n2\nSOLID\n70\n1\n91\n1\n",
+                "92\n1\n93\n2\n72\n3\n10\n0\n20\n0\n11\n4\n21\n0\n40\n0.5\n50\n{}\n51\n{}\n73\n{}\n",
+                "72\n1\n10\n{}\n20\n{}\n11\n{}\n21\n{}\n97\n0\n75\n0\n76\n1\n98\n0\n",
+            ), first, last, ccw, chord_x, y, -chord_x, y));
+            let drawing = read_ascii(input.as_bytes()).unwrap();
+            assert_eq!(drawing.skipped, 0);
+            let DxfGeometry::SolidHatch(fills) = &drawing.entities[0].geometry else {
+                panic!("expected an elliptical filled segment");
+            };
+            let [mesh] = fills.as_slice() else {
+                panic!("expected one filled segment");
+            };
+            let exact_area = 4.0 * (std::f64::consts::FRAC_PI_2 - 1.0);
+            assert!((mesh.area() - exact_area).abs() < 0.02, "{}", mesh.area());
+            assert!(mesh
+                .positions
+                .iter()
+                .all(|p| p.z == 3.0 && p.y >= y - 1e-10));
+        }
     }
 
     #[test]
