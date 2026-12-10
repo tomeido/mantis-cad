@@ -31,6 +31,7 @@ use curvature_graph::CurvatureGraph;
 use curve_ends::CurveEnds;
 use curve_grips::CurveGrips;
 use draft_angle::DraftAngle;
+pub(crate) use drawing::AngleSource;
 pub(crate) use drawing::CoordinateAxes;
 use drawing::{Drawing, SnapPreview, Tool};
 use edge_overlay::EdgeOverlay;
@@ -2749,18 +2750,18 @@ impl ViewportPanel {
     pub(crate) fn start_angular_dimension(
         &mut self,
         editable: bool,
-        arc: Option<(NodeId, Arc<Curve>)>,
+        source: Option<AngleSource>,
     ) -> Result<String, String> {
         if !editable {
             return Err("History is read-only; return to the latest block first.".into());
         }
         self.cancel_drawing();
-        let message = if arc.is_some() {
+        let message = if source.is_some() {
             "Pick the dimension arc location."
         } else {
             "Pick the angle apex."
         };
-        self.drawing.prepare_angular_dimension(arc);
+        self.drawing.prepare_angular_dimension(source);
         Ok(message.into())
     }
 

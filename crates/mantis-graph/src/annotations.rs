@@ -12,6 +12,56 @@ pub struct AngularDimension {
     sweep: f64,
 }
 
+struct IntersectingLines {
+    plane: Plane,
+    starts_and_ends: [[Vec3; 2]; 2],
+    directions: [Vec3; 2],
+}
+
+impl IntersectingLines {
+    fn new(first: &Curve, second: &Curve) -> Result<Self, &'static str> {
+        if !first.is_straight_segment() || !second.is_straight_segment() {
+            return Err("Select two straight curve segments to measure an angle.");
+        }
+        let [a, b] = [first, second].map(|curve| [curve.point_at(0.0), curve.point_at(1.0)]);
+        let lengths = [a[0].distance(a[1]), b[0].distance(b[1])];
+        if !lengths
+            .into_iter()
+            .all(|length| length.is_finite() && length > 1e-9)
+        {
+            return Err("Both lines must have distinct, finite endpoints.");
+        }
+        let u = (a[1] - a[0]) / lengths[0];
+        let v = (b[1] - b[0]) / lengths[1];
+        let cross = u.cross(v);
+        let sine = cross.length();
+        if sine <= 1e-9 {
+            return Err("Parallel lines do not define a unique angle apex.");
+        }
+        let normal = cross / sine;
+        let difference = b[0] - a[0];
+        let tolerance = lengths[0].max(lengths[1]).max(1.0) * 1e-8;
+        if difference.dot(normal).abs() > tolerance {
+            return Err("The selected lines are skew. Choose coplanar lines.");
+        }
+        let distance = difference.cross(v).dot(normal) / sine;
+        let apex = a[0] + u * distance;
+        if !apex.is_finite() {
+            return Err("The line intersection exceeds the finite model coordinate range.");
+        }
+        let plane = Plane {
+            origin: apex,
+            x_axis: u,
+            y_axis: normal.cross(u),
+        };
+        Ok(Self {
+            plane,
+            starts_and_ends: [a, b],
+            directions: [u, v],
+        })
+    }
+}
+
 impl AngularDimension {
     pub fn new(
         apex: Vec3,
@@ -126,6 +176,41 @@ impl AngularDimension {
             return Err("The dimension arc exceeds the finite model coordinate range.");
         }
         Ok(dimension)
+    }
+
+    pub fn line_plane(first: &Curve, second: &Curve) -> Result<Plane, &'static str> {
+        Ok(IntersectingLines::new(first, second)?.plane)
+    }
+
+    pub fn from_lines(
+        first: &Curve,
+        second: &Curve,
+        placement: Vec3,
+    ) -> Result<Self, &'static str> {
+        let lines = IntersectingLines::new(first, second)?;
+        let apex = lines.plane.origin;
+        let [u, v] = lines.directions;
+        let normal = lines.plane.normal();
+        let relative = placement - apex;
+        let coefficients = [relative.cross(v).dot(normal), u.cross(relative).dot(normal)];
+        if !coefficients
+            .into_iter()
+            .all(|value| value.is_finite() && value.abs() > 1e-9)
+        {
+            return Err("Place the dimension inside one angle between the lines.");
+        }
+        let radius = relative
+            .dot(lines.plane.x_axis)
+            .hypot(relative.dot(lines.plane.y_axis));
+        let ray = |index: usize| {
+            let direction = lines.directions[index] * coefficients[index].signum();
+            lines.starts_and_ends[index]
+                .into_iter()
+                .filter(|point| (*point - apex).dot(direction) > 1e-9)
+                .min_by(|a, b| apex.distance(*a).total_cmp(&apex.distance(*b)))
+                .unwrap_or(apex + direction * radius)
+        };
+        Self::new(apex, ray(0), ray(1), placement)
     }
 
     pub fn arc(&self) -> Curve {
@@ -281,6 +366,36 @@ mod tests {
         let original = AngularDimension::from_arc(&clockwise, Vec3::new(3.0, 1.0, 5.0)).unwrap();
         assert!((original.radians().to_degrees() - 270.0).abs() < 1e-10);
         assert!(original.arc().point_at(0.25).y < 0.0);
+    }
+
+    #[test]
+    fn line_angles_use_extended_intersection_and_choose_the_placement_sector() {
+        let first = Curve::Line {
+            a: Vec3::new(2.0, 0.0, 0.0),
+            b: Vec3::new(6.0, 0.0, 0.0),
+        };
+        let second = Curve::Line {
+            a: Vec3::new(2.0, 2.0, 0.0),
+            b: Vec3::new(5.0, 5.0, 0.0),
+        };
+        let acute =
+            AngularDimension::from_lines(&first, &second, Vec3::new(4.0, 2.0, 0.0)).unwrap();
+        let obtuse =
+            AngularDimension::from_lines(&second, &first, Vec3::new(-1.0, 4.0, 0.0)).unwrap();
+        assert_eq!(acute.apex, Vec3::ZERO);
+        assert!(obtuse.apex.distance(Vec3::ZERO) < 1e-10);
+        assert!((acute.radians().to_degrees() - 45.0).abs() < 1e-10);
+        assert!((obtuse.radians().to_degrees() - 135.0).abs() < 1e-10);
+        let skew = Curve::Line {
+            a: Vec3::new(2.0, 2.0, 1.0),
+            b: Vec3::new(5.0, 5.0, 1.0),
+        };
+        assert!(AngularDimension::line_plane(&first, &skew).is_err());
+        let parallel = Curve::Line {
+            a: Vec3::Y,
+            b: Vec3::Y + Vec3::X,
+        };
+        assert!(AngularDimension::line_plane(&first, &parallel).is_err());
     }
 
     #[test]
