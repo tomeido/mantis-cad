@@ -303,6 +303,12 @@ MantisCAD 도면에는 표시 방식과 좌표가 함께 저장됩니다. DXF로
 120도의 직교 선을 같은 경계 안에 그립니다.
 [Rhino 해치 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/hatch.htm)
 
+`RevCloud Curve Divide 12 Angle 120`은 선택한 평면 곡선을 따라 원호 12개로
+수정 구름을 그립니다. 원호 각도는 90도부터 180도까지 지정할 수 있습니다.
+닫힌 곡선에서는 원호가 바깥으로 불어나고, `Flip`을 붙이면 방향이 뒤집힙니다.
+원의 반지름처럼 원본 곡선의 치수를 변경하면 수정 구름도 갱신됩니다.
+[Rhino 수정 구름 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/revcloud.htm)
+
 `DimAngle Points`는 꼭짓점, 두 방향을 정하는 점, 치수 원호 위치를 차례로 지정합니다.
 치수 원호를 어느 쪽에 놓는지에 따라 내각 또는 180°가 넘는 바깥쪽 각도를 표시합니다.
 원호를 선택하고 `DimAngle`을 실행하면 원본에 연결된 치수가 만들어집니다.

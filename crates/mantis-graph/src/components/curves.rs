@@ -3,7 +3,7 @@
 use super::{util, FnComponent};
 use crate::component::{Component, PortSpec};
 use crate::value::{Value, ValueKind};
-use mantis_kernel::ops::{curve_boolean, CurveRegionOp};
+use mantis_kernel::ops::{self, curve_boolean, CurveRegionOp};
 use mantis_kernel::polycurve::{close_curve, join_curves, DEFAULT_JOIN_TOLERANCE, MAX_JOIN_CURVES};
 use mantis_kernel::{Curve, KnotSpacing, NurbsCurve, Plane, Vec3};
 use std::sync::Arc;
@@ -486,6 +486,39 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
                 let curve = util::curve(inputs, 0, "curve")?;
                 let t = util::finite(inputs, 1, "parameter")?;
                 Ok(vec![Value::Number(curve.curvature_radius(t)?)])
+            },
+        }),
+        Arc::new(FnComponent {
+            type_name: "curve_revision_cloud",
+            label: "Revision Cloud from Curve",
+            category: "Curve",
+            inputs: || {
+                vec![
+                    PortSpec::item("curve", ValueKind::Curve),
+                    PortSpec::item_default("divisions", ValueKind::Number, Value::Number(12.0)),
+                    PortSpec::item_default("angle", ValueKind::Number, Value::Number(120.0)),
+                    PortSpec::item_default("flip", ValueKind::Bool, Value::Bool(false)),
+                    world_xy_default(),
+                ]
+            },
+            outputs: || vec![PortSpec::item("cloud", ValueKind::Curve)],
+            eval: |inputs, _| {
+                let source = util::curve(inputs, 0, "curve")?;
+                let count = util::finite(inputs, 1, "divisions")?;
+                if count.fract() != 0.0
+                    || !(2.0..=ops::MAX_REVISION_CLOUD_SEGMENTS as f64).contains(&count)
+                {
+                    return Err(format!(
+                        "RevCloud needs a whole number of divisions from 2 to {}.",
+                        ops::MAX_REVISION_CLOUD_SEGMENTS
+                    ));
+                }
+                let angle = util::finite(inputs, 2, "angle")?;
+                let flipped = util::boolean(inputs, 3, "flip")?;
+                let reference = util::plane(inputs, 4, "plane")?;
+                let cloud =
+                    ops::revision_cloud(&source, count as usize, angle, flipped, reference)?;
+                Ok(vec![Value::Curve(Arc::new(cloud))])
             },
         }),
         Arc::new(FnComponent {
