@@ -25,6 +25,7 @@ pub(crate) mod object_locks;
 mod snapping;
 mod transform_handles;
 
+use crate::commands::MeasurementDimension;
 use crate::state::Document;
 pub use construction_plane::{ConstructionPlanes, NamedConstructionPlanes};
 use curvature_graph::CurvatureGraph;
@@ -2875,27 +2876,37 @@ impl ViewportPanel {
         Ok("Pick the text origin.".into())
     }
 
-    pub(crate) fn start_area_dimension(
+    pub(crate) fn start_measurement_dimension(
         &mut self,
         source: NodeId,
         height: f64,
-        label: String,
+        label: &str,
+        measurement: MeasurementDimension,
     ) -> Result<String, String> {
-        let text = mantis_graph::PlanarText::validate_text(&label)?;
+        let text = mantis_graph::PlanarText::validate_text(label)?;
         self.cancel_drawing();
-        self.drawing.prepare_area_dimension(source, height, text);
-        Ok("Pick the area annotation origin.".into())
+        self.drawing
+            .prepare_measurement_dimension(source, height, text, measurement);
+        Ok(format!(
+            "Pick the {} annotation origin.",
+            measurement.noun()
+        ))
     }
 
-    pub(crate) fn start_area_leader(
+    pub(crate) fn start_measurement_leader(
         &mut self,
         source: NodeId,
         label: &str,
+        measurement: MeasurementDimension,
     ) -> Result<String, String> {
         let text = mantis_graph::LeaderAnnotation::validate_text(label)?;
         self.cancel_drawing();
-        self.drawing.prepare_area_leader(source, text);
-        Ok("Pick the area dimension leader arrow point.".into())
+        self.drawing
+            .prepare_measurement_leader(source, text, measurement);
+        Ok(format!(
+            "Pick the {} dimension leader arrow point.",
+            measurement.noun()
+        ))
     }
 
     pub(crate) fn start_leader(&mut self, editable: bool, text: &str) -> Result<String, String> {

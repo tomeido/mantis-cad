@@ -102,6 +102,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Label the area of a selected mesh or closed planar curve. Use Text for a planar label or Leader for an arrow with multiple vertices.",
     },
     CommandSpec {
+        name: "DimCurveLength",
+        component: "annotation_curve_length_dimension",
+        example: "DimCurveLength Text 1 0 0 0",
+        help: "Label the length of a selected curve. Use Text for a planar label or Leader for an arrow with multiple vertices.",
+    },
+    CommandSpec {
         name: "DimAligned",
         component: "aligned_dimension",
         example: "DimAligned 0 0 0 3 4 0 0 4 0",
@@ -1264,46 +1270,11 @@ impl CommandPalette {
                             message,
                         })
                 }
-                Ok((spec, options))
-                    if spec.name == "DimArea" && area_leader_arguments(&options).is_some() =>
-                {
-                    let points = area_leader_arguments(&options).unwrap_or_default();
-                    if points.is_empty() {
-                        area_dimension_source(doc, selection)
-                            .and_then(|(source, label)| {
-                                viewport.start_area_leader(source.0, &label)
-                            })
-                            .map(|message| CommandResult {
-                                selection: selection.clone(),
-                                message,
-                            })
-                    } else {
-                        let layer = viewport.active_layer(&doc.graph);
-                        execute_area_leader(doc, selection, points, layer)
-                    }
+                Ok((spec, options)) if MeasurementDimension::for_command(spec.name).is_some() => {
+                    let measurement = MeasurementDimension::for_command(spec.name)
+                        .expect("a measurement command matched");
+                    execute_viewport_measurement(doc, selection, &options, measurement, viewport)
                 }
-                Ok((spec, options)) if spec.name == "DimArea" => parse_area_dimension(&options)
-                    .and_then(|(height, origin)| {
-                        let (source, label) = area_dimension_source(doc, selection)?;
-                        if let Some(origin) = origin {
-                            let layer = viewport.active_layer(&doc.graph);
-                            place_area_dimension(
-                                doc,
-                                source,
-                                height,
-                                origin,
-                                viewport.construction_plane(),
-                                layer,
-                            )
-                        } else {
-                            viewport
-                                .start_area_dimension(source.0, height, label)
-                                .map(|message| CommandResult {
-                                    selection: selection.clone(),
-                                    message,
-                                })
-                        }
-                    }),
                 Ok((spec, options))
                     if spec.name == "DimAngle" && strip_angle_points(&options).1.is_empty() =>
                 {
@@ -3079,37 +3050,161 @@ fn parse_planar_text<'a>(
     Ok((output, height, origin, text))
 }
 
-fn parse_area_dimension(args: &[&str]) -> Result<(f64, Option<Vec3>), String> {
-    const USAGE: &str = "Use DimArea [Text] [height [X Y Z]].";
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MeasurementDimension {
+    Area,
+    CurveLength,
+}
+
+impl MeasurementDimension {
+    fn for_command(command: &str) -> Option<Self> {
+        match command {
+            "DimArea" => Some(Self::Area),
+            "DimCurveLength" => Some(Self::CurveLength),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn command(self) -> &'static str {
+        match self {
+            Self::Area => "DimArea",
+            Self::CurveLength => "DimCurveLength",
+        }
+    }
+
+    pub(crate) fn leader_command(self) -> &'static str {
+        match self {
+            Self::Area => "DimArea Leader",
+            Self::CurveLength => "DimCurveLength Leader",
+        }
+    }
+
+    pub(crate) fn noun(self) -> &'static str {
+        match self {
+            Self::Area => "area",
+            Self::CurveLength => "curve length",
+        }
+    }
+
+    fn analyzer(self) -> &'static str {
+        match self {
+            Self::Area => "area",
+            Self::CurveLength => "curve_length",
+        }
+    }
+
+    fn text_component(self) -> &'static str {
+        match self {
+            Self::Area => "annotation_area_dimension",
+            Self::CurveLength => "annotation_curve_length_dimension",
+        }
+    }
+
+    fn leader_component(self) -> &'static str {
+        match self {
+            Self::Area => "annotation_area_leader",
+            Self::CurveLength => "annotation_curve_length_leader",
+        }
+    }
+
+    fn accepts(self, value: &Value) -> bool {
+        matches!(
+            (self, value),
+            (_, Value::Curve(_)) | (Self::Area, Value::Mesh(_))
+        )
+    }
+
+    fn label(self, value: f64) -> Result<String, &'static str> {
+        match self {
+            Self::Area => mantis_graph::area_annotation_label(value),
+            Self::CurveLength => mantis_graph::curve_length_annotation_label(value),
+        }
+    }
+}
+
+fn execute_viewport_measurement(
+    doc: &mut Document,
+    selection: &BTreeSet<NodeId>,
+    options: &[&str],
+    measurement: MeasurementDimension,
+    viewport: &mut crate::viewport::ViewportPanel,
+) -> Result<CommandResult, String> {
+    let layer = viewport.active_layer(&doc.graph);
+    let message = if let Some(points) = measurement_leader_arguments(options) {
+        let (source, label) = measurement_source(doc, selection, measurement)?;
+        if !points.is_empty() {
+            return place_measurement_leader(doc, source, &label, points, layer, measurement);
+        }
+        viewport.start_measurement_leader(source.0, &label, measurement)?
+    } else {
+        let (height, origin) = parse_measurement_dimension(options, measurement)?;
+        let (source, label) = measurement_source(doc, selection, measurement)?;
+        if let Some(origin) = origin {
+            return place_measurement_dimension(
+                doc,
+                source,
+                height,
+                origin,
+                viewport.construction_plane(),
+                layer,
+                measurement,
+            );
+        }
+        viewport.start_measurement_dimension(source.0, height, &label, measurement)?
+    };
+    Ok(CommandResult {
+        selection: selection.clone(),
+        message,
+    })
+}
+
+fn parse_measurement_dimension(
+    args: &[&str],
+    measurement: MeasurementDimension,
+) -> Result<(f64, Option<Vec3>), String> {
     let args = match args {
         [mode, rest @ ..] if mode.eq_ignore_ascii_case("text") => rest,
         _ => args,
     };
-    let values = args.iter().map(|field| {
-        field.parse::<f64>().ok()
+    let values =
+        args.iter()
+            .map(|field| {
+                field.parse::<f64>().ok()
             .filter(|number| number.abs() <= 1e9)
-            .ok_or("Area annotation coordinates and height must be finite and within ±1,000,000,000.")
-    }).collect::<Result<Vec<_>, _>>()?;
+            .ok_or("Annotation coordinates and height must be finite and within ±1,000,000,000.")
+            })
+            .collect::<Result<Vec<_>, _>>()?;
     let (height, origin) = match values.as_slice() {
         [] => (1.0, None),
         [height] => (*height, None),
         [height, x, y, z] => (*height, Some(Vec3::new(*x, *y, *z))),
-        _ => return Err(USAGE.into()),
+        _ => {
+            return Err(format!(
+                "Use {} [Text] [height [X Y Z]].",
+                measurement.command()
+            ))
+        }
     };
     if height <= 1e-9 {
-        return Err("Area annotation height must be greater than 1e-9 model units.".into());
+        return Err("Annotation height must be greater than 1e-9 model units.".into());
     }
     Ok((height, origin))
 }
 
-fn area_dimension_source(
+fn measurement_source(
     doc: &mut Document,
     selection: &BTreeSet<NodeId>,
+    measurement: MeasurementDimension,
 ) -> Result<((NodeId, u16), String), String> {
     if !doc.editable() {
         return Err("History is read-only; return to the latest block first.".into());
     }
-    let message = "Select one visible mesh or closed planar curve to dimension.";
+    let message = match measurement {
+        MeasurementDimension::Area => {
+            "Select one visible mesh or closed planar curve to dimension."
+        }
+        MeasurementDimension::CurveLength => "Select one visible curve to dimension.",
+    };
     let selected = crate::viewport::object_locks::unlocked_selection(&doc.graph, selection);
     let source = selected
         .first()
@@ -3122,67 +3217,76 @@ fn area_dimension_source(
     let mut geometry = values
         .iter()
         .enumerate()
-        .filter(|(_, value)| matches!(value, Value::Mesh(_) | Value::Curve(_)));
+        .filter(|(_, value)| measurement.accepts(value));
     let (port, value) = geometry.next().ok_or(message)?;
     if geometry.next().is_some() {
         return Err(message.into());
     }
     let port = u16::try_from(port).map_err(|_| message)?;
-    let area = doc
+    let analyzer = doc
         .registry
-        .get("area")
-        .ok_or("The area component is unavailable.")?;
-    let measured = area.eval(std::slice::from_ref(value), &BTreeMap::new())?;
+        .get(measurement.analyzer())
+        .ok_or_else(|| format!("The {} component is unavailable.", measurement.noun()))?;
+    let measured = analyzer.eval(std::slice::from_ref(value), &BTreeMap::new())?;
     let [Value::Number(value)] = measured.as_slice() else {
-        return Err("The selected object has no measurable area.".into());
+        return Err(format!(
+            "The selected object has no measurable {}.",
+            measurement.noun()
+        ));
     };
-    Ok(((source, port), mantis_graph::area_annotation_label(*value)?))
+    Ok(((source, port), measurement.label(*value)?))
 }
 
-fn area_leader_arguments<'a>(args: &'a [&'a str]) -> Option<&'a [&'a str]> {
+fn measurement_leader_arguments<'a>(args: &'a [&'a str]) -> Option<&'a [&'a str]> {
     let (mode, points) = args.split_first()?;
     mode.eq_ignore_ascii_case("leader").then_some(points)
 }
 
-fn add_area_measurement(recipe: &mut Recipe, source: (NodeId, u16)) -> NodeId {
-    let measurement = recipe.add("area");
+fn add_measurement(
+    recipe: &mut Recipe,
+    source: (NodeId, u16),
+    measurement: MeasurementDimension,
+) -> NodeId {
+    let analyzer = recipe.add(measurement.analyzer());
     recipe.ops.push(GraphOp::Connect {
         from: source,
-        to: (measurement, 0),
+        to: (analyzer, 0),
     });
-    measurement
+    analyzer
 }
 
-fn execute_area_leader(
+fn place_measurement_leader(
     doc: &mut Document,
-    selection: &BTreeSet<NodeId>,
+    source: (NodeId, u16),
+    label: &str,
     args: &[&str],
     layer: Option<NodeId>,
+    measurement: MeasurementDimension,
 ) -> Result<CommandResult, String> {
-    let (source, label) = area_dimension_source(doc, selection)?;
     let coordinates = parse_leader_coordinates(args.iter().copied())?;
-    mantis_graph::LeaderAnnotation::new(leader_points(&coordinates), &label)?;
+    mantis_graph::LeaderAnnotation::new(leader_points(&coordinates), label)?;
     let mut recipe = Recipe::default();
-    let dimension = recipe.add("annotation_area_leader");
-    let measurement = add_area_measurement(&mut recipe, source);
+    let dimension = recipe.add(measurement.leader_component());
+    let analyzer = add_measurement(&mut recipe, source, measurement);
     let points = recipe.coordinate_points(&coordinates);
-    recipe.wire(measurement, dimension, 0);
+    recipe.wire(analyzer, dimension, 0);
     recipe.wire(points, dimension, 1);
-    complete_area_annotation(doc, recipe, dimension, layer)
+    complete_measurement(doc, recipe, dimension, layer, measurement)
 }
 
-fn place_area_dimension(
+fn place_measurement_dimension(
     doc: &mut Document,
     source: (NodeId, u16),
     height: f64,
     origin: Vec3,
     plane: Plane,
     layer: Option<NodeId>,
+    measurement: MeasurementDimension,
 ) -> Result<CommandResult, String> {
     let mut recipe = Recipe::default();
-    let measurement = add_area_measurement(&mut recipe, source);
-    let dimension = recipe.add("annotation_area_dimension");
-    recipe.wire(measurement, dimension, 0);
+    let analyzer = add_measurement(&mut recipe, source, measurement);
+    let dimension = recipe.add(measurement.text_component());
+    recipe.wire(analyzer, dimension, 0);
     for (index, (name, vector)) in ["Origin", "Width axis", "Height axis"]
         .into_iter()
         .zip([origin, plane.x_axis * height, plane.y_axis * height])
@@ -3195,14 +3299,15 @@ fn place_area_dimension(
             name,
         );
     }
-    complete_area_annotation(doc, recipe, dimension, layer)
+    complete_measurement(doc, recipe, dimension, layer, measurement)
 }
 
-fn complete_area_annotation(
+fn complete_measurement(
     doc: &mut Document,
     mut recipe: Recipe,
     dimension: NodeId,
     layer: Option<NodeId>,
+    measurement: MeasurementDimension,
 ) -> Result<CommandResult, String> {
     if let Some(layer) = layer {
         recipe.param(
@@ -3211,12 +3316,12 @@ fn complete_area_annotation(
             ParamValue::Text(layer.to_hex()),
         );
     }
-    recipe.evaluate(doc, "DimArea")?;
+    recipe.evaluate(doc, measurement.command())?;
     recipe.layout(doc);
     doc.apply_ops(recipe.ops)?;
     Ok(CommandResult {
         selection: BTreeSet::from([dimension]),
-        message: "Placed a linked area dimension.".into(),
+        message: format!("Placed a linked {} dimension.", measurement.noun()),
     })
 }
 
@@ -4072,15 +4177,21 @@ fn execute_with_context(
     if let Some(kind) = annotation_kind {
         return execute_annotation_text(doc, selection, input, kind);
     }
-    if spec.name == "DimArea" {
-        if let Some(points) = area_leader_arguments(&args) {
-            return execute_area_leader(doc, selection, points, layer);
+    if let Some(measurement) = MeasurementDimension::for_command(spec.name) {
+        if let Some(points) = measurement_leader_arguments(&args) {
+            let (source, label) = measurement_source(doc, selection, measurement)?;
+            return place_measurement_leader(doc, source, &label, points, layer, measurement);
         }
-        let (height, origin) = parse_area_dimension(&args)?;
-        let origin = origin.ok_or("Enter the X, Y and Z coordinates of the area label.")?;
-        let (source, _) = area_dimension_source(doc, selection)?;
+        let (height, origin) = parse_measurement_dimension(&args, measurement)?;
+        let origin = origin.ok_or_else(|| {
+            format!(
+                "Enter the X, Y and Z coordinates of the {} label.",
+                measurement.noun()
+            )
+        })?;
+        let (source, _) = measurement_source(doc, selection, measurement)?;
         let plane = construction_plane.unwrap_or_else(Plane::world_xy);
-        return place_area_dimension(doc, source, height, origin, plane, layer);
+        return place_measurement_dimension(doc, source, height, origin, plane, layer, measurement);
     }
     if matches!(spec.name, "DimRadius" | "DimDiameter") {
         return execute_radial_dimension(doc, selection, &args, spec.name == "DimDiameter", layer);
@@ -7757,6 +7868,74 @@ BLOCK_RECORD
     }
 
     #[test]
+    fn curve_length_dimensions_follow_open_and_closed_curves() {
+        let mut document = doc();
+        let empty = BTreeSet::new();
+        let line = run(&mut document, &empty, "Line 0 0 0 3 4 0");
+        let selected = run(&mut document, &line, "DimCurveLength Text 1 0 3 0");
+        let Value::PlanarText(line_label) = first(&mut document, &selected) else {
+            panic!("expected a length label for an open curve");
+        };
+        assert_eq!(&*line_label.text, "Length 5");
+        let box_mesh = run(&mut document, &empty, "Box 2 2 2");
+        let before = document.graph.clone();
+        assert!(execute(&mut document, &box_mesh, "DimCurveLength Text 1 0 3 0").is_err());
+        assert_eq!(document.graph, before);
+
+        let circle = run(&mut document, &empty, "Circle 2");
+        let label = run(&mut document, &circle, "DimCurveLength Text 1 0 3 0");
+        let leader = run(
+            &mut document,
+            &circle,
+            "DimCurveLength Leader 1 0 0 3 2 0 6 2 0",
+        );
+        let Value::PlanarText(original_label) = first(&mut document, &label) else {
+            panic!("expected linked curve length text");
+        };
+        let Value::LeaderAnnotation(original_leader) = first(&mut document, &leader) else {
+            panic!("expected a linked curve length leader");
+        };
+        assert_eq!(&*original_label.text, "Length 12.566");
+        assert_eq!(original_leader.text, original_label.text);
+
+        let circle = *circle.first().unwrap();
+        let radius = document
+            .graph
+            .edges
+            .iter()
+            .find(|edge| edge.to == (circle, 1))
+            .unwrap()
+            .from
+            .0;
+        document
+            .apply_ops(vec![GraphOp::SetParam {
+                id: radius,
+                key: "value".into(),
+                value: ParamValue::Number(3.0),
+            }])
+            .unwrap();
+        let Value::PlanarText(updated_label) = first(&mut document, &label) else {
+            panic!("expected updated curve length text");
+        };
+        let Value::LeaderAnnotation(updated_leader) = first(&mut document, &leader) else {
+            panic!("expected an updated curve length leader");
+        };
+        assert_eq!(&*updated_label.text, "Length 18.85");
+        assert_eq!(updated_leader.text, updated_label.text);
+        assert_eq!(updated_label.origin, original_label.origin);
+        assert_eq!(updated_leader.points(), original_leader.points());
+        document.undo_pending().unwrap();
+        assert_eq!(
+            first(&mut document, &label),
+            Value::PlanarText(original_label)
+        );
+        assert_eq!(
+            first(&mut document, &leader),
+            Value::LeaderAnnotation(original_leader)
+        );
+    }
+
+    #[test]
     fn measurements_report_editable_results_and_reject_undefined_geometry() {
         let mut d = doc();
         let left = run(&mut d, &BTreeSet::new(), "Point 0 0 0");
@@ -9271,6 +9450,7 @@ BLOCK_RECORD
                         .collect()
                 }
                 "SetPt" | "Align" => run(&mut d, &BTreeSet::new(), "Point 2 3 4"),
+                "DimCurveLength" => run(&mut d, &BTreeSet::new(), "Line 0 0 0 3 4 0"),
                 "SetDotText" => run(&mut d, &BTreeSet::new(), "Dot 0 0 0 Initial note"),
                 "SetText" => run(&mut d, &BTreeSet::new(), "Text 2 0 0 0 | Initial text"),
                 "SetLeaderText" => run(

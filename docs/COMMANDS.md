@@ -281,6 +281,12 @@ MantisCAD 도면에는 표시 방식과 좌표가 함께 저장됩니다. DXF로
 두 개 이상의 XYZ 좌표를 입력할 수도 있습니다.
 [Rhino 면적 치수 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/dimension_commands.htm#DimArea)
 
+`DimCurveLength`는 선택한 곡선의 전체 길이를 원본에 연결된 주석으로 표시합니다.
+`DimCurveLength Text 1 0 3 0`으로 글자 높이와 XYZ 위치를 입력하거나, 명령을
+실행한 뒤 뷰포트에서 위치를 선택합니다. `DimCurveLength Leader`로 지시선을
+선택한 경우 점을 차례로 클릭한 뒤 Enter를 누르면 배치됩니다.
+[Rhino 곡선 길이 치수 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/dimension_commands.htm#DimCurveLength)
+
 `DimAngle Points`는 꼭짓점, 두 방향을 정하는 점, 치수 원호 위치를 차례로 지정합니다.
 치수 원호를 어느 쪽에 놓는지에 따라 내각 또는 180°가 넘는 바깥쪽 각도를 표시합니다.
 원호를 선택하고 `DimAngle`을 실행하면 원본에 연결된 치수가 만들어집니다.
