@@ -2099,6 +2099,12 @@ pub fn import_geometry_file(
                 let geometry = match entity.geometry {
                     DxfGeometry::Point(point) => GeometryData::Point { point },
                     DxfGeometry::Curve(curve) => GeometryData::Curve { curve },
+                    DxfGeometry::PatternHatch(lines) => GeometryData::Collection {
+                        items: lines
+                            .into_iter()
+                            .map(|curve| GeometryData::Curve { curve })
+                            .collect(),
+                    },
                     DxfGeometry::SolidHatch(mut fills) => {
                         if fills.len() == 1 {
                             GeometryData::Mesh {

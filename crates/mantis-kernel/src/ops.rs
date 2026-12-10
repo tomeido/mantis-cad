@@ -18,6 +18,7 @@ pub use curve_boolean::{curve_boolean, CurveRegionOp};
 pub use regions::{
     planar_cross_hatch_lines, planar_hatch_lines, planar_hatch_solid, planar_regions,
 };
+pub(crate) use regions::{planar_hatch_families, HatchFamily};
 pub use revision_cloud::{
     revision_cloud, revision_cloud_by_chord_length, revision_cloud_through_points,
     MAX_REVISION_CLOUD_SEGMENTS,
