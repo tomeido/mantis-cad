@@ -987,6 +987,37 @@ def extract_surface_control_points(inputs, warnings, document):
     return result
 
 
+def surface_control_parameter(index, degree, knots, multiplicities):
+    # The average of the next degree knots gives this control point's Greville parameter.
+    sequence = [value for value, count in zip(knots, multiplicities) for _ in range(count)]
+    return math.fsum(value / degree for value in sequence[index:index + degree])
+
+
+def surface_control_displacement(face, surface, u_index, v_index, offset):
+    u = surface_control_parameter(u_index, surface.UDegree(), surface.UKnots(), surface.UMultiplicities())
+    v = surface_control_parameter(v_index, surface.VDegree(), surface.VKnots(), surface.VMultiplicities())
+    u_min, u_max, v_min, v_max = surface.Bounds()
+    position, tangent_u, tangent_v = gp_Pnt(), gp_Vec(), gp_Vec()
+    try:
+        surface.D1(min(max(u, u_min), u_max), min(max(v, v_min), v_max), position, tangent_u, tangent_v)
+    except RuntimeError as error:
+        raise BridgeError("The selected control point has no usable surface tangents") from error
+
+    def direction(vector, min_length=0.0):
+        components = vector.Coord()
+        length = math.hypot(*components)
+        if not math.isfinite(length) or length <= min_length:
+            raise BridgeError("The selected control point has no usable surface directions")
+        return gp_Vec(*(component / length for component in components))
+
+    u_axis, v_axis = direction(tangent_u), direction(tangent_v)
+    normal = direction(u_axis.Crossed(v_axis), 1e-10)
+    if face.Orientation() == TopAbs_REVERSED:
+        normal.Reverse()
+    du, dv, dn = offset
+    return u_axis.Multiplied(du).Added(v_axis.Multiplied(dv)).Added(normal.Multiplied(dn))
+
+
 def edit_surface_control_point(inputs, parameters, warnings, document):
     face, surface = standalone_nurbs_face(inputs, warnings, document, "Edit Surface Control Point")
     u, v = parameters.get("u_index", 1), parameters.get("v_index", 1)
@@ -994,11 +1025,16 @@ def edit_surface_control_point(inputs, parameters, warnings, document):
     if type(u) is not int or type(v) is not int or not (1 <= u <= nu and 1 <= v <= nv):
         raise BridgeError(f"Control point U must be 1–{nu} and V must be 1–{nv}")
     offset = xyz(parameters.get("offset", ZERO))
+    directions = parameters.get("offset_directions", "world")
+    if directions not in ("world", "surface"):
+        raise BridgeError("Choose world axes or surface directions")
     current_weight = surface.Weight(u, v)
     weight = number(parameters.get("weight", current_weight), "control point weight", positive=True)
     if not any(offset) and weight == current_weight:
         raise BridgeError("Enter a control point offset or a different weight")
-    pole = surface.Pole(u, v).Translated(gp_Vec(*offset))
+    displacement = (surface_control_displacement(face, surface, u, v, offset)
+                    if directions == "surface" and any(offset) else gp_Vec(*offset))
+    pole = surface.Pole(u, v).Translated(displacement)
     edited = surface.Copy()
     edited.SetPole(u, v, pole, weight)
     return refined_nurbs_result(face, edited, inputs[0], parameters, warnings)
@@ -3224,7 +3260,7 @@ def brep(request):
         return extract_isocurves(inputs, parameters, warnings, request.get("document"))
     elif operation == "extract_surface_control_points":
         return extract_surface_control_points(inputs, warnings, request.get("document"))
-    elif operation == "edit_surface_control_point":
+    elif operation in ("edit_surface_control_point", "edit_surface_control_point_uvn"):
         return edit_surface_control_point(inputs, parameters, warnings, request.get("document"))
     elif operation == "match_surface_boundary":
         return match_surface_boundary(inputs, parameters, warnings, request.get("document"))

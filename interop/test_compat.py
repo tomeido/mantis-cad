@@ -2066,6 +2066,40 @@ class CompatibilityTests(unittest.TestCase):
             with self.subTest(parameters=parameters), self.assertRaisesRegex(common.BridgeError, error):
                 ocp.brep(dict(request, parameters=parameters))
 
+    def test_edit_surface_control_point_follows_local_tangents_and_oriented_normal(self):
+        points = [{"geometry": {"kind": "point", "point": p(x + y / 2, y, z + y / 2)}}
+                  for y in (0, 2) for x, z in ((0, 0), (2, 2), (4, 0))]
+        records = ocp.brep({"operation": "surface_control_point_grid", "objects": points,
+                            "parameters": {"counts": [3, 2], "degrees": [2, 1]}})["objects"]
+        face, original = ocp.standalone_nurbs_face(records, [], None, "Local direction fixture")
+        face.Reverse()
+        source = ocp.shape_record(face, "Tilted curved sheet")
+        source["layer"] = "Design"
+        parameters = {"u_index": 2, "v_index": 1, "offset": p(.5, 1.25, .75),
+                      "offset_directions": "surface"}
+        request = {"operation": "edit_surface_control_point_uvn", "objects": [source], "parameters": parameters}
+        result = ocp.brep(request)
+        record, = result["objects"]
+        self.assertEqual(record["layer"], "Design")
+
+        # At the middle U control point, the U tangent is horizontal. The
+        # V tangent follows (1, 2, 1), and the face normal is reversed.
+        v_step, n_step = 1.25 / math.sqrt(6), .75 / math.sqrt(5)
+        expected = (2.5 + v_step, 2 * v_step + n_step, 2 + v_step - 2 * n_step)
+        path = self.root / "surface-local-move.3dm"
+        bridge.export_3dm({"path": str(path), "objects": [record]})
+        saved = rhino.File3dm.Read(str(path)).Objects[0].Geometry.Faces[0]
+        self.assertTrue(saved.OrientationIsReversed)
+        controls = saved.ToNurbsSurface().Points
+        for v in range(2):
+            for u in range(3):
+                point = controls[u, v]
+                position = expected if (u, v) == (1, 0) else original.Pole(u + 1, v + 1).Coord()
+                self.assertLess(math.dist((point.X, point.Y, point.Z), position), 1e-12)
+                self.assertEqual(point.W, 1.)
+        with self.assertRaisesRegex(common.BridgeError, "world axes or surface directions"):
+            ocp.brep(dict(request, parameters=dict(parameters, offset_directions="bad")))
+
     def test_extend_nurbs_surface_keeps_original_region_and_exports_editable_3dm(self):
         def make_surface(bulge):
             points = [{"geometry": {"kind": "point", "point": p(x, y, z)}}
