@@ -123,7 +123,7 @@ pub enum Draw {
         diameter: bool,
     },
     AngularDimension([Vec3; 4]),
-    ArcAngle {
+    CurveAngle {
         sources: BTreeSet<NodeId>,
         placement: Vec3,
     },
@@ -192,7 +192,7 @@ impl Draw {
             | Self::Mirror { sources, .. }
             | Self::SetCoordinates { sources, .. }
             | Self::RadialDimension { sources, .. }
-            | Self::ArcAngle { sources, .. }
+            | Self::CurveAngle { sources, .. }
             | Self::MoveControlPoint { sources, .. } => Some(sources),
             _ => None,
         }
@@ -237,7 +237,7 @@ impl Draw {
                 }
                 command
             }
-            Self::ArcAngle {
+            Self::CurveAngle {
                 placement: Vec3 { x, y, z },
                 ..
             } => format!("DimAngle {x} {y} {z}"),
@@ -363,12 +363,48 @@ pub(super) struct Drawing {
     coordinate_axes: CoordinateAxes,
     curve_reference: Option<CurveDimensionReference>,
     dimension_axis: Option<DimensionAxis>,
+    angle_source: Option<AngleSource>,
 }
 
 struct CurveDimensionReference {
     source: NodeId,
     curve: Arc<Curve>,
     diameter: bool,
+}
+
+pub(crate) enum AngleSource {
+    Arc(NodeId, Arc<Curve>),
+    Lines([(NodeId, Arc<Curve>); 2]),
+}
+
+impl AngleSource {
+    fn plane(&self) -> Option<Plane> {
+        match self {
+            Self::Arc(_, curve) => match curve.as_ref() {
+                Curve::Arc { plane, .. } => Some(*plane),
+                _ => None,
+            },
+            Self::Lines([(_, first), (_, second)]) => {
+                AngularDimension::line_plane(first, second).ok()
+            }
+        }
+    }
+
+    pub(crate) fn dimension(&self, point: Vec3) -> Result<AngularDimension, &'static str> {
+        match self {
+            Self::Arc(_, curve) => AngularDimension::from_arc(curve, point),
+            Self::Lines([(_, first), (_, second)]) => {
+                AngularDimension::from_lines(first, second, point)
+            }
+        }
+    }
+
+    fn nodes(&self) -> BTreeSet<NodeId> {
+        match self {
+            Self::Arc(id, _) => BTreeSet::from([*id]),
+            Self::Lines([(first, _), (second, _)]) => BTreeSet::from([*first, *second]),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -379,13 +415,9 @@ pub(super) enum SnapPreview {
 }
 
 impl Drawing {
-    pub(super) fn prepare_angular_dimension(&mut self, arc: Option<(NodeId, Arc<Curve>)>) {
+    pub(super) fn prepare_angular_dimension(&mut self, source: Option<AngleSource>) {
         self.tool = Tool::AngularDimension;
-        self.curve_reference = arc.map(|(source, curve)| CurveDimensionReference {
-            source,
-            curve,
-            diameter: false,
-        });
+        self.angle_source = source;
     }
 
     pub(super) fn prepare_linear_dimension(&mut self, axis: Option<DimensionAxis>) {
@@ -490,6 +522,7 @@ impl Drawing {
             self.transform_sources.clear();
             self.curve_reference = None;
             self.dimension_axis = None;
+            self.angle_source = None;
             if self.tool.transforms_objects() {
                 self.transform_sources.extend(
                     items
@@ -687,7 +720,7 @@ impl Drawing {
             }
             (Tool::RadialDimension, _) => "Click where the dimension label belongs · Esc cancel",
             (Tool::AngularDimension, _)
-                if self.curve_reference.is_some() || self.points.len() == 3 =>
+                if self.angle_source.is_some() || self.points.len() == 3 =>
             {
                 "Click where the dimension arc belongs · Esc cancel"
             }
@@ -743,6 +776,7 @@ impl Drawing {
         self.transform_sources.clear();
         self.curve_reference = None;
         self.dimension_axis = None;
+        self.angle_source = None;
     }
 
     pub fn accept_transform(&mut self, scene: &[SceneItem]) -> Result<(), &'static str> {
@@ -782,10 +816,10 @@ impl Drawing {
         let action = match (self.tool, first) {
             (Tool::Select, _) => return Ok(None),
             (Tool::AngularDimension, _) => {
-                if let Some(reference) = &self.curve_reference {
-                    AngularDimension::from_arc(&reference.curve, point)?;
-                    Draw::ArcAngle {
-                        sources: BTreeSet::from([reference.source]),
+                if let Some(reference) = &self.angle_source {
+                    reference.dimension(point)?;
+                    Draw::CurveAngle {
+                        sources: reference.nodes(),
                         placement: point,
                     }
                 } else if let [apex, first, second] = self.points.as_slice() {
@@ -1018,6 +1052,11 @@ impl Drawing {
             }
             _ => picking_plane,
         };
+        let picking_plane = self
+            .angle_source
+            .as_ref()
+            .and_then(AngleSource::plane)
+            .unwrap_or(picking_plane);
         let plane = &picking_plane;
         let snap = self.closest_object_snap(project, pointer, settings);
         if let Some(point) = snap {
@@ -1167,17 +1206,17 @@ impl Drawing {
             );
         }
         let start = self.points.first().copied();
+        if let Some(source) = &self.angle_source {
+            if let Ok(dimension) = source.dimension(point) {
+                annotation::paint_angular_dimension(dimension, project, painter, color);
+            }
+        }
         match (self.tool, &self.curve_reference, self.points.as_slice()) {
             (Tool::RadialDimension, Some(reference), _) => {
                 if let Ok(dimension) =
                     RadialDimension::new(&reference.curve, point, reference.diameter)
                 {
                     annotation::paint_radial_dimension(dimension, project, painter, color);
-                }
-            }
-            (Tool::AngularDimension, Some(reference), _) => {
-                if let Ok(dimension) = AngularDimension::from_arc(&reference.curve, point) {
-                    annotation::paint_angular_dimension(dimension, project, painter, color);
                 }
             }
             (Tool::AngularDimension, None, [apex, first, second]) => {

@@ -84,7 +84,7 @@ const COMMANDS: &[CommandSpec] = &[
         name: "DimAngle",
         component: "angular_dimension",
         example: "DimAngle Points 0 0 0 3 0 0 0 3 0 4 4 0",
-        help: "Measure a selected circular arc or place an angular dimension from an apex and two ray points.",
+        help: "Measure a selected arc or two straight segments, or place an angle from an apex and two ray points.",
     },
     CommandSpec {
         name: "DimDiameter",
@@ -1170,13 +1170,15 @@ impl CommandPalette {
                     if spec.name == "DimAngle" && strip_angle_points(&options).1.is_empty() =>
                 {
                     let (points, _) = strip_angle_points(&options);
-                    let arc = if points {
-                        None
+                    let source = if points {
+                        Ok(None)
+                    } else if selection.len() == 2 {
+                        angular_source(doc, selection).map(Some)
                     } else {
-                        angular_arc_source(doc, selection).ok()
+                        Ok(angular_source(doc, selection).ok())
                     };
-                    viewport
-                        .start_angular_dimension(doc.editable(), arc)
+                    source
+                        .and_then(|source| viewport.start_angular_dimension(doc.editable(), source))
                         .map(|message| CommandResult {
                             selection: selection.clone(),
                             message,
@@ -2686,16 +2688,45 @@ fn strip_angle_points<'a>(args: &'a [&'a str]) -> (bool, &'a [&'a str]) {
     }
 }
 
-fn angular_arc_source(
+fn angular_source(
     doc: &mut Document,
     selection: &BTreeSet<NodeId>,
-) -> Result<(NodeId, std::sync::Arc<mantis_kernel::Curve>), String> {
-    let (source, curve) = radial_source(doc, selection)
-        .map_err(|_| "Select one circular arc or use DimAngle Points.")?;
-    if !matches!(curve.as_ref(), mantis_kernel::Curve::Arc { .. }) {
-        return Err("Select one circular arc or use DimAngle Points.".into());
+) -> Result<crate::viewport::AngleSource, String> {
+    use crate::viewport::AngleSource;
+    const USAGE: &str = "Select one circular arc or two straight lines, or use DimAngle Points.";
+    if selection.len() != 2 {
+        let (source, curve) = radial_source(doc, selection).map_err(|_| USAGE)?;
+        if !matches!(curve.as_ref(), mantis_kernel::Curve::Arc { .. }) {
+            return Err(USAGE.into());
+        }
+        return Ok(AngleSource::Arc(source, curve));
     }
-    Ok((source, curve))
+    let selected = crate::viewport::object_locks::unlocked_selection(&doc.graph, selection);
+    if selected.len() != 2 {
+        return Err(USAGE.into());
+    }
+    doc.evaluate();
+    let mut selected = selected.iter().copied();
+    let source = |node| {
+        if !doc
+            .graph
+            .nodes
+            .get(&node)
+            .is_some_and(|node| node.preview())
+        {
+            return Err(USAGE);
+        }
+        match doc.last_eval.outputs.get(&node).map(Vec::as_slice) {
+            Some([Value::Curve(curve)]) if curve.is_straight_segment() => {
+                Ok((node, std::sync::Arc::clone(curve)))
+            }
+            _ => Err(USAGE),
+        }
+    };
+    let first = source(selected.next().ok_or(USAGE)?)?;
+    let second = source(selected.next().ok_or(USAGE)?)?;
+    mantis_graph::AngularDimension::line_plane(&first.1, &second.1)?;
+    Ok(AngleSource::Lines([first, second]))
 }
 
 fn execute_angular_dimension(
@@ -2720,12 +2751,24 @@ fn execute_angular_dimension(
     let mut recipe = Recipe::default();
     let id = match coordinates.as_slice() {
         [x, y, z] if !points => {
-            let (source, curve) = angular_arc_source(doc, selection)?;
-            AngularDimension::from_arc(&curve, Vec3::new(*x, *y, *z))?;
-            let id = recipe.add("angular_dimension_arc");
-            recipe.wire(source, id, 0);
-            recipe.vector(id, 1, &coordinates, "Dimension arc");
-            id
+            use crate::viewport::AngleSource;
+            let source = angular_source(doc, selection)?;
+            source.dimension(Vec3::new(*x, *y, *z))?;
+            match source {
+                AngleSource::Arc(source, _) => {
+                    let id = recipe.add("angular_dimension_arc");
+                    recipe.wire(source, id, 0);
+                    recipe.vector(id, 1, &coordinates, "Dimension arc");
+                    id
+                }
+                AngleSource::Lines([(first, _), (second, _)]) => {
+                    let id = recipe.add("angular_dimension_lines");
+                    recipe.wire(first, id, 0);
+                    recipe.wire(second, id, 1);
+                    recipe.vector(id, 2, &coordinates, "Dimension arc");
+                    id
+                }
+            }
         }
         [ax, ay, az, bx, by, bz, cx, cy, cz, px, py, pz] => {
             AngularDimension::new(Vec3::new(*ax, *ay, *az), Vec3::new(*bx, *by, *bz), Vec3::new(*cx, *cy, *cz), Vec3::new(*px, *py, *pz))?;
@@ -2735,7 +2778,7 @@ fn execute_angular_dimension(
             }
             id
         }
-        _ => return Err("Use DimAngle with a selected arc and label XYZ, or DimAngle Points with apex, two ray points, and placement XYZ.".into()),
+        _ => return Err("Use DimAngle with a selected arc or two straight lines and label XYZ, or DimAngle Points with apex, two ray points, and placement XYZ.".into()),
     };
     if let Some(layer) = layer {
         recipe.param(
@@ -4969,6 +5012,33 @@ mod tests {
         };
         assert!((dimension.radians().to_degrees() - 120.0).abs() < 1e-10);
         assert!(document.graph.nodes[arc.first().unwrap()].preview());
+    }
+
+    #[test]
+    fn line_angle_dimension_keeps_both_source_connections() {
+        let mut document = doc();
+        let empty = BTreeSet::new();
+        let mut sources = run(&mut document, &empty, "Line 2 0 0 6 0 0");
+        sources.extend(run(&mut document, &empty, "Line 2 2 0 5 5 0"));
+        let result = run(&mut document, &sources, "DimAngle -1 4 0");
+        let Value::AngularDimension(dimension) = first(&mut document, &result) else {
+            panic!("expected a line angle dimension");
+        };
+        assert!((dimension.radians().to_degrees() - 135.0).abs() < 1e-10);
+        let id = *result.first().unwrap();
+        let inputs = document
+            .graph
+            .edges
+            .iter()
+            .filter(|edge| edge.to.0 == id && edge.to.1 < 2)
+            .map(|edge| edge.from.0)
+            .collect::<BTreeSet<_>>();
+        assert_eq!(inputs, sources);
+        document.undo_pending().unwrap();
+        assert!(!document.graph.nodes.contains_key(&id));
+        assert!(sources
+            .iter()
+            .all(|source| document.graph.nodes[source].preview()));
     }
 
     #[test]

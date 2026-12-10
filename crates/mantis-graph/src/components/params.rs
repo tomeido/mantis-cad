@@ -255,6 +255,27 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         Arc::new(FnComponent {
+            type_name: "angular_dimension_lines",
+            label: "Line Angle Dimension",
+            category: "Params",
+            inputs: || {
+                vec![
+                    PortSpec::item("first line", ValueKind::Curve),
+                    PortSpec::item("second line", ValueKind::Curve),
+                    PortSpec::item("placement", ValueKind::Vector),
+                ]
+            },
+            outputs: || vec![PortSpec::item("dimension", ValueKind::AngularDimension)],
+            eval: |inputs, _| {
+                let first = util::curve(inputs, 0, "first line")?;
+                let second = util::curve(inputs, 1, "second line")?;
+                let placement = util::vector(inputs, 2, "placement")?;
+                Ok(vec![Value::AngularDimension(
+                    crate::AngularDimension::from_lines(&first, &second, placement)?,
+                )])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "pi_const",
             label: "Pi",
             category: "Params",
