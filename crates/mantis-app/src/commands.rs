@@ -709,9 +709,9 @@ const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "Stretch",
-        component: "stretch_mesh",
+        component: "stretch_geometry",
         example: "Stretch 0 0 1 0 0 3 2",
-        help: "Stretch a region of selected meshes between two XYZ axis points by a factor. Add Length to enter the new interval length, Rigid to move objects without resizing, or Copy to keep the originals.",
+        help: "Stretch a region of selected curves or meshes between two XYZ axis points by a factor. Add Length to enter the new interval length, Rigid to move objects without resizing, or Copy to keep the originals.",
     },
     CommandSpec {
         name: "Shear",

@@ -209,6 +209,46 @@ fn evaluate_flow(inputs: &[Value]) -> Result<Vec<Value>, String> {
     Ok(vec![result])
 }
 
+fn stretch_inputs(kind: ValueKind, name: &'static str) -> Vec<PortSpec> {
+    vec![
+        PortSpec::item(name, kind),
+        PortSpec::item("start", ValueKind::Vector),
+        PortSpec::item("end", ValueKind::Vector),
+        PortSpec::item("amount", ValueKind::Number),
+        PortSpec::item_default("absolute length", ValueKind::Bool, Value::Bool(false)),
+        PortSpec::item_default("rigid", ValueKind::Bool, Value::Bool(false)),
+    ]
+}
+
+fn evaluate_stretch(inputs: &[Value]) -> Result<Vec<Value>, String> {
+    let geometry = util::any(inputs, 0, "geometry")?;
+    let start = util::vector(inputs, 1, "start")?;
+    let end = util::vector(inputs, 2, "end")?;
+    let amount = util::finite(inputs, 3, "amount")?;
+    let absolute_length = util::boolean(inputs, 4, "absolute length")?;
+    let rigid = util::boolean(inputs, 5, "rigid")?;
+    let result = match geometry {
+        Value::Mesh(mesh) => Value::Mesh(Arc::new(mantis_kernel::stretch::stretch_mesh(
+            mesh,
+            start,
+            end,
+            amount,
+            absolute_length,
+            rigid,
+        )?)),
+        Value::Curve(curve) => Value::Curve(Arc::new(mantis_kernel::stretch::stretch_curve(
+            curve,
+            start,
+            end,
+            amount,
+            absolute_length,
+            rigid,
+        )?)),
+        _ => return Err("Stretch needs a curve or mesh.".into()),
+    };
+    Ok(vec![result])
+}
+
 fn plane_in() -> PortSpec {
     PortSpec::item_default("plane", ValueKind::Plane, Value::Plane(Plane::world_xy()))
 }
@@ -479,37 +519,19 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
         }),
         Arc::new(FnComponent {
             type_name: "stretch_mesh",
+            label: "Stretch Mesh",
+            category: "Transform",
+            inputs: || stretch_inputs(ValueKind::Mesh, "mesh"),
+            outputs: || vec![PortSpec::item("mesh", ValueKind::Mesh)],
+            eval: |inputs, _| evaluate_stretch(inputs),
+        }),
+        Arc::new(FnComponent {
+            type_name: "stretch_geometry",
             label: "Stretch",
             category: "Transform",
-            inputs: || {
-                vec![
-                    PortSpec::item("mesh", ValueKind::Mesh),
-                    PortSpec::item("start", ValueKind::Vector),
-                    PortSpec::item("end", ValueKind::Vector),
-                    PortSpec::item("amount", ValueKind::Number),
-                    PortSpec::item_default("absolute length", ValueKind::Bool, Value::Bool(false)),
-                    PortSpec::item_default("rigid", ValueKind::Bool, Value::Bool(false)),
-                ]
-            },
-            outputs: || vec![PortSpec::item("mesh", ValueKind::Mesh)],
-            eval: |inputs, _| {
-                let mesh = util::mesh(inputs, 0, "mesh")?;
-                let start = util::vector(inputs, 1, "start")?;
-                let end = util::vector(inputs, 2, "end")?;
-                let amount = util::finite(inputs, 3, "amount")?;
-                let absolute_length = util::boolean(inputs, 4, "absolute length")?;
-                let rigid = util::boolean(inputs, 5, "rigid")?;
-                Ok(vec![Value::Mesh(Arc::new(
-                    mantis_kernel::stretch::stretch_mesh(
-                        &mesh,
-                        start,
-                        end,
-                        amount,
-                        absolute_length,
-                        rigid,
-                    )?,
-                ))])
-            },
+            inputs: || stretch_inputs(ValueKind::Any, "geometry"),
+            outputs: geo_out,
+            eval: |inputs, _| evaluate_stretch(inputs),
         }),
         Arc::new(FnComponent {
             type_name: "shear_geometry",
