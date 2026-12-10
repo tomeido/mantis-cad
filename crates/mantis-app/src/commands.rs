@@ -6617,8 +6617,8 @@ BLOCK_RECORD
         };
         assert_eq!(dimension.apex.x, 10.0);
         assert!((dimension.radians().to_degrees() - 270.0).abs() < 1e-9);
-        let viewport = crate::viewport::Viewport::default();
-        let (dxf, omitted) = visible_dxf(&mut document, &viewport.object_visibility).unwrap();
+        let visibility = crate::viewport::ObjectVisibility::default();
+        let (dxf, omitted) = visible_dxf(&mut document, &visibility).unwrap();
         assert_eq!(omitted, 0);
         let drawing = mantis_kernel::dxf::read_ascii(dxf.as_bytes()).unwrap();
         assert_eq!(drawing.entities[0].layer, "Angles");
