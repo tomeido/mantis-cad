@@ -162,6 +162,18 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         Arc::new(FnComponent {
+            type_name: "volume_centroid",
+            label: "Volume Centroid",
+            category: "Analysis",
+            inputs: || vec![PortSpec::item("mesh", ValueKind::Mesh)],
+            outputs: || vec![PortSpec::item("centroid", ValueKind::Vector)],
+            eval: |inputs, _| {
+                Ok(vec![Value::Vector(
+                    util::mesh(inputs, 0, "mesh")?.volume_centroid()?,
+                )])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "bounding_box_geometry",
             label: "Bounding Box Geometry",
             category: "Analysis",
