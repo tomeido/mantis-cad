@@ -723,7 +723,7 @@ const COMMANDS: &[CommandSpec] = &[
         name: "CageEdit",
         component: "cage_edit_geometry",
         example: "CageEdit 8 0 0 1",
-        help: "Create an editable eight-point box cage around selected curves or meshes. Optionally enter a corner number and an XYZ offset. Add Rigid to keep each object's shape, and Copy last to keep the originals.",
+        help: "Create an eight-point box cage around selected curves or meshes. Enter a corner number and XYZ offset, or enter Reuse with an existing cage result and new objects selected. Add optional Rigid and Copy last.",
     },
     CommandSpec {
         name: "Stretch",
@@ -5062,6 +5062,11 @@ fn execute_with_context(
     if cage_rigid {
         args.pop();
     }
+    let reuse_cage = spec.name == "CageEdit"
+        && matches!(args.as_slice(), [option] if option.eq_ignore_ascii_case("reuse"));
+    if reuse_cage {
+        args.clear();
+    }
     let directional_scale = matches!(spec.name, "Scale1D" | "Scale2D");
     let scale_in_plane = directional_scale
         && args
@@ -5717,6 +5722,24 @@ fn execute_with_context(
             return Err("Select at most 256 nodes for one command.".into());
         }
     }
+    let cage_reference =
+        if reuse_cage {
+            let (references, captives): (Vec<_>, Vec<_>) = selected
+                .into_iter()
+                .partition(|id| is_cage_result(&doc.graph.nodes[id]));
+            match references.as_slice() {
+                [reference] if !captives.is_empty() => {
+                    selected = captives;
+                    Some(*reference)
+                }
+                _ => return Err(
+                    "Select one active cage result and at least one new object for CageEdit Reuse."
+                        .into(),
+                ),
+            }
+        } else {
+            None
+        };
     if spec.name == "CloseCrv" {
         doc.evaluate();
         selected.retain(|id| {
@@ -5912,7 +5935,18 @@ fn execute_with_context(
             .get(&node)
             .and_then(|ports| ports.first())
     };
-    let cage = if cage_edit {
+    let cage_inputs = if let Some(reference) = cage_reference {
+        let mut inputs = [None; 10];
+        for edge in &doc.graph.edges {
+            if edge.to.0 == reference && (1..=10).contains(&edge.to.1) {
+                inputs[usize::from(edge.to.1 - 1)] = Some(edge.from);
+            }
+        }
+        inputs
+            .into_iter()
+            .collect::<Option<Vec<_>>>()
+            .ok_or("CageEdit Reuse needs a linked rest box and all eight cage control points.")?
+    } else if cage_edit {
         use mantis_kernel::{
             cage::{cage_bounds, cage_corners, CAGE_CORNERS},
             BBox, Vec3,
@@ -5948,16 +5982,20 @@ fn execute_with_context(
             }
             point
         });
-        let rigid = cage_rigid.then(|| {
-            let id = recipe.add("bool_toggle");
-            recipe.param(id, "value", ParamValue::Bool(true));
-            recipe.param(id, "label", ParamValue::Text("Rigid cage motion".into()));
-            id
-        });
-        Some((minimum, maximum, handles, rigid))
+        [minimum, maximum]
+            .into_iter()
+            .chain(handles)
+            .map(|id| (id, 0))
+            .collect()
     } else {
-        None
+        Vec::new()
     };
+    let cage_rigid_toggle = cage_rigid.then(|| {
+        let id = recipe.add("bool_toggle");
+        recipe.param(id, "value", ParamValue::Bool(true));
+        recipe.param(id, "label", ParamValue::Text("Rigid cage motion".into()));
+        id
+    });
     let mesh_join = joining
         && selected.iter().all(|&node| match first_output(node) {
             Some(Value::Mesh(_)) => true,
@@ -6707,14 +6745,14 @@ fn execute_with_context(
                 recipe.number(id, 4, nums[9].to_radians(), "angle radians");
             }
             "CageEdit" => {
-                let (minimum, maximum, handles, rigid) = cage.as_ref().unwrap();
-                recipe.wire(*minimum, id, 1);
-                recipe.wire(*maximum, id, 2);
-                for (i, &handle) in handles.iter().enumerate() {
-                    recipe.wire(handle, id, i as u16 + 3);
+                for (index, &from) in cage_inputs.iter().enumerate() {
+                    recipe.ops.push(GraphOp::Connect {
+                        from,
+                        to: (id, index as u16 + 1),
+                    });
                 }
-                if let Some(toggle) = rigid {
-                    recipe.wire(*toggle, id, 11);
+                if let Some(toggle) = cage_rigid_toggle {
+                    recipe.wire(toggle, id, 11);
                 }
             }
             "Stretch" => {
@@ -10966,6 +11004,63 @@ BLOCK_RECORD
                 .distance(mantis_kernel::Vec3::new(1.0, 1.0, 1.125))
                 < 1e-9
         );
+    }
+
+    #[test]
+    fn cage_edit_reuses_live_controls_for_new_geometry() {
+        let mut d = doc();
+        let line = run(&mut d, &BTreeSet::new(), "Line 0 0 0 2 2 2");
+        let caged = run(&mut d, &line, "CageEdit 8 0 0 1");
+        let first = *caged.first().unwrap();
+        let other = run(&mut d, &BTreeSet::new(), "Line 0 2 0 2 2 2");
+        let before = d.graph.clone();
+        assert!(execute(&mut d, &other, "CageEdit Reuse").is_err());
+        assert_eq!(d.graph, before);
+
+        let selected = caged.union(&other).copied().collect();
+        let added = run(&mut d, &selected, "CageEdit Reuse");
+        let second = *added.first().unwrap();
+        let cage_inputs = |id| {
+            d.graph
+                .edges
+                .iter()
+                .filter(|edge| edge.to.0 == id && (1..=10).contains(&edge.to.1))
+                .map(|edge| (edge.to.1, edge.from))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let first_inputs = cage_inputs(first);
+        assert_eq!(first_inputs.len(), 10);
+        assert_eq!(cage_inputs(second), first_inputs);
+        assert!(d.graph.nodes[&first].preview());
+        assert!(!d.graph.nodes[other.first().unwrap()].preview());
+        d.evaluate();
+        for id in [first, second] {
+            let bounds = d.last_eval.outputs[&id][0].geometry_bounds(None).unwrap();
+            assert!((bounds.max.z - 3.0).abs() < 1e-9);
+        }
+        let last_corner = first_inputs[&10].0;
+        let slider = d
+            .graph
+            .edges
+            .iter()
+            .find(|edge| edge.to == (last_corner, 2))
+            .unwrap()
+            .from
+            .0;
+        d.apply_ops(vec![GraphOp::SetParam {
+            id: slider,
+            key: "value".into(),
+            value: ParamValue::Number(3.5),
+        }])
+        .unwrap();
+        d.evaluate();
+        for id in [first, second] {
+            let bounds = d.last_eval.outputs[&id][0].geometry_bounds(None).unwrap();
+            assert!((bounds.max.z - 3.5).abs() < 1e-9);
+        }
+        d.undo_pending().unwrap();
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, before);
     }
 
     #[test]

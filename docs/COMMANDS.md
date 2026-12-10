@@ -743,6 +743,9 @@ Loft의 단면 순서는 노드 위치의 위→아래, 같은 높이에서는 �
 `CageEdit 8 0 0 1 Rigid`는 각 객체의 경계 상자 중심을 옮기고 그 지점의 케이지
 방향에 맞춰 회전합니다. 곡선 길이와 메시의 형상은 유지됩니다. 원본도 함께
 표시하려면 `Rigid Copy`를 명령 끝에 입력합니다.
+기존 케이지 결과 한 개와 새 곡선이나 메시를 함께 선택하고 `CageEdit Reuse`를
+실행하면 같은 제어점에 새 객체를 연결합니다. 이후 제어점을 옮기면 연결된 모든
+객체가 갱신됩니다. `Reuse` 뒤에 `Rigid`나 `Copy`를 추가할 수 있습니다.
 [Rhino CageEdit 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/cageedit.htm)
 
 케이지 결과를 선택하고 `SelControls`를 실행하면 연결된 제어점이 그래프에서
