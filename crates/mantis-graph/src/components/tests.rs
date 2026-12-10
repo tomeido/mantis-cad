@@ -104,6 +104,7 @@ const FROZEN_TYPE_NAMES: &[&str] = &[
     "xy_plane",
     "plane_normal",
     "plane_axes",
+    "clipping_plane",
     // Curve
     "line",
     "polyline",

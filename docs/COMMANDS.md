@@ -148,6 +148,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 곡선 끝 맞추기 | `Match tangent end start` | 열린 두 곡선의 끝점을 위치·접선·곡률 기준으로 연결 |
 | 끝점·방향 | `EndPoints`, `Reverse` | 선택한 곡선 |
 | 제어점 추출 | `ExtractPt` | 선택한 곡선의 제어점이나 메시 꼭짓점을 점으로 생성. 객체 내부의 같은 좌표는 한 번만 출력 |
+| 뷰포트 절단면 | `ClippingPlane`, `DisableClippingPlane`, `EnableClippingPlane` | 작업 평면 위의 두 모서리로 절단면을 놓고 뷰포트에서 단면을 확인 |
 | 곡선 제어점 이동 | `SetControlPoint 2 4 1 0` | 선택한 곡선의 두 번째 제어점을 XYZ 좌표 (4, 1, 0)으로 이동. `Copy`를 붙이면 원본도 표시 |
 | 뷰포트 곡선 제어점 | `PointsOn`, `PointsOff` | 선택한 곡선의 제어점을 표시하거나 숨김. 제어점을 끌면 현재 뷰에서 깊이를 유지하며 이동하고, 한 번에 실행 취소 가능 |
 | 제어 폴리곤 추출 | `ExtractControlPolygon` | 선택한 곡선의 제어점을 순서대로 이은 폴리라인을 생성. 곡선이 닫혀 있으면 결과도 닫힘 |
@@ -155,6 +156,13 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 체적 중심 | `VolumeCentroid`, `VolumeCentroid Cumulative` | 닫힌 메시별 체적 중심 또는 체적으로 가중한 전체 중심에 점을 만들고 좌표를 표시 |
 | 감싸는 형상 만들기 | `BoundingBox Box`, `BoundingBox CPlane Cumulative=No` | 월드나 작업 평면을 기준으로 선택 형상을 감싸는 메시 상자, 사각형, 선 또는 점 생성 |
 | 수열·범위·난수 | `Series 0 1 10`, `Range 0 1 10`, `Random 0 10 10 1` | 시작·간격/끝·개수/분할수, 난수는 마지막 인자가 seed |
+
+명령창에서 `ClippingPlane`을 실행한 뒤 작업 평면 위의 두 모서리를 클릭합니다.
+`ClippingPlane -5 -5 5 5 Offset 2`처럼 좌표를 입력할 수도 있습니다. `Offset`은
+작업 평면의 법선 방향 거리이고, `Flip`은 보이는 방향을 뒤집습니다. 선택한 절단면을
+`DisableClippingPlane`과 `EnableClippingPlane`으로 끄고 켤 수 있습니다.
+STL과 DXF 내보내기는 전체 모델 형상을 사용합니다.
+[Rhino ClippingPlane 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/clippingplane.htm)
 
 `BoundingBox Box`는 선택 전체를 감싸는 형상을 월드 좌표계에 만듭니다. `CPlane`은
 현재 작업 평면을 사용하고, `Cumulative=No`는 객체마다 감싸는 형상을 만듭니다.

@@ -6,6 +6,7 @@
 
 mod annotation;
 mod boundary_selection;
+pub(crate) mod clipping;
 mod construction_plane;
 mod control_grips;
 mod curvature_graph;
@@ -27,6 +28,7 @@ mod transform_handles;
 
 use crate::commands::{MeasurementDimension, RevisionCloudPointOptions};
 use crate::state::Document;
+use clipping::Clipping;
 pub use construction_plane::{ConstructionPlanes, NamedConstructionPlanes};
 use control_grips::{ControlGrips, ControlMode};
 use curvature_graph::CurvatureGraph;
@@ -582,12 +584,24 @@ fn viewport_curve_points(curve: &Curve) -> Vec<Vec3> {
 
 /// Pick visible preview geometry in logical screen points. Meshes use exact
 /// ray/triangle intersections; points and curves get a small screen-space target.
-pub fn pick_scene(
+#[cfg(test)]
+fn pick_scene(
     items: &[SceneItem],
     camera: &Camera,
     rect: egui::Rect,
     pointer: egui::Pos2,
     display: SurfaceDisplay,
+) -> Option<NodeId> {
+    pick_clipped_scene(items, camera, rect, pointer, display, &[])
+}
+
+fn pick_clipped_scene(
+    items: &[SceneItem],
+    camera: &Camera,
+    rect: egui::Rect,
+    pointer: egui::Pos2,
+    display: SurfaceDisplay,
+    clipping: &[(Vec3, Vec3)],
 ) -> Option<NodeId> {
     if !rect.contains(pointer) || rect.width() <= 0.0 || rect.height() <= 0.0 {
         return None;
@@ -601,6 +615,7 @@ pub fn pick_scene(
         let distance = (point - eye).dot(direction);
         if (ZNEAR..=ZFAR).contains(&depth)
             && distance.is_finite()
+            && clipping::includes_point(clipping, point)
             && nearest.is_none_or(|(best, _)| distance < best - 1e-8)
         {
             nearest = Some((distance, node));
@@ -610,13 +625,14 @@ pub fn pick_scene(
         match &item.geom {
             SceneGeom::Mesh(mesh) if display == SurfaceDisplay::Wireframe => {
                 for (a, b) in mesh_edges(mesh) {
-                    if let Some(point) = screen_segment_hit(
-                        &project,
-                        pointer,
+                    let Some([a, b]) = clipping::clip_segment(
+                        clipping,
                         mesh.positions[a as usize],
                         mesh.positions[b as usize],
-                        6.0,
-                    ) {
+                    ) else {
+                        continue;
+                    };
+                    if let Some(point) = screen_segment_hit(&project, pointer, a, b, 6.0) {
                         hit(point, item.node);
                     }
                 }
@@ -651,9 +667,10 @@ pub fn pick_scene(
                     }
                 }
                 for pair in points.windows(2) {
-                    if let Some(point) =
-                        screen_segment_hit(&project, pointer, pair[0], pair[1], 6.0)
-                    {
+                    let Some([a, b]) = clipping::clip_segment(clipping, pair[0], pair[1]) else {
+                        continue;
+                    };
+                    if let Some(point) = screen_segment_hit(&project, pointer, a, b, 6.0) {
                         hit(point, item.node);
                     }
                 }
@@ -677,6 +694,7 @@ fn pick_mesh_face(
     items: &[SceneItem],
     project: &ViewportProjection,
     pointer: egui::Pos2,
+    clipping: &[(Vec3, Vec3)],
 ) -> Option<(NodeId, [Vec3; 3])> {
     let (origin, direction) = project.ray(pointer);
     items
@@ -688,10 +706,10 @@ fn pick_mesh_face(
         .flat_map(|(node, mesh)| mesh_triangles(mesh).map(move |triangle| (node, triangle)))
         .filter_map(|(node, triangle @ [a, b, c])| {
             let distance = triangle_hit(origin, direction, a, b, c)?;
-            let depth = project.depth(origin + direction * distance);
-            (ZNEAR..=ZFAR)
-                .contains(&depth)
-                .then_some((distance, node, triangle))
+            let point = origin + direction * distance;
+            ((ZNEAR..=ZFAR).contains(&project.depth(point))
+                && clipping::includes_point(clipping, point))
+            .then_some((distance, node, triangle))
         })
         .min_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(_, node, triangle)| (node, triangle))
@@ -1229,8 +1247,19 @@ struct Renderer {
     u_camera_eye: Option<glow::UniformLocation>,
     u_stripe_density: Option<glow::UniformLocation>,
     u_point_size: Option<glow::UniformLocation>,
+    u_clipping: Option<glow::UniformLocation>,
+    u_clip_count: Option<glow::UniformLocation>,
     static_batches: Vec<GpuBatch>,
     scene_batches: Vec<GpuBatch>,
+}
+
+struct ViewportPaint<'a> {
+    mvp: &'a [f32; 16],
+    grid_mvp: Option<&'a [f32; 16]>,
+    camera_eye: Vec3,
+    surface_display: SurfaceDisplay,
+    stripe_density: f32,
+    clipping: &'a [f32],
 }
 
 const VERT_SRC: &str = r#"
@@ -1257,8 +1286,15 @@ uniform int u_shaded;
 uniform int u_zebra;
 uniform vec3 u_camera_eye;
 uniform float u_stripe_density;
+uniform vec4 u_clipping[MANTIS_MAX_CLIPPING_PLANES];
+uniform int u_clip_count;
 out vec4 frag_color;
 void main() {
+    for (int i = 0; i < u_clip_count; i++) {
+        if (dot(u_clipping[i], vec4(v_position, 1.0)) < 0.0) {
+            discard;
+        }
+    }
     if (u_shaded == 1) {
         // Smooth interpolated normals; a deterministic fallback also avoids
         // normalize(0) where opposing vertex normals cancel inside a face.
@@ -1289,7 +1325,7 @@ void main() {
 
 fn shader_prefix() -> &'static str {
     if cfg!(target_arch = "wasm32") {
-        "#version 300 es\nprecision mediump float;\nprecision mediump int;\n"
+        "#version 300 es\nprecision highp float;\nprecision mediump int;\n"
     } else {
         "#version 330 core\n"
     }
@@ -1307,7 +1343,12 @@ impl Renderer {
                 ),
                 (
                     glow::FRAGMENT_SHADER,
-                    format!("{}{}", shader_prefix(), FRAG_SRC),
+                    format!(
+                        "{}#define MANTIS_MAX_CLIPPING_PLANES {}\n{}",
+                        shader_prefix(),
+                        clipping::MAX_ACTIVE,
+                        FRAG_SRC,
+                    ),
                 ),
             ];
             let mut shaders = Vec::new();
@@ -1342,6 +1383,8 @@ impl Renderer {
                 u_camera_eye: gl.get_uniform_location(program, "u_camera_eye"),
                 u_stripe_density: gl.get_uniform_location(program, "u_stripe_density"),
                 u_point_size: gl.get_uniform_location(program, "u_point_size"),
+                u_clipping: gl.get_uniform_location(program, "u_clipping[0]"),
+                u_clip_count: gl.get_uniform_location(program, "u_clip_count"),
                 program,
                 static_batches: Vec::new(),
                 scene_batches: Vec::new(),
@@ -1359,16 +1402,16 @@ impl Renderer {
         }
     }
 
-    fn paint(
-        &self,
-        gl: &glow::Context,
-        mvp: &[f32; 16],
-        grid_mvp: Option<&[f32; 16]>,
-        camera_eye: Vec3,
-        surface_display: SurfaceDisplay,
-        stripe_density: f32,
-    ) {
+    fn paint(&self, gl: &glow::Context, viewport: ViewportPaint<'_>) {
         use glow::HasContext as _;
+        let ViewportPaint {
+            mvp,
+            grid_mvp,
+            camera_eye,
+            surface_display,
+            stripe_density,
+            clipping,
+        } = viewport;
         unsafe {
             gl.clear_color(BG[0], BG[1], BG[2], BG[3]);
             gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
@@ -1390,6 +1433,7 @@ impl Renderer {
                 camera_eye.z as f32,
             );
             gl.uniform_1_f32(self.u_stripe_density.as_ref(), stripe_density);
+            gl.uniform_1_i32(self.u_clip_count.as_ref(), 0);
             // Construction scenery is visual guidance and must not occlude coincident geometry.
             gl.depth_mask(false);
             for (i, b) in self
@@ -1400,6 +1444,10 @@ impl Renderer {
             {
                 if i == self.static_batches.len() {
                     gl.depth_mask(true);
+                    if !clipping.is_empty() {
+                        gl.uniform_4_f32_slice(self.u_clipping.as_ref(), clipping);
+                        gl.uniform_1_i32(self.u_clip_count.as_ref(), (clipping.len() / 4) as i32);
+                    }
                 }
                 if i == 0 {
                     let Some(projection) = grid_mvp else { continue };
@@ -1567,6 +1615,7 @@ pub struct ViewportPanel {
     stripe_density: f32,
     last_aspect: f64,
     scene: Vec<SceneItem>,
+    clipping: Clipping,
 }
 
 impl ViewportPanel {
@@ -1600,6 +1649,7 @@ impl ViewportPanel {
             stripe_density: 14.0,
             last_aspect: 1.0,
             scene: Vec::new(),
+            clipping: Clipping::default(),
         }
     }
 
@@ -1608,6 +1658,10 @@ impl ViewportPanel {
     pub fn rebuild_scene(&mut self, doc: &Document, selection: &BTreeSet<NodeId>) {
         let graph = doc.display_graph();
         let items = collect_scene(graph, &doc.last_eval, &self.object_visibility);
+        self.clipping = Clipping::collect(graph, &doc.last_eval, &self.object_visibility);
+        self.drawing
+            .clipping_planes
+            .clone_from(&self.clipping.planes);
         if let Some(edges) = &mut self.edge_overlay {
             edges.refresh(&items);
         }
@@ -2493,15 +2547,21 @@ impl ViewportPanel {
         let project = ViewportProjection::new(&self.camera, rect);
         let painter = ui.painter_at(rect);
         let pick_object = |pointer| {
-            annotation::pick(&self.scene, &project, &painter, pointer).or_else(|| {
-                pick_scene(
-                    &self.scene,
-                    &self.camera,
-                    rect,
-                    pointer,
-                    self.surface_display,
-                )
-            })
+            self.clipping
+                .pick(&project, pointer)
+                .or_else(|| {
+                    annotation::pick(&self.scene, &project, &painter, pointer, &self.clipping)
+                })
+                .or_else(|| {
+                    pick_clipped_scene(
+                        &self.scene,
+                        &self.camera,
+                        rect,
+                        pointer,
+                        self.surface_display,
+                        &self.clipping.planes,
+                    )
+                })
         };
         let drawing = self.drawing.tool != Tool::Select;
         let (moving_control, control_edit) = self
@@ -2556,11 +2616,12 @@ impl ViewportPanel {
         {
             if let Some(pointer) = response.interact_pointer_pos() {
                 if let Some(selected) = face_selection {
-                    let chosen = pick_mesh_face(&self.scene, &project, pointer)
-                        .filter(|(node, _)| *node == selected)
-                        .and_then(|(_, triangle)| {
-                            construction_plane::aligned_to_mesh_face(triangle, plane)
-                        });
+                    let chosen =
+                        pick_mesh_face(&self.scene, &project, pointer, &self.clipping.planes)
+                            .filter(|(node, _)| *node == selected)
+                            .and_then(|(_, triangle)| {
+                                construction_plane::aligned_to_mesh_face(triangle, plane)
+                            });
                     if let Some(chosen) = chosen {
                         self.apply_construction_plane(Some(chosen));
                         plane = chosen;
@@ -2649,6 +2710,7 @@ impl ViewportPanel {
         let camera_eye = self.camera.eye();
         let surface_display = self.surface_display;
         let stripe_density = self.stripe_density;
+        let clip_uniforms = self.clipping.uniforms();
         let shared = self.shared.clone();
         let callback = egui::PaintCallback {
             rect,
@@ -2672,18 +2734,21 @@ impl ViewportPanel {
                 }
                 r.paint(
                     gl,
-                    &mvp,
-                    grid_mvp.as_ref(),
-                    camera_eye,
-                    surface_display,
-                    stripe_density,
+                    ViewportPaint {
+                        mvp: &mvp,
+                        grid_mvp: grid_mvp.as_ref(),
+                        camera_eye,
+                        surface_display,
+                        stripe_density,
+                        clipping: &clip_uniforms,
+                    },
                 );
             })),
         };
         ui.painter().add(callback);
 
         // --- overlay text ---------------------------------------------------
-        if self.scene.is_empty() {
+        if self.scene.is_empty() && self.clipping.is_empty() {
             painter.text(rect.center(), egui::Align2::CENTER_CENTER,
                 "Start a model with Ctrl / Cmd + K\nTry: Box 10 20 30 or Circle 5\nOpen a .mantis file from File, or drop it here",
                 egui::FontId::proportional(14.0), egui::Color32::from_rgb(170, 180, 193));
@@ -2714,12 +2779,9 @@ impl ViewportPanel {
             self.control_grips
                 .paint(&painter, &ViewportProjection::new(&self.camera, rect));
         }
-        annotation::paint(
-            &self.scene,
-            &ViewportProjection::new(&self.camera, rect),
-            &painter,
-            selection,
-        );
+        let project = ViewportProjection::new(&self.camera, rect);
+        annotation::paint(&self.scene, &project, &painter, selection, &self.clipping);
+        self.clipping.paint(&painter, &project, selection);
         painter.text(
             rect.left_top() + egui::vec2(8.0, 6.0),
             egui::Align2::LEFT_TOP,
@@ -2787,6 +2849,18 @@ impl ViewportPanel {
                 .paint(&painter, &project, bbox, plane, response.hover_pos());
         }
         event
+    }
+
+    pub(crate) fn start_clipping_plane(&mut self, editable: bool) -> Result<String, String> {
+        if !editable {
+            return Err("History is read-only; return to the latest block first.".into());
+        }
+        self.cancel_drawing();
+        self.drawing.tool = Tool::ClippingPlane;
+        let plane = self.construction_plane();
+        self.drawing
+            .refresh_snaps(&self.scene, plane, self.drawing_settings);
+        Ok("Click two opposite corners of the clipping plane.".into())
     }
 
     pub(crate) fn start_aligned_dimension(&mut self, editable: bool) -> Result<String, String> {
@@ -3698,13 +3772,14 @@ mod tests {
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
         let project = ViewportProjection::new(&viewport.camera, rect);
         assert_eq!(
-            pick_mesh_face(&viewport.scene, &project, rect.center())
+            pick_mesh_face(&viewport.scene, &project, rect.center(), &[])
                 .unwrap()
                 .0,
             occluder
         );
         viewport.scene.pop();
-        let (node, triangle) = pick_mesh_face(&viewport.scene, &project, rect.center()).unwrap();
+        let (node, triangle) =
+            pick_mesh_face(&viewport.scene, &project, rect.center(), &[]).unwrap();
         assert_eq!(node, selected);
         let plane =
             construction_plane::aligned_to_mesh_face(triangle, viewport.construction_plane())
@@ -4163,6 +4238,47 @@ mod tests {
             assert!(far_point.z > near_point.z);
             assert!(near_point.x > 0.0 && near_point.y > 0.0);
         }
+    }
+
+    #[test]
+    fn clipped_mesh_is_not_picked_on_the_removed_side() {
+        let camera = Camera {
+            view: CameraView::Top,
+            ..Camera::default()
+        };
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let project = ViewportProjection::new(&camera, rect);
+        let node = NodeId(77);
+        let mesh = Mesh::box_mesh(
+            &Plane::world_xy_at(Vec3::new(-2.0, -2.0, 0.0)),
+            4.0,
+            4.0,
+            2.0,
+        );
+        let items = [SceneItem {
+            node,
+            geom: SceneGeom::Mesh(Arc::new(mesh)),
+            locked: false,
+        }];
+        let planes = [(Vec3::ZERO, Vec3::X)];
+        let visible = project.point(Vec3::new(1.0, 0.0, 2.0)).unwrap();
+        let removed = project.point(Vec3::new(-1.0, 0.0, 2.0)).unwrap();
+        let pick = |pointer| {
+            pick_clipped_scene(
+                &items,
+                &camera,
+                rect,
+                pointer,
+                SurfaceDisplay::Shaded,
+                &planes,
+            )
+        };
+        assert_eq!(pick(visible), Some(node));
+        assert_eq!(pick(removed), None);
+        assert_eq!(
+            pick_scene(&items, &camera, rect, removed, SurfaceDisplay::Shaded),
+            Some(node)
+        );
     }
 
     #[test]

@@ -78,6 +78,7 @@ pub(super) enum Tool {
     Polyline,
     RevisionCloud,
     Rectangle,
+    ClippingPlane,
     Circle,
     InterpCrv,
     AlignedDimension,
@@ -143,6 +144,10 @@ impl Tool {
 pub enum Draw {
     Point(Vec3),
     Line(Vec3, Vec3),
+    ClippingPlane {
+        corners: [[f64; 2]; 2],
+        offset: f64,
+    },
     AlignedDimension(AlignedDimension),
     OrdinateDimension(OrdinateDimension),
     LinearDimension {
@@ -289,6 +294,12 @@ impl Draw {
                 format!("CageEdit Point {} {x} {y} {z}", index + 1)
             }
             Self::Line(a, b) => format!("Line {} {} {} {} {} {}", a.x, a.y, a.z, b.x, b.y, b.z),
+            Self::ClippingPlane {
+                corners: [[x1, y1], [x2, y2]],
+                offset,
+            } => {
+                format!("ClippingPlane {x1} {y1} {x2} {y2} Offset {offset}")
+            }
             Self::AlignedDimension(dimension) => {
                 let mut command = String::from("DimAligned");
                 for Vec3 { x, y, z } in [dimension.start, dimension.end, dimension.placement] {
@@ -518,6 +529,7 @@ impl Draw {
 #[derive(Default)]
 pub(super) struct Drawing {
     pub tool: Tool,
+    pub clipping_planes: Vec<(Vec3, Vec3)>,
     one_shot_snap: Option<Snap>,
     snap_targets: Vec<SnapTarget>,
     curve_targets: Vec<SnapTarget>,
@@ -713,6 +725,7 @@ impl Drawing {
             Tool::Polyline => "Polyline",
             Tool::RevisionCloud => "RevCloud",
             Tool::Rectangle => "Rectangle",
+            Tool::ClippingPlane => "Clipping Plane",
             Tool::Circle => "Circle",
             Tool::InterpCrv => "InterpCrv",
             Tool::AlignedDimension => "DimAligned",
@@ -755,6 +768,7 @@ impl Drawing {
                 ui.selectable_value(&mut self.tool, Tool::Polyline, "Polyline");
                 ui.selectable_value(&mut self.tool, Tool::RevisionCloud, "RevCloud");
                 ui.selectable_value(&mut self.tool, Tool::Rectangle, "Rectangle");
+                ui.selectable_value(&mut self.tool, Tool::ClippingPlane, "Clipping Plane");
                 ui.selectable_value(&mut self.tool, Tool::Circle, "Circle");
                 ui.selectable_value(&mut self.tool, Tool::InterpCrv, "InterpCrv");
                 ui.add_enabled_ui(editable, |ui| {
@@ -1030,8 +1044,10 @@ impl Drawing {
                 "Click the first ray point · Esc cancel"
             }
             (Tool::AngularDimension, false) => "Click the second ray point · Esc cancel",
-            (Tool::Rectangle, true) => "Click the first corner · Esc cancel",
-            (Tool::Rectangle, false) => "Click the opposite corner · Esc cancel",
+            (Tool::Rectangle | Tool::ClippingPlane, true) => "Click the first corner · Esc cancel",
+            (Tool::Rectangle | Tool::ClippingPlane, false) => {
+                "Click the opposite corner · Esc cancel"
+            }
             (Tool::Circle, true) => "Click the center · Esc cancel",
             (Tool::Circle, false) => "Click to set the radius · Esc cancel",
             (Tool::RevisionCloud, true) => "Click the first cloud point · Esc cancel",
@@ -1431,6 +1447,16 @@ impl Drawing {
                     .ok_or("Choose an opposite corner with nonzero width and height.")?;
                 Draw::Polyline(corners.to_vec(), true)
             }
+            (Tool::ClippingPlane, Some(start)) => {
+                rectangle(start, point, plane)
+                    .ok_or("Choose an opposite corner with nonzero width and height.")?;
+                let [x1, y1, offset] = plane_coordinates(start, plane);
+                let [x2, y2, _] = plane_coordinates(point, plane);
+                Draw::ClippingPlane {
+                    corners: [[x1, y1], [x2, y2]],
+                    offset,
+                }
+            }
             (Tool::Circle, Some(center)) => {
                 let normal = plane.normal();
                 let radius = circle_radius(center, point, normal);
@@ -1562,11 +1588,12 @@ impl Drawing {
             return None;
         }
         let modes = self.effective_snap_modes(settings);
-        let mut closest = snapping::closest(project, &self.snap_targets, pointer, None);
+        let clipping = &self.clipping_planes;
+        let mut closest = snapping::closest(project, &self.snap_targets, pointer, None, clipping);
         if modes.contains(Snap::Intersections) {
             snapping::keep_closer(
                 &mut closest,
-                self.intersection_snaps.closest(project, pointer),
+                self.intersection_snaps.closest(project, pointer, clipping),
             );
         }
         if let Some(&reference) = self.points.last() {
@@ -1582,17 +1609,18 @@ impl Drawing {
                             &self.curve_targets,
                             pointer,
                             Some((relation, reference)),
+                            clipping,
                         ),
                     );
                 }
             }
         }
         if closest.is_none() && !self.intersection_search_pending(settings) {
-            closest = snapping::closest(project, &self.mesh_edges, pointer, None);
+            closest = snapping::closest(project, &self.mesh_edges, pointer, None, clipping);
             if modes.contains(Snap::NearCurves) {
                 snapping::keep_closer(
                     &mut closest,
-                    snapping::closest(project, &self.curve_targets, pointer, None),
+                    snapping::closest(project, &self.curve_targets, pointer, None, clipping),
                 );
             }
         }
@@ -1804,7 +1832,7 @@ impl Drawing {
                     vec![center, center + endpoint]
                 }
             }
-            (Tool::Rectangle, Some(first)) => rectangle(first, point, plane)
+            (Tool::Rectangle | Tool::ClippingPlane, Some(first)) => rectangle(first, point, plane)
                 .map(|corners| corners.into_iter().chain([first]).collect())
                 .unwrap_or_default(),
             (Tool::Circle, Some(center)) => {
