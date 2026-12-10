@@ -533,6 +533,31 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         Arc::new(FnComponent {
+            type_name: "revision_cloud_points",
+            label: "Revision Cloud from Points",
+            category: "Curve",
+            inputs: || {
+                vec![
+                    PortSpec::list("points", ValueKind::Vector),
+                    PortSpec::item_default("angle", ValueKind::Number, Value::Number(120.0)),
+                    PortSpec::item_default("closed", ValueKind::Bool, Value::Bool(false)),
+                    PortSpec::item_default("flip", ValueKind::Bool, Value::Bool(false)),
+                    world_xy_default(),
+                ]
+            },
+            outputs: || vec![PortSpec::item("cloud", ValueKind::Curve)],
+            eval: |inputs, _| {
+                let points = util::vectors(inputs, 0, "points")?;
+                let angle = util::finite(inputs, 1, "angle")?;
+                let closed = util::boolean(inputs, 2, "closed")?;
+                let flipped = util::boolean(inputs, 3, "flip")?;
+                let plane = util::plane(inputs, 4, "plane")?;
+                let cloud =
+                    ops::revision_cloud_through_points(&points, closed, angle, flipped, plane)?;
+                Ok(vec![Value::Curve(Arc::new(cloud))])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "curve_length",
             label: "Curve Length",
             category: "Curve",

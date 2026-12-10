@@ -19,7 +19,8 @@ pub use regions::{
     planar_cross_hatch_lines, planar_hatch_lines, planar_hatch_solid, planar_regions,
 };
 pub use revision_cloud::{
-    revision_cloud, revision_cloud_by_chord_length, MAX_REVISION_CLOUD_SEGMENTS,
+    revision_cloud, revision_cloud_by_chord_length, revision_cloud_through_points,
+    MAX_REVISION_CLOUD_SEGMENTS,
 };
 
 pub(crate) fn points_are_planar(points: &[Vec3]) -> bool {

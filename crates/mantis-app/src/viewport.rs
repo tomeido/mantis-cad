@@ -25,7 +25,7 @@ pub(crate) mod object_locks;
 mod snapping;
 mod transform_handles;
 
-use crate::commands::MeasurementDimension;
+use crate::commands::{MeasurementDimension, RevisionCloudPointOptions};
 use crate::state::Document;
 pub use construction_plane::{ConstructionPlanes, NamedConstructionPlanes};
 use curvature_graph::CurvatureGraph;
@@ -2907,6 +2907,19 @@ impl ViewportPanel {
             "Pick the {} dimension leader arrow point.",
             measurement.noun()
         ))
+    }
+
+    pub(crate) fn start_revision_cloud(
+        &mut self,
+        editable: bool,
+        options: RevisionCloudPointOptions,
+    ) -> Result<String, String> {
+        if !editable {
+            return Err("History is read-only; return to the latest block first.".into());
+        }
+        self.cancel_drawing();
+        self.drawing.prepare_revision_cloud(options);
+        Ok("Pick the first revision cloud point.".into())
     }
 
     pub(crate) fn start_leader(&mut self, editable: bool, text: &str) -> Result<String, String> {
