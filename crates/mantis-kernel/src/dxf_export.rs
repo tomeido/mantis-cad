@@ -482,6 +482,25 @@ impl Writer {
                         "Cannot export a DXF spline with invalid control points or knots.".into(),
                     );
                 }
+                if let Some((center, x, y)) = spline.exact_ellipse_axes() {
+                    // Diagonalize the Gram matrix of the conjugate radii to
+                    // recover orthogonal principal axes, including after shear.
+                    let angle = 0.5 * (2.0 * x.dot(y)).atan2(x.length_sq() - y.length_sq());
+                    let (sin, cos) = angle.sin_cos();
+                    let major = x * cos + y * sin;
+                    let minor = y * cos - x * sin;
+                    let ratio = (minor.length() / major.length()).min(1.0);
+                    if ratio >= 1e-6 {
+                        self.entity("ELLIPSE", layer, "AcDbEllipse");
+                        self.point(10, center)?;
+                        self.point(11, major)?;
+                        self.point(210, x.cross(y).normalized())?;
+                        self.group(40, ratio);
+                        self.group(41, 0.0);
+                        self.group(42, TAU);
+                        return Ok(());
+                    }
+                }
                 let rational = spline.weights.iter().any(|weight| *weight != 1.0);
                 self.entity("SPLINE", layer, "AcDbSpline");
                 self.group(
@@ -972,6 +991,57 @@ DIMENSION
             assert_eq!(dimension.rim, rim);
             assert!(dimension.label.distance(label) < 1e-9);
         }
+    }
+
+    #[test]
+    fn dxf_export_writes_an_exact_ellipse_after_an_affine_transform() {
+        let ellipse = Curve::ellipse(&Plane::world_xy(), 2.0, 7.0).transformed(&crate::Mat4([
+            [1.0, 0.0, 1.0, 0.0],
+            [0.5, 1.0, 0.2, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [9.0, -3.0, 5.0, 1.0],
+        ]));
+        let dxf = write_ascii(&[DxfEntity {
+            layer: "Ellipse profile".into(),
+            geometry: DxfGeometry::Curve(ellipse.clone()),
+        }])
+        .unwrap();
+        assert!(dxf.contains("0\nELLIPSE\n") && dxf.contains("100\nAcDbEllipse\n"));
+        assert!(!dxf.contains("0\nSPLINE\n"));
+        let drawing = read_ascii(dxf.as_bytes()).unwrap();
+        assert_eq!(drawing.entities[0].layer, "Ellipse profile");
+        let DxfGeometry::Curve(Curve::Nurbs(round_trip)) = &drawing.entities[0].geometry else {
+            panic!("expected an editable ellipse");
+        };
+        let (center, major, minor) = round_trip.exact_ellipse_axes().unwrap();
+        assert!(center.distance(Vec3::new(9.0, -3.0, 5.0)) < 1e-12);
+        assert!(major.length() > minor.length());
+        assert!(major.dot(minor).abs() < 1e-11);
+        let normal = major.cross(minor).normalized();
+        for sample in 0..=32 {
+            let point = ellipse.point_at(f64::from(sample) / 32.0) - center;
+            let u = point.dot(major) / major.length_sq();
+            let v = point.dot(minor) / minor.length_sq();
+            assert!((u * u + v * v - 1.0).abs() < 1e-10);
+            assert!(point.dot(normal).abs() < 1e-10);
+        }
+    }
+
+    #[test]
+    fn dxf_export_keeps_trimmed_and_very_thin_ellipses_as_exact_splines() {
+        let plane = Plane::world_xy();
+        let dxf = write_ascii(
+            &[
+                Curve::elliptic_arc(&plane, 7.0, 2.0, 0.0, 1.5),
+                Curve::ellipse(&plane, 7.0, 1e-6),
+            ]
+            .map(|curve| DxfEntity {
+                layer: "Profile".into(),
+                geometry: DxfGeometry::Curve(curve),
+            }),
+        )
+        .unwrap();
+        assert_eq!(dxf.matches("0\nSPLINE\n").count(), 2);
     }
 
     #[test]
