@@ -24,6 +24,7 @@ pub mod polycurve;
 mod rotation_frame;
 pub mod solid;
 pub mod sweep;
+pub mod twist;
 
 pub use curve::{
     ArrayCurveOrientation, ArrayCurveSpacing, Curve, KnotSpacing, NurbsCurve, MAX_CURVE_ARRAY_COUNT,

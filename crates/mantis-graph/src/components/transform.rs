@@ -304,6 +304,28 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         Arc::new(FnComponent {
+            type_name: "twist_mesh",
+            label: "Twist Mesh",
+            category: "Transform",
+            inputs: || {
+                vec![
+                    PortSpec::item("mesh", ValueKind::Mesh),
+                    PortSpec::item("axis start", ValueKind::Vector),
+                    PortSpec::item("axis end", ValueKind::Vector),
+                    PortSpec::item("angle", ValueKind::Number),
+                ]
+            },
+            outputs: || vec![PortSpec::item("mesh", ValueKind::Mesh)],
+            eval: |inputs, _| {
+                let mesh = util::mesh(inputs, 0, "mesh")?;
+                let start = util::vector(inputs, 1, "axis start")?;
+                let end = util::vector(inputs, 2, "axis end")?;
+                let angle = util::finite(inputs, 3, "angle")?;
+                let result = mantis_kernel::twist::twist_mesh(&mesh, start, end, angle)?;
+                Ok(vec![Value::Mesh(Arc::new(result))])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "scale",
             label: "Scale",
             category: "Transform",
