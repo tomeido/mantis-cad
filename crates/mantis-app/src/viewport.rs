@@ -432,6 +432,7 @@ pub enum SceneGeom {
     Point(Vec3),
     AnnotationDot(mantis_graph::AnnotationDot),
     AlignedDimension(mantis_graph::AlignedDimension),
+    RadialDimension(mantis_graph::RadialDimension),
 }
 
 impl SceneGeom {
@@ -442,6 +443,7 @@ impl SceneGeom {
             Self::Point(point) => BBox::from_points([point]),
             Self::AnnotationDot(dot) => BBox::from_points([&dot.anchor]),
             Self::AlignedDimension(dimension) => dimension.bounds(),
+            Self::RadialDimension(dimension) => dimension.bounds(),
         }
     }
 }
@@ -599,7 +601,9 @@ pub fn pick_scene(
                     hit(*point, item.node);
                 }
             }
-            SceneGeom::AnnotationDot(_) | SceneGeom::AlignedDimension(_) => {}
+            SceneGeom::AnnotationDot(_)
+            | SceneGeom::AlignedDimension(_)
+            | SceneGeom::RadialDimension(_) => {}
             SceneGeom::Curve(curve) => {
                 let mut points = viewport_curve_points(curve);
                 if curve.is_closed() {
@@ -809,6 +813,11 @@ fn collect_value(node: NodeId, locked: bool, v: &Value, items: &mut Vec<SceneIte
             geom: SceneGeom::AlignedDimension(*dimension),
             locked,
         }),
+        Value::RadialDimension(dimension) => items.push(SceneItem {
+            node,
+            geom: SceneGeom::RadialDimension(*dimension),
+            locked,
+        }),
         Value::List(l) if depth < 8 => {
             for e in l {
                 collect_value(node, locked, e, items, depth + 1);
@@ -834,6 +843,7 @@ pub fn scene_byte_size(items: &[SceneItem]) -> usize {
             SceneGeom::Point(_) => 24,
             SceneGeom::AnnotationDot(dot) => 24 + dot.text.len(),
             SceneGeom::AlignedDimension(_) => 72,
+            SceneGeom::RadialDimension(_) => 73,
         })
         .sum()
 }
@@ -1065,6 +1075,9 @@ fn build_batches(
             }
             SceneGeom::AnnotationDot(dot) => stats.bbox.include(dot.anchor),
             SceneGeom::AlignedDimension(dimension) => {
+                stats.bbox = stats.bbox.union(dimension.bounds())
+            }
+            SceneGeom::RadialDimension(dimension) => {
                 stats.bbox = stats.bbox.union(dimension.bounds())
             }
         }
@@ -1835,6 +1848,7 @@ impl ViewportPanel {
             let invalid = match &item.geom {
                 SceneGeom::Point(point) => !point.is_finite(),
                 SceneGeom::AnnotationDot(dot) => !dot.anchor.is_finite(),
+                SceneGeom::RadialDimension(dimension) => !dimension.is_valid(),
                 SceneGeom::AlignedDimension(dimension) => mantis_graph::AlignedDimension::new(
                     dimension.start,
                     dimension.end,
@@ -2698,6 +2712,17 @@ impl ViewportPanel {
         self.cancel_drawing();
         self.drawing.tool = Tool::AlignedDimension;
         Ok("Pick the first point to dimension.".into())
+    }
+
+    pub(crate) fn start_radial_dimension(
+        &mut self,
+        source: NodeId,
+        curve: Arc<Curve>,
+        diameter: bool,
+    ) {
+        self.cancel_drawing();
+        self.drawing
+            .prepare_radial_dimension(source, curve, diameter);
     }
 
     pub fn cancel_drawing(&mut self) {

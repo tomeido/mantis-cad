@@ -69,6 +69,18 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Measure between two points. Use three XYZ points or pick the points and the line position.",
     },
     CommandSpec {
+        name: "DimRadius",
+        component: "radial_dimension",
+        example: "DimRadius 5 3 0",
+        help: "Select a circle or circular arc. Enter or pick the radius label position.",
+    },
+    CommandSpec {
+        name: "DimDiameter",
+        component: "radial_dimension",
+        example: "DimDiameter 5 3 0",
+        help: "Select a circle or circular arc. Enter or pick the diameter label position.",
+    },
+    CommandSpec {
         name: "Line",
         component: "line",
         example: "Line 0 0 0 10 0 0",
@@ -1148,6 +1160,17 @@ impl CommandPalette {
                         selection: selection.clone(),
                         message,
                     }),
+                Ok((spec, options))
+                    if matches!(spec.name, "DimRadius" | "DimDiameter") && options.is_empty() =>
+                {
+                    radial_source(doc, selection).map(|(source, curve)| {
+                        viewport.start_radial_dimension(source, curve, spec.name == "DimDiameter");
+                        CommandResult {
+                            selection: selection.clone(),
+                            message: "Pick the dimension label location.".into(),
+                        }
+                    })
+                }
                 Ok((spec, options)) if spec.name == "Layer" => viewport
                     .layer_command(doc, selection, &options)
                     .map(|(selection, message)| CommandResult { selection, message }),
@@ -1629,7 +1652,10 @@ pub fn visible_dxf(
         let geometry = match item.geom {
             SceneGeom::Curve(curve) => DxfGeometry::Curve((*curve).clone()),
             SceneGeom::Point(point) => DxfGeometry::Point(point),
-            SceneGeom::Mesh(_) | SceneGeom::AnnotationDot(_) | SceneGeom::AlignedDimension(_) => {
+            SceneGeom::Mesh(_)
+            | SceneGeom::AnnotationDot(_)
+            | SceneGeom::AlignedDimension(_)
+            | SceneGeom::RadialDimension(_) => {
                 omitted += 1;
                 continue;
             }
@@ -2546,6 +2572,74 @@ fn execute_annotation_dot(
     })
 }
 
+fn radial_source(
+    doc: &mut Document,
+    selection: &BTreeSet<NodeId>,
+) -> Result<(NodeId, std::sync::Arc<mantis_kernel::Curve>), String> {
+    if !doc.editable() {
+        return Err("History is read-only; return to the latest block first.".into());
+    }
+    let selected = crate::viewport::object_locks::unlocked_selection(&doc.graph, selection);
+    let message = "Select one visible circle or circular arc to dimension.";
+    let source = selected
+        .first()
+        .copied()
+        .filter(|_| selected.len() == 1)
+        .filter(|id| doc.graph.nodes.get(id).is_some_and(|node| node.preview()))
+        .ok_or(message)?;
+    doc.evaluate();
+    let Some([Value::Curve(curve)]) = doc.last_eval.outputs.get(&source).map(Vec::as_slice) else {
+        return Err(message.into());
+    };
+    if !matches!(
+        curve.as_ref(),
+        mantis_kernel::Curve::Circle { .. } | mantis_kernel::Curve::Arc { .. }
+    ) {
+        return Err(message.into());
+    }
+    Ok((source, std::sync::Arc::clone(curve)))
+}
+
+fn execute_radial_dimension(
+    doc: &mut Document,
+    selection: &BTreeSet<NodeId>,
+    args: &[&str],
+    diameter: bool,
+    layer: Option<NodeId>,
+) -> Result<CommandResult, String> {
+    let (source, curve) = radial_source(doc, selection)?;
+    let [x, y, z] = args else {
+        return Err("Enter the X, Y and Z coordinates of the dimension label.".into());
+    };
+    let parse = |coordinate: &str| {
+        coordinate
+            .parse::<f64>()
+            .ok()
+            .filter(|value| value.abs() <= 1e9)
+            .ok_or("Dimension coordinates must be finite and within ±1,000,000,000.")
+    };
+    let point = mantis_kernel::Vec3::new(parse(x)?, parse(y)?, parse(z)?);
+    mantis_graph::RadialDimension::new(&curve, point, diameter)?;
+    let mut recipe = Recipe::default();
+    let id = recipe.add("radial_dimension");
+    recipe.param(id, "diameter", ParamValue::Bool(diameter));
+    recipe.wire(source, id, 0);
+    recipe.vector(id, 1, &[point.x, point.y, point.z], "Label location");
+    if let Some(layer) = layer {
+        recipe.param(
+            id,
+            crate::viewport::layers::LAYER_MEMBERSHIP,
+            ParamValue::Text(layer.to_hex()),
+        );
+    }
+    recipe.layout(doc);
+    doc.apply_ops(recipe.ops)?;
+    Ok(CommandResult {
+        selection: BTreeSet::from([id]),
+        message: "Placed radial dimension.".into(),
+    })
+}
+
 fn execute_with_context(
     doc: &mut Document,
     selection: &BTreeSet<NodeId>,
@@ -2562,6 +2656,9 @@ fn execute_with_context(
     let (spec, mut args) = parse(input)?;
     if matches!(spec.name, "Dot" | "SetDotText") {
         return execute_annotation_dot(doc, selection, input, spec.name, layer);
+    }
+    if matches!(spec.name, "DimRadius" | "DimDiameter") {
+        return execute_radial_dimension(doc, selection, &args, spec.name == "DimDiameter", layer);
     }
     if spec.name == "DimAligned" {
         let coordinates = args
@@ -4583,6 +4680,44 @@ mod tests {
             first(&mut document, &original),
             Value::AlignedDimension(dimension)
         );
+    }
+
+    #[test]
+    fn radial_dimensions_follow_their_source_radius_and_undo_independently() {
+        let mut document = doc();
+        let circle = run(&mut document, &BTreeSet::new(), "Circle 3");
+        assert!(execute(&mut document, &circle, "DimRadius 0 0 2").is_err());
+        let radius = run(&mut document, &circle, "DimRadius 5 0 2");
+        let diameter = run(&mut document, &circle, "DimDiameter 0 6 0");
+        let length = |value| {
+            let Value::RadialDimension(dimension) = value else {
+                panic!("expected radial dimension")
+            };
+            dimension.length()
+        };
+        assert_eq!(length(first(&mut document, &radius)), 3.0);
+        assert_eq!(length(first(&mut document, &diameter)), 6.0);
+        let node = *circle.first().unwrap();
+        let slider = document
+            .graph
+            .edges
+            .iter()
+            .find(|edge| edge.to == (node, 1))
+            .unwrap()
+            .from
+            .0;
+        document
+            .apply_ops(vec![GraphOp::SetParam {
+                id: slider,
+                key: "value".into(),
+                value: ParamValue::Number(5.0),
+            }])
+            .unwrap();
+        assert_eq!(length(first(&mut document, &radius)), 5.0);
+        assert_eq!(length(first(&mut document, &diameter)), 10.0);
+        document.undo_pending().unwrap();
+        assert_eq!(length(first(&mut document, &diameter)), 6.0);
+        assert!(document.graph.nodes[&node].preview());
     }
 
     #[test]

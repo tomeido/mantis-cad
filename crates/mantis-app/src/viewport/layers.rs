@@ -167,7 +167,8 @@ pub(crate) fn contains_geometry(value: &Value, depth: usize) -> bool {
         | Value::Curve(_)
         | Value::Vector(_)
         | Value::AnnotationDot(_)
-        | Value::AlignedDimension(_) => true,
+        | Value::AlignedDimension(_)
+        | Value::RadialDimension(_) => true,
         Value::List(items) if depth < 8 => {
             items.iter().any(|item| contains_geometry(item, depth + 1))
         }

@@ -25,6 +25,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 점 | `Point 1 2 3` | XYZ 좌표 |
 | 주석 점 | `Dot 1 2 3 이 모서리 확인` | 모델의 XYZ 위치에 화면을 향하는 고정 크기 라벨 배치 |
 | 정렬 치수 | `DimAligned 0 0 0 3 4 0 0 4 0` | 두 점 사이의 3D 거리와 치수선 위치 지정 |
+| 반지름·지름 치수 | `DimRadius 5 3 0`, `DimDiameter 5 3 0` | 선택한 원 또는 원호와 라벨 위치 지정 |
 | 선 | `Line 0 0 0 10 0 0` | 시작점과 끝점 |
 | 폴리라인 | `Polyline 0 0 0 10 0 0 10 10 0` | 2~100개의 XYZ 점, 열린 곡선 |
 | NURBS 곡선 | `Curve 0 0 0 5 5 0 10 0 0` | NURBS 제어점을 배치 |
@@ -212,6 +213,11 @@ XZ, YZ, XY에 해당하는 평면을 사용합니다.
 클릭합니다. 좌표 9개를 명령창에 입력해도 됩니다. 치수는 두 점 사이의 실제 3D 거리를
 모델 단위로 표시하며, 치수를 축척하면 표시된 거리가 다시 계산됩니다.
 [Rhino 정렬 치수 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/dimension_commands.htm#DimAligned)
+
+`DimRadius`와 `DimDiameter`는 선택한 원 또는 원호의 평면에 치수를 배치합니다.
+라벨 좌표를 입력하거나, 명령 이름만 입력한 뒤 뷰포트에서 라벨 위치를 클릭합니다.
+치수는 원본 곡선에 연결되므로 원본의 반지름을 바꾸면 자동으로 갱신됩니다.
+[Rhino 반지름·지름 치수 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/dimension_commands.htm#DimRadius)
 
 `SelBadObjects`는 표시된 형상에서 잘못된 정의와 메시 결함을 검사합니다.
 예를 들어 같은 위치를 잇는 선, 잘못된 NURBS 매듭, 중복 면, 비다양체 모서리를

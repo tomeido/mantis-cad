@@ -1,5 +1,5 @@
 use super::{clip_segment_depth, screen_segment_hit, SceneGeom, SceneItem, ViewportProjection};
-use mantis_graph::{AlignedDimension, NodeId};
+use mantis_graph::{AlignedDimension, NodeId, RadialDimension};
 use mantis_kernel::Vec3;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -29,6 +29,13 @@ fn label(
             (
                 midpoint + offset * 16.0,
                 format!("{:.3}", dimension.length()),
+            )
+        }
+        SceneGeom::RadialDimension(dimension) => {
+            let prefix = if dimension.diameter { "Ø" } else { "R" };
+            (
+                projection.point(dimension.label)?,
+                format!("{prefix}{:.3}", dimension.length()),
             )
         }
         _ => return None,
@@ -61,31 +68,63 @@ pub(super) fn paint_dimension(
     painter: &egui::Painter,
     color: egui::Color32,
 ) {
-    let stroke = egui::Stroke::new(1.25, color);
-    for line in dimension.segments() {
-        if let Some(screen) = project_segment(projection, line) {
-            painter.line_segment(screen, stroke);
-        }
-    }
+    paint_strokes(dimension.segments(), projection, painter, color);
     let [first, second] = dimension.extension_ends();
     let (Some(a), Some(b)) = (projection.point(first), projection.point(second)) else {
         return;
     };
-    let distance = a.distance(b);
+    paint_arrow(painter, a, b, color);
+    paint_arrow(painter, b, a, color);
+}
+
+pub(super) fn paint_radial_dimension(
+    dimension: RadialDimension,
+    projection: &ViewportProjection,
+    painter: &egui::Painter,
+    color: egui::Color32,
+) {
+    let segments = dimension.segments();
+    paint_strokes(segments, projection, painter, color);
+    let [[start, rim], [_, label]] = segments;
+    if let (Some(a), Some(b)) = (projection.point(start), projection.point(rim)) {
+        let label = projection
+            .point(label)
+            .filter(|label| label.distance(b) >= 10.0);
+        paint_arrow(painter, b, label.unwrap_or(a), color);
+        if dimension.diameter {
+            paint_arrow(painter, a, b, color);
+        }
+    }
+}
+
+fn paint_strokes(
+    segments: impl IntoIterator<Item = [Vec3; 2]>,
+    projection: &ViewportProjection,
+    painter: &egui::Painter,
+    color: egui::Color32,
+) {
+    let stroke = egui::Stroke::new(1.25, color);
+    for line in segments {
+        if let Some(screen) = project_segment(projection, line) {
+            painter.line_segment(screen, stroke);
+        }
+    }
+}
+
+fn paint_arrow(painter: &egui::Painter, tip: egui::Pos2, other: egui::Pos2, color: egui::Color32) {
+    let distance = tip.distance(other);
     if distance < 10.0 {
         return;
     }
-    for [tip, other] in [[a, b], [b, a]] {
-        let direction = (other - tip) / distance;
-        let size = (distance * 0.24).min(8.0);
-        let base = tip + direction * size;
-        let wing = direction.rot90() * (size * 0.38);
-        painter.add(egui::Shape::convex_polygon(
-            vec![tip, base + wing, base - wing],
-            color,
-            egui::Stroke::NONE,
-        ));
-    }
+    let direction = (other - tip) / distance;
+    let size = (distance * 0.24).min(8.0);
+    let base = tip + direction * size;
+    let wing = direction.rot90() * (size * 0.38);
+    painter.add(egui::Shape::convex_polygon(
+        vec![tip, base + wing, base - wing],
+        color,
+        egui::Stroke::NONE,
+    ));
 }
 
 pub(super) fn pick(
@@ -106,14 +145,14 @@ pub(super) fn pick(
             {
                 return Some(item.node);
             }
-            if let SceneGeom::AlignedDimension(dimension) = item.geom {
-                return dimension
-                    .segments()
-                    .into_iter()
-                    .any(|[a, b]| screen_segment_hit(projection, pointer, a, b, 5.0).is_some())
-                    .then_some(item.node);
-            }
-            None
+            let hit =
+                |[a, b]: [Vec3; 2]| screen_segment_hit(projection, pointer, a, b, 5.0).is_some();
+            let picked = match item.geom {
+                SceneGeom::AlignedDimension(dimension) => dimension.segments().into_iter().any(hit),
+                SceneGeom::RadialDimension(dimension) => dimension.segments().into_iter().any(hit),
+                _ => false,
+            };
+            picked.then_some(item.node)
         })
 }
 
@@ -126,13 +165,22 @@ pub(super) fn paint(
     for item in items {
         let border = if !item.locked && selection.contains(&item.node) {
             egui::Color32::from_rgb(232, 150, 60)
-        } else if matches!(item.geom, SceneGeom::AlignedDimension(_)) {
+        } else if matches!(
+            item.geom,
+            SceneGeom::AlignedDimension(_) | SceneGeom::RadialDimension(_)
+        ) {
             egui::Color32::from_rgb(174, 205, 255)
         } else {
             egui::Color32::from_rgb(110, 124, 141)
         };
-        if let SceneGeom::AlignedDimension(dimension) = item.geom {
-            paint_dimension(dimension, projection, painter, border);
+        match item.geom {
+            SceneGeom::AlignedDimension(dimension) => {
+                paint_dimension(dimension, projection, painter, border)
+            }
+            SceneGeom::RadialDimension(dimension) => {
+                paint_radial_dimension(dimension, projection, painter, border)
+            }
+            _ => {}
         }
         let Some((bounds, text)) = label(item, projection, painter) else {
             continue;

@@ -77,7 +77,9 @@ pub fn kind_color(kind: ValueKind) -> egui::Color32 {
         ValueKind::Curve => egui::Color32::from_rgb(0xf0, 0xf0, 0xf5),
         ValueKind::Mesh => egui::Color32::from_rgb(0xe8, 0x96, 0x3c),
         ValueKind::AnnotationDot => egui::Color32::from_rgb(0xf2, 0xbc, 0x87),
-        ValueKind::AlignedDimension => egui::Color32::from_rgb(0xae, 0xcd, 0xff),
+        ValueKind::AlignedDimension | ValueKind::RadialDimension => {
+            egui::Color32::from_rgb(0xae, 0xcd, 0xff)
+        }
     }
 }
 

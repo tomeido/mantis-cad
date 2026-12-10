@@ -228,6 +228,10 @@ fn endpoint_targets(items: &[SceneItem]) -> Vec<SnapTarget> {
                 add(dimension.start);
                 add(dimension.end);
             }
+            SceneGeom::RadialDimension(dimension) => {
+                add(dimension.center);
+                add(dimension.rim);
+            }
             SceneGeom::Curve(curve) => visit_endpoints(curve, &mut add),
             SceneGeom::Mesh(_) => {}
         }

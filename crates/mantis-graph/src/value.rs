@@ -93,6 +93,7 @@ pub enum Value {
     Mesh(Arc<Mesh>),
     AnnotationDot(AnnotationDot),
     AlignedDimension(AlignedDimension),
+    RadialDimension(crate::RadialDimension),
     List(Vec<Value>),
 }
 
@@ -109,6 +110,7 @@ pub enum ValueKind {
     Mesh,
     AnnotationDot,
     AlignedDimension,
+    RadialDimension,
 }
 
 impl Value {
@@ -124,6 +126,7 @@ impl Value {
             (Value::Mesh(_), ValueKind::Mesh) => true,
             (Value::AnnotationDot(_), ValueKind::AnnotationDot) => true,
             (Value::AlignedDimension(_), ValueKind::AlignedDimension) => true,
+            (Value::RadialDimension(_), ValueKind::RadialDimension) => true,
             // Grasshopper-style implicit coercions the `as_*` helpers implement:
             // a point stands in for a world-XY plane at that origin, and a
             // number stands in for a bool (0 = false). Kept in lockstep with
@@ -187,6 +190,10 @@ impl Value {
                 let points = [dimension.start, dimension.end, first, second].map(point_in_frame);
                 BBox::from_points(&points)
             }
+            Value::RadialDimension(dimension) => {
+                let [[start, rim], [_, label]] = dimension.segments();
+                BBox::from_points(&[start, rim, label].map(point_in_frame))
+            }
             Value::Plane(plane) => BBox::from_points([&point_in_frame(plane.origin)]),
             Value::Curve(curve) => match coordinates {
                 Some(matrix) => curve.transformed(matrix).bbox(),
@@ -228,6 +235,9 @@ impl Value {
             Value::AnnotationDot(dot) => format!("Dot: {}", dot.text),
             Value::AlignedDimension(dimension) => {
                 format!("Aligned Dimension ({:.3})", dimension.length())
+            }
+            Value::RadialDimension(dimension) => {
+                format!("Radial Dimension ({:.3})", dimension.length())
             }
             Value::List(l) => format!("List [{}]", l.len()),
         }

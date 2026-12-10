@@ -189,6 +189,11 @@ pub enum GeometryDetails {
         length: Option<f64>,
         bounds: Option<Bounds3>,
     },
+    RadialDimension {
+        length: Option<f64>,
+        diameter: bool,
+        bounds: Option<Bounds3>,
+    },
     Curve {
         curve_type: String,
         closed: bool,
@@ -210,6 +215,7 @@ impl GeometryDetails {
             GeometryDetails::Point { .. } => "point",
             GeometryDetails::AnnotationDot { .. } => "annotation_dot",
             GeometryDetails::AlignedDimension { .. } => "aligned_dimension",
+            GeometryDetails::RadialDimension { .. } => "radial_dimension",
             GeometryDetails::Curve { .. } => "curve",
             GeometryDetails::Mesh { .. } => "mesh",
         }
@@ -224,6 +230,7 @@ impl GeometryDetails {
             }),
             GeometryDetails::Curve { bounds, .. }
             | GeometryDetails::AlignedDimension { bounds, .. }
+            | GeometryDetails::RadialDimension { bounds, .. }
             | GeometryDetails::Mesh { bounds, .. } => *bounds,
         }
     }
@@ -233,7 +240,8 @@ impl GeometryDetails {
             GeometryDetails::Point { position }
             | GeometryDetails::AnnotationDot { position, .. } => position.is_some(),
             GeometryDetails::Curve { length, bounds, .. }
-            | GeometryDetails::AlignedDimension { length, bounds } => {
+            | GeometryDetails::AlignedDimension { length, bounds }
+            | GeometryDetails::RadialDimension { length, bounds, .. } => {
                 length.is_some() && bounds.is_some()
             }
             GeometryDetails::Mesh {
@@ -709,6 +717,7 @@ fn component_may_output_geometry(node: &Node, registry: &Registry) -> bool {
                 | ValueKind::Mesh
                 | ValueKind::AnnotationDot
                 | ValueKind::AlignedDimension
+                | ValueKind::RadialDimension
         )
     })
 }
@@ -766,6 +775,24 @@ fn collect_geometry_value(
                 fingerprint: finish_hex(hasher),
                 details: GeometryDetails::AlignedDimension {
                     length: finite(dimension.length()),
+                    bounds: Bounds3::from_bbox(dimension.bounds()),
+                },
+            })
+        }
+        Value::RadialDimension(dimension) => {
+            let mut hasher = Sha256::new();
+            hasher.update(b"mantis-radial-dimension-v1");
+            for point in [dimension.center, dimension.rim, dimension.label] {
+                hash_vec3(&mut hasher, point);
+            }
+            hasher.update([u8::from(dimension.diameter)]);
+            Some(GeometryObject {
+                id: id(),
+                node_type: node_type.to_string(),
+                fingerprint: finish_hex(hasher),
+                details: GeometryDetails::RadialDimension {
+                    length: finite(dimension.length()),
+                    diameter: dimension.diameter,
                     bounds: Bounds3::from_bbox(dimension.bounds()),
                 },
             })
@@ -855,6 +882,7 @@ fn summarize_geometry(objects: &[GeometryObject]) -> GeometrySummary {
             GeometryDetails::AnnotationDot { .. } | GeometryDetails::AlignedDimension { .. } => {
                 annotation_count += 1
             }
+            GeometryDetails::RadialDimension { .. } => annotation_count += 1,
             GeometryDetails::Curve { length, .. } => {
                 curve_count += 1;
                 accumulate_optional(&mut curve_length, *length);

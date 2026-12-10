@@ -175,6 +175,14 @@ fn geometry_signature(geom: &SceneGeom) -> Option<Fingerprint> {
             }
             Some(hash.finalize().into())
         }
+        SceneGeom::RadialDimension(dimension) => {
+            let mut hash = Sha256::new_with_prefix(b"radial dimension");
+            for point in [dimension.center, dimension.rim, dimension.label] {
+                add_point(&mut hash, point_key(point)?);
+            }
+            hash.update([u8::from(dimension.diameter)]);
+            Some(hash.finalize().into())
+        }
         SceneGeom::Curve(curve) => {
             let mut pieces = Vec::new();
             curve_pieces(curve, &mut pieces, 0)?;

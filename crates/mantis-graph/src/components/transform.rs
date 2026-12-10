@@ -27,6 +27,18 @@ fn transform_geo(v: &Value, m: &Mat4, verb: &str) -> Result<Value, String> {
             m.transform_point(dimension.end),
             m.transform_point(dimension.placement),
         )?)),
+        Value::RadialDimension(dimension) => {
+            let transformed = crate::RadialDimension {
+                center: m.transform_point(dimension.center),
+                rim: m.transform_point(dimension.rim),
+                label: m.transform_point(dimension.label),
+                diameter: dimension.diameter,
+            };
+            if !transformed.is_valid() {
+                return Err(format!("{verb}: the radial dimension collapsed."));
+            }
+            Ok(Value::RadialDimension(transformed))
+        }
         Value::Plane(p) => Ok(Value::Plane(p.transformed(m))),
         Value::Curve(c) => Ok(Value::Curve(Arc::new(c.transformed(m)))),
         Value::Mesh(mesh) => Ok(Value::Mesh(Arc::new(mesh.transformed(m)))),

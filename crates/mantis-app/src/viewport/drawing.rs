@@ -1,9 +1,10 @@
 use super::intersection_snaps::IntersectionSnaps;
 use super::snapping::{self, Snap, SnapTarget, SNAP_DISTANCE};
 use super::{annotation, selection_bounds, DrawingSettings, SceneItem, ViewportProjection};
-use mantis_graph::{AlignedDimension, NodeId};
+use mantis_graph::{AlignedDimension, NodeId, RadialDimension};
 use mantis_kernel::{Curve, KnotSpacing, Mat4, Plane, Vec3};
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 const MAX_PROFILE_POINTS: usize = 100;
 
@@ -73,6 +74,7 @@ pub(super) enum Tool {
     Circle,
     InterpCrv,
     AlignedDimension,
+    RadialDimension,
     Move,
     Copy,
     Rotate,
@@ -109,6 +111,11 @@ pub enum Draw {
     Point(Vec3),
     Line(Vec3, Vec3),
     AlignedDimension(AlignedDimension),
+    RadialDimension {
+        sources: BTreeSet<NodeId>,
+        location: Vec3,
+        diameter: bool,
+    },
     Polyline(Vec<Vec3>, bool),
     InterpolatedCurve(Vec<Vec3>, bool),
     Translation {
@@ -173,6 +180,7 @@ impl Draw {
             | Self::ScaleAlongAxis { sources, .. }
             | Self::Mirror { sources, .. }
             | Self::SetCoordinates { sources, .. }
+            | Self::RadialDimension { sources, .. }
             | Self::MoveControlPoint { sources, .. } => Some(sources),
             _ => None,
         }
@@ -195,6 +203,13 @@ impl Draw {
                     let _ = write!(command, " {x} {y} {z}");
                 }
                 command
+            }
+            Self::RadialDimension {
+                location, diameter, ..
+            } => {
+                let command = if diameter { "DimDiameter" } else { "DimRadius" };
+                let Vec3 { x, y, z } = location;
+                format!("{command} {x} {y} {z}")
             }
             Self::Polyline(ref points, closed) | Self::InterpolatedCurve(ref points, closed) => {
                 let mut command = String::from(match self {
@@ -316,6 +331,13 @@ pub(super) struct Drawing {
     transform_sources: BTreeSet<NodeId>,
     transform_copy: bool,
     coordinate_axes: CoordinateAxes,
+    radial_reference: Option<RadialReference>,
+}
+
+struct RadialReference {
+    source: NodeId,
+    curve: Arc<Curve>,
+    diameter: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -326,6 +348,20 @@ pub(super) enum SnapPreview {
 }
 
 impl Drawing {
+    pub(super) fn prepare_radial_dimension(
+        &mut self,
+        source: NodeId,
+        curve: Arc<Curve>,
+        diameter: bool,
+    ) {
+        self.tool = Tool::RadialDimension;
+        self.radial_reference = Some(RadialReference {
+            source,
+            curve,
+            diameter,
+        });
+    }
+
     pub fn toolbar(
         &mut self,
         ui: &mut egui::Ui,
@@ -335,7 +371,10 @@ impl Drawing {
         plane: Plane,
         settings: &mut DrawingSettings,
     ) {
-        if !editable && (self.tool.transforms_objects() || self.tool == Tool::AlignedDimension) {
+        if !editable
+            && (self.tool.transforms_objects()
+                || matches!(self.tool, Tool::AlignedDimension | Tool::RadialDimension))
+        {
             self.cancel();
         }
         let can_transform = editable && items.iter().any(|item| selection.contains(&item.node));
@@ -350,6 +389,15 @@ impl Drawing {
             Tool::Circle => "Circle",
             Tool::InterpCrv => "InterpCrv",
             Tool::AlignedDimension => "DimAligned",
+            Tool::RadialDimension
+                if self
+                    .radial_reference
+                    .as_ref()
+                    .is_some_and(|reference| reference.diameter) =>
+            {
+                "DimDiameter"
+            }
+            Tool::RadialDimension => "DimRadius",
             Tool::Move => "Move",
             Tool::Copy => "Copy",
             Tool::Rotate => "Rotate",
@@ -386,6 +434,7 @@ impl Drawing {
             self.one_shot_snap = None;
             self.points.clear();
             self.transform_sources.clear();
+            self.radial_reference = None;
             if self.tool.transforms_objects() {
                 self.transform_sources.extend(
                     items
@@ -579,6 +628,7 @@ impl Drawing {
             (Tool::AlignedDimension, false) => {
                 "Click where the dimension line belongs · Esc cancel"
             }
+            (Tool::RadialDimension, _) => "Click where the dimension label belongs · Esc cancel",
             (Tool::Rectangle, true) => "Click the first corner · Esc cancel",
             (Tool::Rectangle, false) => "Click the opposite corner · Esc cancel",
             (Tool::Circle, true) => "Click the center · Esc cancel",
@@ -624,6 +674,7 @@ impl Drawing {
         self.snap_targets.clear();
         self.intersection_snaps = IntersectionSnaps::default();
         self.transform_sources.clear();
+        self.radial_reference = None;
     }
 
     pub fn accept_transform(&mut self, scene: &[SceneItem]) -> Result<(), &'static str> {
@@ -662,6 +713,18 @@ impl Drawing {
         let first = self.points.first().copied();
         let action = match (self.tool, first) {
             (Tool::Select, _) => return Ok(None),
+            (Tool::RadialDimension, _) => {
+                let reference = self
+                    .radial_reference
+                    .as_ref()
+                    .ok_or("Select a circle or arc to dimension.")?;
+                RadialDimension::new(&reference.curve, point, reference.diameter)?;
+                Draw::RadialDimension {
+                    sources: BTreeSet::from([reference.source]),
+                    location: point,
+                    diameter: reference.diameter,
+                }
+            }
             (Tool::Point, _) => Draw::Point(point),
             (Tool::SetPoint, _) => Draw::SetCoordinates {
                 sources: self.transform_sources.clone(),
@@ -835,6 +898,13 @@ impl Drawing {
                 ..*plane
             }
         });
+        let picking_plane = self
+            .radial_reference
+            .as_ref()
+            .map_or(picking_plane, |reference| match reference.curve.as_ref() {
+                Curve::Circle { plane, .. } | Curve::Arc { plane, .. } => *plane,
+                _ => picking_plane,
+            });
         let plane = &picking_plane;
         let snap = self.closest_object_snap(project, pointer, settings);
         if let Some(point) = snap {
@@ -984,6 +1054,12 @@ impl Drawing {
             );
         }
         let start = self.points.first().copied();
+        if let Some(reference) = &self.radial_reference {
+            if let Ok(dimension) = RadialDimension::new(&reference.curve, point, reference.diameter)
+            {
+                annotation::paint_radial_dimension(dimension, project, painter, color);
+            }
+        }
         if let (Tool::AlignedDimension, [start, end]) = (self.tool, self.points.as_slice()) {
             if let Ok(dimension) = AlignedDimension::new(*start, *end, point) {
                 annotation::paint_dimension(dimension, project, painter, color);
