@@ -112,6 +112,13 @@ pub fn curve_length_annotation_label(length: f64) -> Result<String, &'static str
     Ok(format!("Length {}", annotation_measurement_number(length)))
 }
 
+pub fn volume_annotation_label(volume: f64) -> Result<String, &'static str> {
+    if !volume.is_finite() || volume <= 0.0 {
+        return Err("A volume dimension needs a finite, positive enclosed volume.");
+    }
+    Ok(format!("Volume {}", annotation_measurement_number(volume)))
+}
+
 fn annotation_measurement_number(value: f64) -> String {
     if (0.001..1e9).contains(&value) {
         format!("{value:.3}")

@@ -48,6 +48,8 @@ const FROZEN_TYPE_NAMES: &[&str] = &[
     "annotation_area_leader",
     "annotation_curve_length_dimension",
     "annotation_curve_length_leader",
+    "annotation_volume_dimension",
+    "annotation_volume_leader",
     "aligned_dimension",
     "linear_dimension",
     "radial_dimension",
@@ -215,6 +217,7 @@ const FROZEN_TYPE_NAMES: &[&str] = &[
     "area",
     "area_centroid",
     "volume",
+    "closed_mesh_volume",
     "mesh_info",
     "data_size",
 ];

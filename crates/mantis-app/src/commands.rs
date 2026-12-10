@@ -108,6 +108,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Label the length of a selected curve. Use Text for a planar label or Leader for an arrow with multiple vertices.",
     },
     CommandSpec {
+        name: "DimVolume",
+        component: "annotation_volume_dimension",
+        example: "DimVolume Text 1 0 0 0",
+        help: "Label the enclosed volume of a selected closed mesh. Use Text for a planar label or Leader for an arrow with multiple vertices.",
+    },
+    CommandSpec {
         name: "DimAligned",
         component: "aligned_dimension",
         example: "DimAligned 0 0 0 3 4 0 0 4 0",
@@ -3054,6 +3060,7 @@ fn parse_planar_text<'a>(
 pub enum MeasurementDimension {
     Area,
     CurveLength,
+    Volume,
 }
 
 impl MeasurementDimension {
@@ -3061,6 +3068,7 @@ impl MeasurementDimension {
         match command {
             "DimArea" => Some(Self::Area),
             "DimCurveLength" => Some(Self::CurveLength),
+            "DimVolume" => Some(Self::Volume),
             _ => None,
         }
     }
@@ -3069,6 +3077,7 @@ impl MeasurementDimension {
         match self {
             Self::Area => "DimArea",
             Self::CurveLength => "DimCurveLength",
+            Self::Volume => "DimVolume",
         }
     }
 
@@ -3076,6 +3085,7 @@ impl MeasurementDimension {
         match self {
             Self::Area => "DimArea Leader",
             Self::CurveLength => "DimCurveLength Leader",
+            Self::Volume => "DimVolume Leader",
         }
     }
 
@@ -3083,6 +3093,7 @@ impl MeasurementDimension {
         match self {
             Self::Area => "area",
             Self::CurveLength => "curve length",
+            Self::Volume => "volume",
         }
     }
 
@@ -3090,6 +3101,7 @@ impl MeasurementDimension {
         match self {
             Self::Area => "area",
             Self::CurveLength => "curve_length",
+            Self::Volume => "closed_mesh_volume",
         }
     }
 
@@ -3097,6 +3109,7 @@ impl MeasurementDimension {
         match self {
             Self::Area => "annotation_area_dimension",
             Self::CurveLength => "annotation_curve_length_dimension",
+            Self::Volume => "annotation_volume_dimension",
         }
     }
 
@@ -3104,20 +3117,23 @@ impl MeasurementDimension {
         match self {
             Self::Area => "annotation_area_leader",
             Self::CurveLength => "annotation_curve_length_leader",
+            Self::Volume => "annotation_volume_leader",
         }
     }
 
     fn accepts(self, value: &Value) -> bool {
-        matches!(
-            (self, value),
-            (_, Value::Curve(_)) | (Self::Area, Value::Mesh(_))
-        )
+        match self {
+            Self::Area => matches!(value, Value::Curve(_) | Value::Mesh(_)),
+            Self::CurveLength => matches!(value, Value::Curve(_)),
+            Self::Volume => matches!(value, Value::Mesh(_)),
+        }
     }
 
     fn label(self, value: f64) -> Result<String, &'static str> {
         match self {
             Self::Area => mantis_graph::area_annotation_label(value),
             Self::CurveLength => mantis_graph::curve_length_annotation_label(value),
+            Self::Volume => mantis_graph::volume_annotation_label(value),
         }
     }
 }
@@ -3204,6 +3220,7 @@ fn measurement_source(
             "Select one visible mesh or closed planar curve to dimension."
         }
         MeasurementDimension::CurveLength => "Select one visible curve to dimension.",
+        MeasurementDimension::Volume => "Select one visible closed mesh to dimension.",
     };
     let selected = crate::viewport::object_locks::unlocked_selection(&doc.graph, selection);
     let source = selected
@@ -7936,6 +7953,69 @@ BLOCK_RECORD
     }
 
     #[test]
+    fn volume_dimensions_track_closed_meshes_and_reject_open_faces() {
+        let mut document = doc();
+        let empty = BTreeSet::new();
+        let rectangle = run(&mut document, &empty, "Rectangle 2 3");
+        let face = run(&mut document, &rectangle, "PlanarSrf");
+        let face = run(&mut document, &face, "Move 0 0 5");
+        let before = document.graph.clone();
+        assert!(execute(&mut document, &face, "DimVolume Text 1 0 0 0").is_err());
+        assert_eq!(document.graph, before);
+
+        let original = run(&mut document, &empty, "Box 2 3 4");
+        let reversed = run(&mut document, &original, "Flip");
+        let source = run(
+            &mut document,
+            &reversed,
+            "Move 500000000 500000000 500000000",
+        );
+        let text = run(&mut document, &source, "DimVolume Text 1 0 3 0");
+        let leader = run(&mut document, &source, "DimVolume Leader 1 0 0 3 2 0 6 2 0");
+        let Value::PlanarText(initial_text) = first(&mut document, &text) else {
+            panic!("expected linked volume text");
+        };
+        let Value::LeaderAnnotation(initial_leader) = first(&mut document, &leader) else {
+            panic!("expected a linked volume leader");
+        };
+        assert_eq!(&*initial_text.text, "Volume 24");
+        assert_eq!(initial_leader.text, initial_text.text);
+
+        let box_node = original.first().copied().unwrap();
+        let width = document
+            .graph
+            .edges
+            .iter()
+            .find(|edge| edge.to == (box_node, 1))
+            .unwrap()
+            .from
+            .0;
+        document
+            .apply_ops(vec![GraphOp::SetParam {
+                id: width,
+                key: "value".into(),
+                value: ParamValue::Number(5.0),
+            }])
+            .unwrap();
+        let Value::PlanarText(updated_text) = first(&mut document, &text) else {
+            panic!("expected updated volume text");
+        };
+        let Value::LeaderAnnotation(updated_leader) = first(&mut document, &leader) else {
+            panic!("expected an updated volume leader");
+        };
+        assert_eq!(&*updated_text.text, "Volume 60");
+        assert_eq!(updated_leader.text, updated_text.text);
+        assert_eq!(updated_text.origin, initial_text.origin);
+        assert_eq!(updated_leader.points(), initial_leader.points());
+        document.undo_pending().unwrap();
+        assert_eq!(first(&mut document, &text), Value::PlanarText(initial_text));
+        assert_eq!(
+            first(&mut document, &leader),
+            Value::LeaderAnnotation(initial_leader)
+        );
+    }
+
+    #[test]
     fn measurements_report_editable_results_and_reject_undefined_geometry() {
         let mut d = doc();
         let left = run(&mut d, &BTreeSet::new(), "Point 0 0 0");
@@ -9513,8 +9593,8 @@ BLOCK_RECORD
                 | "Unweld"
                 | "Smooth" => run(&mut d, &BTreeSet::new(), "Box 10 10 10"),
                 "ReduceMesh" => run(&mut d, &BTreeSet::new(), "Sphere 5"),
-                "Area" | "DimArea" | "Volume" | "Section" | "Contour" | "ExtractWireframe"
-                | "Make2D" => run(&mut d, &BTreeSet::new(), "Box 1 2 3"),
+                "Area" | "DimArea" | "DimVolume" | "Volume" | "Section" | "Contour"
+                | "ExtractWireframe" | "Make2D" => run(&mut d, &BTreeSet::new(), "Box 1 2 3"),
                 "Revolve" => run(&mut d, &BTreeSet::new(), "Line 5 0 0 5 0 10"),
                 "DupBorder" | "OffsetMesh" => {
                     let profile = run(&mut d, &BTreeSet::new(), "Rectangle 4 3");
