@@ -896,8 +896,8 @@ fn parse_solid_hatch(fields: Fields<'_>, scale: f64) -> Result<Option<DxfGeometr
             .position(|group| group.code == 92)
             .ok_or("Solid hatch is missing its boundary loops.")?,
     );
-    let plane = Fields(header).ocs()?;
-    let elevation = Fields(header).scaled(30, Some(0.0), scale)?;
+    let mut plane = Fields(header).ocs()?;
+    plane.origin = plane.normal() * Fields(header).scaled(30, Some(0.0), scale)?;
     let end = body
         .iter()
         .position(|group| matches!(group.code, 75 | 76 | 78 | 98 | 450))
@@ -911,9 +911,7 @@ fn parse_solid_hatch(fields: Fields<'_>, scale: f64) -> Result<Option<DxfGeometr
             .split_first()
             .filter(|(flag, _)| flag.code == 92)
             .ok_or("Solid hatch is missing a boundary path.")?;
-        if Fields(std::slice::from_ref(flags)).flags(92)? & 2 == 0 {
-            return Ok(None);
-        }
+        let polyline = Fields(std::slice::from_ref(flags)).flags(92)? & 2 != 0;
         let end = following
             .iter()
             .position(|group| group.code == 92)
@@ -922,36 +920,157 @@ fn parse_solid_hatch(fields: Fields<'_>, scale: f64) -> Result<Option<DxfGeometr
         remaining = rest;
         let path = Fields(path);
         let count = path.flags(93)? as usize;
-        if count < 2 || count > 8192 - vertices || path.flags(73)? != 1 {
-            return Err(
-                "Solid hatch boundary needs a closed path with 2 or more vertices and at most 8192 total."
-                    .into(),
-            );
-        }
-        let mut points = Vec::with_capacity(count);
-        let mut bulges = Vec::with_capacity(count);
-        for coords in point_records(path) {
-            if points.len() == count {
-                return Err(
-                    "Solid hatch boundary vertex count does not match its declaration.".into(),
-                );
-            }
-            let x = coords.scaled(10, None, scale)?;
-            let y = coords.scaled(20, None, scale)?;
-            points.push(plane.point_at_3(x, y, elevation));
-            bulges.push(coords.number(42, Some(0.0))?);
-        }
-        if points.len() != count {
-            return Err("Solid hatch boundary vertex count does not match its declaration.".into());
-        }
-        vertices += count;
-        boundaries.push(polyline_curve(points, bulges, true, plane.normal())?);
+        let budget = 8192 - vertices;
+        let (boundary, used) = if polyline {
+            (hatch_polyline(path, count, budget, plane, scale)?, count)
+        } else {
+            let Some(points) = hatch_edge_path(path, count, budget, plane, scale)? else {
+                return Ok(None);
+            };
+            let used = points.len();
+            (
+                Curve::Polyline {
+                    points,
+                    closed: true,
+                },
+                used,
+            )
+        };
+        vertices += used;
+        boundaries.push(boundary);
     }
     if !remaining.is_empty() {
         return Err("Solid hatch has more boundary paths than declared.".into());
     }
     let fills = crate::ops::planar_hatch_solid(&boundaries, 64)?;
     Ok(Some(DxfGeometry::SolidHatch(fills)))
+}
+
+fn hatch_polyline(
+    path: Fields<'_>,
+    count: usize,
+    budget: usize,
+    plane: Plane,
+    scale: f64,
+) -> Result<Curve, String> {
+    if count < 2 || count > budget || path.flags(73)? != 1 {
+        return Err(
+            "Solid hatch boundary needs a closed path with 2 or more vertices and at most 8192 total."
+                .into(),
+        );
+    }
+    let mut points = Vec::with_capacity(count);
+    let mut bulges = Vec::with_capacity(count);
+    for coords in point_records(path) {
+        if points.len() == count {
+            return Err("Solid hatch boundary vertex count does not match its declaration.".into());
+        }
+        let x = coords.scaled(10, None, scale)?;
+        let y = coords.scaled(20, None, scale)?;
+        points.push(plane.point_at(x, y));
+        bulges.push(coords.number(42, Some(0.0))?);
+    }
+    if points.len() != count {
+        return Err("Solid hatch boundary vertex count does not match its declaration.".into());
+    }
+    polyline_curve(points, bulges, true, plane.normal())
+}
+
+fn hatch_edge_path(
+    path: Fields<'_>,
+    count: usize,
+    budget: usize,
+    plane: Plane,
+    scale: f64,
+) -> Result<Option<Vec<Vec3>>, String> {
+    if count == 0 || count > budget {
+        return Err("Solid hatch exceeds its boundary edge or vertex limit.".into());
+    }
+    let Some((_, mut remaining)) = path.0.split_first().filter(|(group, _)| group.code == 93)
+    else {
+        return Err("Solid hatch edge path is missing its edge count.".into());
+    };
+    let mut points = Vec::with_capacity(count);
+    let mut previous: Option<Vec3> = None;
+    let meets = |a: Vec3, b: Vec3| {
+        let roundoff = 32.0 * f64::EPSILON * a.length().max(b.length());
+        a.distance(b) <= 1e-7 * scale.max(1.0) + roundoff
+    };
+    for _ in 0..count {
+        let (kind, following) = remaining
+            .split_first()
+            .filter(|(group, _)| group.code == 72)
+            .ok_or("Solid hatch edge count does not match its declaration.")?;
+        let end = following
+            .iter()
+            .position(|group| group.code == 72)
+            .unwrap_or(following.len());
+        let (record, rest) = following.split_at(end);
+        remaining = rest;
+        let fields = Fields(record);
+        let point = |code| {
+            Ok::<_, String>(plane.point_at(
+                fields.scaled(code, None, scale)?,
+                fields.scaled(code + 10, None, scale)?,
+            ))
+        };
+        let (edge, samples) = match Fields(std::slice::from_ref(kind)).flags(72)? {
+            1 => (
+                Curve::Line {
+                    a: point(10)?,
+                    b: point(11)?,
+                },
+                1,
+            ),
+            2 => {
+                let radius = fields.scaled(40, None, scale)?;
+                let start = fields.number(50, None)?;
+                let end = fields.number(51, None)?;
+                let difference = end - start;
+                let sweep = if difference.abs() >= 360.0 {
+                    360.0
+                } else {
+                    difference.rem_euclid(360.0)
+                };
+                let direction = match fields.number(73, None)? {
+                    0.0 => -1.0,
+                    1.0 => 1.0,
+                    _ => return Err("Solid hatch arc direction must be 0 or 1.".into()),
+                };
+                // Clockwise angles in edge records are measured clockwise
+                // from the positive OCS X axis.
+                let start_angle = direction * start.rem_euclid(360.0).to_radians();
+                let edge = Curve::Arc {
+                    plane: Plane {
+                        origin: point(10)?,
+                        ..plane
+                    },
+                    radius,
+                    start_angle,
+                    end_angle: start_angle + direction * sweep.to_radians(),
+                };
+                (edge, ((sweep * 64.0 / 360.0).ceil() as usize).max(4))
+            }
+            _ => return Ok(None),
+        };
+        if !edge.has_valid_structure() || points.len() + samples > budget {
+            return Err(
+                "Solid hatch boundary has an invalid edge or too many sampled vertices.".into(),
+            );
+        }
+        if previous.is_some_and(|end| !meets(end, edge.point_at(0.0))) {
+            return Err("Solid hatch boundary edges must meet end to end.".into());
+        }
+        points.extend((0..samples).map(|i| edge.point_at(i as f64 / samples as f64)));
+        previous = Some(edge.point_at(1.0));
+    }
+    if !remaining.is_empty() {
+        return Err("Solid hatch edge count does not match its declaration.".into());
+    }
+    if points.len() < 3 || previous.is_none_or(|end| !meets(end, points[0])) {
+        return Err("Solid hatch boundary edges must form a closed loop.".into());
+    }
+    Ok(Some(points))
 }
 
 fn lightweight_polyline(fields: Fields<'_>, scale: f64) -> Result<Curve, String> {
@@ -1240,6 +1359,53 @@ mod tests {
         assert!(matches!(
             drawing.entities[0].geometry,
             DxfGeometry::Point(_)
+        ));
+    }
+
+    #[test]
+    fn solid_hatch_imports_mixed_edges_and_a_clockwise_circular_hole() {
+        // A clockwise semicircle 180° to 0° has on-disk angles 180° to 360°.
+        let input = drawing(4, concat!(
+            "0\nHATCH\n8\nArched\n10\n0\n20\n0\n30\n2\n210\n0\n220\n1\n230\n0\n2\nSOLID\n70\n1\n91\n2\n",
+            "92\n1\n93\n2\n72\n2\n10\n0\n20\n0\n40\n6\n50\n180\n51\n360\n73\n0\n",
+            "72\n1\n10\n6\n20\n0\n11\n-6\n21\n0\n97\n0\n",
+            "92\n0\n93\n1\n72\n2\n10\n0\n20\n2\n40\n1\n50\n0\n51\n360\n73\n0\n97\n0\n",
+            "75\n0\n76\n1\n98\n0\n0\nPOINT\n10\n0\n20\n0\n",
+        ));
+        let drawing = read_ascii(input.as_bytes()).unwrap();
+        assert_eq!(drawing.skipped, 0);
+        let entity = &drawing.entities[0];
+        assert_eq!(entity.layer, "Arched");
+        let DxfGeometry::SolidHatch(fills) = &entity.geometry else {
+            panic!("expected an arched solid fill");
+        };
+        let [mesh] = fills.as_slice() else {
+            panic!("expected a filled region with a circular hole");
+        };
+        let expected = 17.0 * std::f64::consts::PI;
+        assert!((mesh.area() - expected).abs() < 0.1, "{}", mesh.area());
+        assert!(mesh
+            .positions
+            .iter()
+            .all(|point| (point.y - 2.0).abs() < 1e-9 && point.z >= -1e-9));
+
+        let wrong_count = input.replacen("93\n2", "93\n1", 1);
+        assert!(
+            matches!(read_ascii(wrong_count.as_bytes()), Err(error) if error.contains("edge count"))
+        );
+        let open_loop = input.replacen("11\n-6", "11\n-5", 1);
+        assert!(
+            matches!(read_ascii(open_loop.as_bytes()), Err(error) if error.contains("closed loop"))
+        );
+        let unsupported = input.replacen("72\n2", "72\n3", 1);
+        let drawing = read_ascii(unsupported.as_bytes()).unwrap();
+        assert_eq!(drawing.skipped, 1);
+        assert!(matches!(
+            drawing.entities.as_slice(),
+            [DxfEntity {
+                geometry: DxfGeometry::Point(_),
+                ..
+            }]
         ));
     }
 
