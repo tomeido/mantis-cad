@@ -125,6 +125,39 @@ fn evaluate_twist(inputs: &[Value]) -> Result<Vec<Value>, String> {
     Ok(vec![output])
 }
 
+fn bend_inputs(kind: ValueKind, name: &'static str) -> Vec<PortSpec> {
+    vec![
+        PortSpec::item(name, kind),
+        PortSpec::item("spine start", ValueKind::Vector),
+        PortSpec::item("spine end", ValueKind::Vector),
+        PortSpec::item("bend side", ValueKind::Vector),
+        PortSpec::item("angle", ValueKind::Number),
+    ]
+}
+
+fn evaluate_bend(inputs: &[Value]) -> Result<Vec<Value>, String> {
+    let geometry = util::any(inputs, 0, "geometry")?;
+    let start = util::vector(inputs, 1, "spine start")?;
+    let end = util::vector(inputs, 2, "spine end")?;
+    let side = util::vector(inputs, 3, "bend side")?;
+    let angle = util::finite(inputs, 4, "angle")?;
+    let output = match geometry {
+        Value::Mesh(mesh) => Value::Mesh(Arc::new(mantis_kernel::bend::bend_mesh(
+            mesh, start, end, side, angle,
+        )?)),
+        Value::Curve(curve) => {
+            let mantis_kernel::Curve::Line { a, b } = curve.as_ref() else {
+                return Err("Bend needs a straight line or a mesh.".into());
+            };
+            Value::Curve(Arc::new(mantis_kernel::bend::bend_line(
+                *a, *b, start, end, side, angle,
+            )?))
+        }
+        _ => return Err("Bend needs a straight line or a mesh.".into()),
+    };
+    Ok(vec![output])
+}
+
 fn plane_in() -> PortSpec {
     PortSpec::item_default("plane", ValueKind::Plane, Value::Plane(Plane::world_xy()))
 }
@@ -373,25 +406,17 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             type_name: "bend_mesh",
             label: "Bend Mesh",
             category: "Transform",
-            inputs: || {
-                vec![
-                    PortSpec::item("mesh", ValueKind::Mesh),
-                    PortSpec::item("spine start", ValueKind::Vector),
-                    PortSpec::item("spine end", ValueKind::Vector),
-                    PortSpec::item("bend side", ValueKind::Vector),
-                    PortSpec::item("angle", ValueKind::Number),
-                ]
-            },
+            inputs: || bend_inputs(ValueKind::Mesh, "mesh"),
             outputs: || vec![PortSpec::item("mesh", ValueKind::Mesh)],
-            eval: |inputs, _| {
-                let mesh = util::mesh(inputs, 0, "mesh")?;
-                let start = util::vector(inputs, 1, "spine start")?;
-                let end = util::vector(inputs, 2, "spine end")?;
-                let side = util::vector(inputs, 3, "bend side")?;
-                let angle = util::finite(inputs, 4, "angle")?;
-                let result = mantis_kernel::bend::bend_mesh(&mesh, start, end, side, angle)?;
-                Ok(vec![Value::Mesh(Arc::new(result))])
-            },
+            eval: |inputs, _| evaluate_bend(inputs),
+        }),
+        Arc::new(FnComponent {
+            type_name: "bend_geometry",
+            label: "Bend",
+            category: "Transform",
+            inputs: || bend_inputs(ValueKind::Any, "geometry"),
+            outputs: geo_out,
+            eval: |inputs, _| evaluate_bend(inputs),
         }),
         Arc::new(FnComponent {
             type_name: "scale",
