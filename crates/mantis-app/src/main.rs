@@ -7,6 +7,7 @@ mod cad_io;
 mod chain_panel;
 mod commands;
 mod design_panel;
+mod dimension_series;
 #[cfg(not(target_arch = "wasm32"))]
 mod grasshopper;
 mod key_backup;

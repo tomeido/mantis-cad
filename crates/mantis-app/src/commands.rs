@@ -7,6 +7,7 @@ mod create_unique_block;
 mod explode_block;
 mod replace_block;
 
+use crate::dimension_series::DimensionSequence;
 use crate::state::Document;
 use crate::text_outline::TextOutput;
 use crate::util::new_node_id;
@@ -104,7 +105,7 @@ const COMMANDS: &[CommandSpec] = &[
         name: "Dim",
         component: "linear_dimension",
         example: "Dim Horizontal 0 0 0 3 4 0 0 6 0",
-        help: "Place a horizontal or vertical CPlane dimension. Pick three points or enter XYZ coordinates. Continue adds chained dimensions along the same line.",
+        help: "Place a horizontal or vertical CPlane dimension. Pick three points or enter XYZ coordinates. Continue adds chained dimensions. Baseline measures several points from one datum.",
     },
     CommandSpec {
         name: "DimOrdinate",
@@ -1272,9 +1273,9 @@ impl CommandPalette {
                 Ok((spec, options))
                     if spec.name == "Dim" && linear_dimension_options(&options).2.is_empty() =>
                 {
-                    let (axis, continued, _) = linear_dimension_options(&options);
+                    let (axis, sequence, _) = linear_dimension_options(&options);
                     viewport
-                        .start_linear_dimension(doc.editable(), axis, continued)
+                        .start_linear_dimension(doc.editable(), axis, sequence)
                         .map(|message| CommandResult {
                             selection: selection.clone(),
                             message,
@@ -3381,18 +3382,24 @@ fn dimension_axis<'a>(args: &'a [&'a str]) -> (Option<mantis_graph::DimensionAxi
 
 fn linear_dimension_options<'a>(
     args: &'a [&'a str],
-) -> (Option<mantis_graph::DimensionAxis>, bool, &'a [&'a str]) {
+) -> (
+    Option<mantis_graph::DimensionAxis>,
+    Option<DimensionSequence>,
+    &'a [&'a str],
+) {
     let (axis, remaining) = dimension_axis(args);
-    if let [option, rest @ ..] = remaining {
-        if option.eq_ignore_ascii_case("continue") {
-            let (axis, rest) = match axis {
-                Some(_) => (axis, rest),
-                None => dimension_axis(rest),
-            };
-            return (axis, true, rest);
-        }
-    }
-    (axis, false, remaining)
+    let sequence = remaining
+        .split_first()
+        .and_then(|(option, rest)| DimensionSequence::parse(option).map(|mode| (mode, rest)));
+    let Some((sequence, rest)) = sequence else {
+        return (axis, None, remaining);
+    };
+    let (axis, rest) = if axis.is_some() {
+        (axis, rest)
+    } else {
+        dimension_axis(rest)
+    };
+    (axis, Some(sequence), rest)
 }
 
 fn ordinate_axis<'a>(args: &'a [&'a str]) -> (Option<mantis_graph::DimensionAxis>, &'a [&'a str]) {
@@ -3482,10 +3489,10 @@ fn execute_linear_dimension(
 ) -> Result<CommandResult, String> {
     use mantis_graph::{AlignedDimension, DimensionAxis};
     use mantis_kernel::{Plane, Vec3};
-    let (axis, continued, args) = if command == "Dim" {
+    let (axis, sequence, args) = if command == "Dim" {
         linear_dimension_options(args)
     } else {
-        (None, false, args)
+        (None, None, args)
     };
     let coordinates = args
         .iter()
@@ -3499,7 +3506,7 @@ fn execute_linear_dimension(
         .collect::<Result<Vec<_>, _>>()?;
     let ([ax, ay, az, bx, by, bz, px, py, pz], additional) = coordinates
         .split_first_chunk::<9>()
-        .filter(|(_, rest)| (continued || rest.is_empty()) && rest.len().is_multiple_of(3))
+        .filter(|(_, rest)| (sequence.is_some() || rest.is_empty()) && rest.len().is_multiple_of(3))
         .ok_or("Enter the XYZ coordinates of two points and the dimension line position.")?;
     let [start, end, placement] = [
         Vec3::new(*ax, *ay, *az),
@@ -3507,16 +3514,17 @@ fn execute_linear_dimension(
         Vec3::new(*px, *py, *pz),
     ];
     let plane = plane.unwrap_or_else(Plane::world_xy);
-    if continued {
+    if let Some(sequence) = sequence {
         let axis =
             axis.unwrap_or_else(|| DimensionAxis::for_placement(start, end, placement, plane));
-        return execute_dimension_chain(
+        return execute_dimension_series(
             doc,
             [start, end, placement],
             additional,
             plane,
             axis,
             layer,
+            sequence,
         );
     }
 
@@ -3565,21 +3573,24 @@ fn execute_linear_dimension(
     })
 }
 
-fn execute_dimension_chain(
+fn execute_dimension_series(
     doc: &mut Document,
     [start, end, placement]: [Vec3; 3],
     additional: &[f64],
     plane: Plane,
     axis: mantis_graph::DimensionAxis,
     layer: Option<NodeId>,
+    sequence: DimensionSequence,
 ) -> Result<CommandResult, String> {
-    use mantis_graph::{AlignedDimension, DimensionAxis};
+    use mantis_graph::DimensionAxis;
 
     let mut recipe = Recipe::default();
     let mut selection = BTreeSet::new();
-    let mut start_node = recipe.vector_node(&[start.x, start.y, start.z], "Chain start");
-    let placement_node =
-        recipe.vector_node(&[placement.x, placement.y, placement.z], "Dimension line");
+    let baseline = sequence == DimensionSequence::Baseline;
+    let label = if baseline { "Datum" } else { "Chain start" };
+    let mut start_node = recipe.vector_node(&[start.x, start.y, start.z], label);
+    let first_line = recipe.vector_node(&[placement.x, placement.y, placement.z], "Dimension line");
+    let series = sequence.layout([start, end, placement], plane, axis);
     let frame = (plane != Plane::world_xy()).then(|| {
         recipe.frame(
             plane,
@@ -3592,9 +3603,20 @@ fn execute_dimension_chain(
             .map(|point| Vec3::new(point[0], point[1], point[2])),
     );
     let mut previous = start;
-    for next in ends {
-        AlignedDimension::in_plane(previous, next, placement, plane, axis)?;
-        let end_node = recipe.vector_node(&[next.x, next.y, next.z], "Chain point");
+    for (index, next) in ends.enumerate() {
+        let measured = series.dimension(previous, next, index)?;
+        let label = if baseline {
+            "Measured point"
+        } else {
+            "Chain point"
+        };
+        let end_node = recipe.vector_node(&[next.x, next.y, next.z], label);
+        let placement_node = if baseline && index != 0 {
+            let Vec3 { x, y, z } = measured.placement;
+            recipe.vector_node(&[x, y, z], "Dimension line")
+        } else {
+            first_line
+        };
         let dimension = recipe.add("linear_dimension");
         recipe.param(
             dimension,
@@ -3618,13 +3640,16 @@ fn execute_dimension_chain(
             );
         }
         selection.insert(dimension);
-        start_node = end_node;
-        previous = next;
+        if !baseline {
+            start_node = end_node;
+            previous = next;
+        }
     }
     recipe.layout(doc);
     doc.apply_ops(recipe.ops)?;
+    let kind = if baseline { "baseline" } else { "chained" };
     Ok(CommandResult {
-        message: format!("Placed {} chained dimensions.", selection.len()),
+        message: format!("Placed {} {kind} dimensions.", selection.len()),
         selection,
     })
 }
@@ -6081,6 +6106,63 @@ mod tests {
         assert_eq!(document.graph, original);
         document.redo_pending().unwrap();
         assert_eq!(document.graph, finished);
+    }
+
+    #[test]
+    fn baseline_dimensions_use_one_editable_datum_and_step_away_from_the_model() {
+        let mut document = doc();
+        let plane = Plane {
+            origin: Vec3::new(10.0, 20.0, 30.0),
+            x_axis: Vec3::Y,
+            y_axis: Vec3::Z,
+        };
+        let selection = execute_viewport_command(
+            &mut document,
+            &BTreeSet::new(),
+            "Dim Baseline Horizontal 10 20 30 10 23 30 10 20 28 10 28 31",
+            plane,
+            None,
+        )
+        .unwrap()
+        .selection;
+        assert_eq!(selection.len(), 2);
+        let input_links = |port| {
+            document
+                .graph
+                .edges
+                .iter()
+                .filter(|edge| selection.contains(&edge.to.0) && edge.to.1 == port)
+                .map(|edge| edge.from)
+                .collect::<BTreeSet<_>>()
+        };
+        assert_eq!(input_links(0).len(), 1);
+        assert_eq!(input_links(2).len(), 2);
+        let mut dimensions = selection
+            .into_iter()
+            .map(|id| {
+                let Value::AlignedDimension(dimension) =
+                    first(&mut document, &BTreeSet::from([id]))
+                else {
+                    panic!("expected baseline dimension")
+                };
+                dimension
+            })
+            .collect::<Vec<_>>();
+        dimensions.sort_by(|a, b| a.length().total_cmp(&b.length()));
+        assert_eq!(dimensions[0].length(), 3.0);
+        assert_eq!(dimensions[1].length(), 8.0);
+        assert_eq!(dimensions[0].start, plane.origin);
+        assert_eq!(dimensions[1].start, plane.origin);
+        assert_eq!(
+            dimensions[0].extension_ends()[0],
+            Vec3::new(10.0, 20.0, 28.0)
+        );
+        assert_eq!(
+            dimensions[1].extension_ends()[0],
+            Vec3::new(10.0, 20.0, 26.0)
+        );
+        document.undo_pending().unwrap();
+        assert!(document.graph.nodes.is_empty());
     }
 
     #[test]

@@ -251,6 +251,10 @@ XZ, YZ, XY에 해당하는 평면을 사용합니다.
 측정점과 치수선 위치를 지정한 뒤 다음 측정점을 추가하고 Enter로 끝냅니다.
 `Dim Horizontal Continue 0 0 0 3 0 0 0 2 0 8 1 0`처럼 좌표를 입력해도 됩니다.
 인접 치수는 끝점을 공유하며 한 번의 실행 취소로 함께 되돌릴 수 있습니다.
+`Dim Baseline`은 한 기준점에서 여러 측정점까지의 길이를 서로 평행한 치수선으로
+표시합니다. 첫 치수선 위치가 나머지 치수선을 배치할 방향과 간격을 정합니다.
+`Dim Baseline Horizontal 0 0 0 3 0 0 0 2 0 8 1 0`은 같은 기준점에서 길이 3과
+8의 치수를 만듭니다. 뷰포트에서도 점을 선택하고 Enter로 끝낼 수 있습니다.
 [Rhino 선형 치수 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/dimension_commands.htm#Dim)
 
 `DimAngle Points`는 꼭짓점, 두 방향을 정하는 점, 치수 원호 위치를 차례로 지정합니다.
