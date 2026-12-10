@@ -221,6 +221,11 @@ XZ, YZ, XY에 해당하는 평면을 사용합니다.
 내용을 수정할 수 있습니다. `SelText`는 화면에 표시된 평면 텍스트를 선택합니다.
 [Rhino 텍스트 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/text.htm)
 
+`TextObject 2 | 한글 A`를 입력하고 작업 평면에 배치점을 클릭하면 나눔고딕 글자의 외곽선이
+편집 가능한 닫힌 곡선으로 만들어집니다. `TextObject 2 X Y Z | 한글 A`로 배치점을
+직접 입력할 수 있습니다. 글자의 내부 윤곽도 별도 곡선으로 보존합니다.
+[Rhino TextObject 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/textobject.htm)
+
 `Leader 확인 필요`를 입력한 후 화살표 위치와 지시선 꼭짓점을 순서대로 클릭하고 Enter를
 누릅니다. 명령으로 직접 배치할 때는 XYZ 좌표 2~32개 뒤에 `|`와 설명을 입력합니다.
 지시선을 선택한 뒤 `SetLeaderText 새 설명`으로 설명을 바꿀 수 있습니다.

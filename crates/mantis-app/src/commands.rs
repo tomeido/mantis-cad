@@ -69,6 +69,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Place model-space text aligned to the current construction plane. Supply a height and | followed by the text. Pick the origin or enter XYZ after the height.",
     },
     CommandSpec {
+        name: "TextObject",
+        component: "imported_geometry",
+        example: "TextObject 2 0 0 0 | 한글 A",
+        help: "Create closed text outline curves on the construction plane. Supply a height and | followed by the text. Pick the outline origin or enter XYZ after the height.",
+    },
+    CommandSpec {
         name: "SetText",
         component: "",
         example: "SetText Section B",
@@ -1191,8 +1197,9 @@ impl CommandPalette {
         }
         if run && self.open {
             let result = match parse(&self.input) {
-                Ok((spec, _)) if spec.name == "Text" => {
-                    parse_planar_text(&self.input).and_then(|(height, origin, text)| {
+                Ok((spec, _)) if matches!(spec.name, "Text" | "TextObject") => {
+                    let outline = spec.name == "TextObject";
+                    parse_planar_text(&self.input, spec.name).and_then(|(height, origin, text)| {
                         if !doc.editable() {
                             return Err(
                                 "History is read-only; return to the latest block first.".into()
@@ -1200,17 +1207,18 @@ impl CommandPalette {
                         }
                         if let Some(origin) = origin {
                             let layer = viewport.active_layer(&doc.graph);
-                            place_planar_text(
+                            place_text(
                                 doc,
                                 height,
                                 origin,
                                 text,
                                 viewport.construction_plane(),
                                 layer,
+                                outline,
                             )
                         } else {
                             viewport
-                                .start_planar_text(height, text)
+                                .start_planar_text(height, text, outline)
                                 .map(|message| CommandResult {
                                     selection: selection.clone(),
                                     message,
@@ -2760,10 +2768,13 @@ fn execute_leader(
     })
 }
 
-fn parse_planar_text(input: &str) -> Result<(f64, Option<mantis_kernel::Vec3>, &str), String> {
+fn parse_planar_text<'a>(
+    input: &'a str,
+    command: &str,
+) -> Result<(f64, Option<mantis_kernel::Vec3>, &'a str), String> {
     let (position, text) = annotation_arguments(input)
         .and_then(|arguments| arguments.split_once('|'))
-        .ok_or("Use Text height [X Y Z] | your text.")?;
+        .ok_or_else(|| format!("Use {command} height [X Y Z] | your text."))?;
     let values = position
         .split(|ch: char| ch.is_whitespace() || ch == ',')
         .filter(|token| !token.is_empty())
@@ -2778,7 +2789,7 @@ fn parse_planar_text(input: &str) -> Result<(f64, Option<mantis_kernel::Vec3>, &
     let (height, origin) = match *values.as_slice() {
         [height] => (height, None),
         [height, x, y, z] => (height, Some(mantis_kernel::Vec3::new(x, y, z))),
-        _ => return Err("Use Text height [X Y Z] | your text.".into()),
+        _ => return Err(format!("Use {command} height [X Y Z] | your text.")),
     };
     if height <= 1e-9 {
         return Err("Text height must be greater than 1e-9 model units.".into());
@@ -2786,14 +2797,18 @@ fn parse_planar_text(input: &str) -> Result<(f64, Option<mantis_kernel::Vec3>, &
     Ok((height, origin, text))
 }
 
-fn place_planar_text(
+fn place_text(
     doc: &mut Document,
     height: f64,
     origin: mantis_kernel::Vec3,
     text: &str,
     plane: mantis_kernel::Plane,
     layer: Option<NodeId>,
+    outline: bool,
 ) -> Result<CommandResult, String> {
+    if outline {
+        return place_text_curves(doc, origin, height, text, plane, layer);
+    }
     let right = plane.x_axis * height;
     let up = plane.y_axis * height;
     let text = mantis_graph::PlanarText::new(origin, right, up, text)?;
@@ -2819,6 +2834,45 @@ fn place_planar_text(
     Ok(CommandResult {
         selection: BTreeSet::from([id]),
         message: "Placed planar annotation text.".into(),
+    })
+}
+
+fn place_text_curves(
+    doc: &mut Document,
+    origin: mantis_kernel::Vec3,
+    height: f64,
+    text: &str,
+    plane: mantis_kernel::Plane,
+    layer: Option<NodeId>,
+) -> Result<CommandResult, String> {
+    use mantis_graph::geometry::{GeometryData, GeometryRecord};
+
+    let curves = crate::text_outline::text_curves(text, origin, height, plane)?;
+    let mut recipe = Recipe::default();
+    let mut selection = BTreeSet::new();
+    for (index, curve) in curves.into_iter().enumerate() {
+        let record = GeometryRecord {
+            name: format!("Text outline {}", index + 1),
+            layer: String::new(),
+            geometry: GeometryData::Curve { curve },
+            source: None,
+        };
+        let id = recipe.add("imported_geometry");
+        recipe.param(id, "data", ParamValue::Text(record.to_json()?));
+        if let Some(layer) = layer {
+            recipe.param(
+                id,
+                crate::viewport::layers::LAYER_MEMBERSHIP,
+                ParamValue::Text(layer.to_hex()),
+            );
+        }
+        selection.insert(id);
+    }
+    recipe.layout(doc);
+    doc.apply_ops(recipe.ops)?;
+    Ok(CommandResult {
+        message: format!("Created {} closed text outline curves.", selection.len()),
+        selection,
     })
 }
 
@@ -3163,16 +3217,17 @@ fn execute_with_context(
     if spec.name == "Leader" {
         return execute_leader(doc, input, layer);
     }
-    if spec.name == "Text" {
-        let (height, origin, text) = parse_planar_text(input)?;
+    if matches!(spec.name, "Text" | "TextObject") {
+        let (height, origin, text) = parse_planar_text(input, spec.name)?;
         let origin = origin.ok_or("Enter the text origin or place it in the viewport.")?;
-        return place_planar_text(
+        return place_text(
             doc,
             height,
             origin,
             text,
             construction_plane.unwrap_or_else(mantis_kernel::Plane::world_xy),
             layer,
+            spec.name == "TextObject",
         );
     }
     let annotation_kind = match spec.name {
@@ -5138,6 +5193,29 @@ mod tests {
             first(&mut document, &edited),
             expected(moved_anchor, "Only the copy")
         );
+    }
+
+    #[test]
+    fn text_object_records_editable_closed_curves_in_one_undo_step() {
+        let mut document = doc();
+        let empty = BTreeSet::new();
+        let original = document.graph.clone();
+        assert!(execute(&mut document, &empty, "TextObject 2 0 0 0 | 🛰").is_err());
+        assert_eq!(document.graph, original);
+        let created = run(&mut document, &empty, "TextObject 2 1 2 3 | O");
+        assert_eq!(created.len(), 2);
+        for &node in &created {
+            let Value::Curve(curve) = first(&mut document, &BTreeSet::from([node])) else {
+                panic!("expected a curve for each contour");
+            };
+            assert!(curve.is_closed());
+            assert!((curve.bbox().min.z - 3.0).abs() < 1e-9);
+        }
+        let saved = document.graph.clone();
+        document.undo_pending().unwrap();
+        assert_eq!(document.graph, original);
+        document.redo_pending().unwrap();
+        assert_eq!(document.graph, saved);
     }
 
     #[test]

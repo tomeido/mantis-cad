@@ -13,6 +13,7 @@ mod key_backup;
 mod node_editor;
 mod state;
 mod sync;
+mod text_outline;
 mod util;
 mod viewport;
 mod workspace;
