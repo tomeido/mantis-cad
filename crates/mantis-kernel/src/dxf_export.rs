@@ -92,6 +92,9 @@ pub fn write_ascii(entities: &[DxfEntity]) -> Result<String, String> {
             DxfGeometry::Curve(curve) => writer.curve(layer, curve)?,
             DxfGeometry::MultilineText(text) => writer.multiline_text(layer, text, 1)?,
             DxfGeometry::Leader(leader) => writer.leader(layer, leader)?,
+            DxfGeometry::SolidHatch(_) => {
+                return Err("DXF hatch export needs native boundary curves.".into())
+            }
             DxfGeometry::SingleLineText(text) => writer.single_line_text(layer, text)?,
             DxfGeometry::LinearDimension(dimension) => {
                 writer.linear_dimension(layer, dimension, &blocks[dimension_block])?;
