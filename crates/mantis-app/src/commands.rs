@@ -11,6 +11,7 @@ use crate::state::Document;
 use crate::text_outline::TextOutput;
 use crate::util::new_node_id;
 use mantis_graph::{Evaluator, GraphOp, NodeId, ParamValue, Value};
+use mantis_kernel::Plane;
 use std::collections::{BTreeMap, BTreeSet};
 
 struct CommandSpec {
@@ -505,7 +506,7 @@ const COMMANDS: &[CommandSpec] = &[
         name: "Make2D",
         component: "mesh_make_2d",
         example: "Make2D 10 0 World",
-        help: "Draw selected meshes as visible orthographic curves on world XY. Start with Hidden for occluded edges. Optional drawing offset X Y; choose World or CPlane for the view.",
+        help: "Draw selected meshes as orthographic curves on world XY. Use Hidden for occluded edges and View for the active parallel viewport. World and CPlane are also available. An X Y offset places the drawing.",
     },
     CommandSpec {
         name: "Section",
@@ -1591,7 +1592,10 @@ impl CommandPalette {
                         &self.input,
                         self.primary_curve,
                         self.second_rail,
-                        Some(viewport.construction_plane()),
+                        CommandPlanes {
+                            construction: Some(viewport.construction_plane()),
+                            orthographic_view: viewport.camera.orthographic_drawing_plane(),
+                        },
                         layer,
                     )
                 }
@@ -2240,11 +2244,11 @@ impl Recipe {
         }
         self.wire(id, to, port);
     }
-    fn frame(&mut self, plane: mantis_kernel::Plane) -> NodeId {
+    fn frame(&mut self, plane: Plane, labels: [&str; 3]) -> NodeId {
         let frame = self.add("plane_axes");
         for (port, (point, label)) in [plane.origin, plane.x_axis, plane.y_axis]
             .into_iter()
-            .zip(["CPlane origin", "CPlane X direction", "CPlane Y direction"])
+            .zip(labels)
             .enumerate()
         {
             self.vector(frame, port as u16, &[point.x, point.y, point.z], label);
@@ -2366,7 +2370,15 @@ fn execute_in_layer(
     input: &str,
     layer: Option<NodeId>,
 ) -> Result<CommandResult, String> {
-    execute_with_context(doc, selection, input, None, None, None, layer)
+    execute_with_context(
+        doc,
+        selection,
+        input,
+        None,
+        None,
+        CommandPlanes::default(),
+        layer,
+    )
 }
 
 pub(crate) fn execute_viewport_command(
@@ -2376,7 +2388,18 @@ pub(crate) fn execute_viewport_command(
     plane: mantis_kernel::Plane,
     layer: Option<NodeId>,
 ) -> Result<CommandResult, String> {
-    execute_with_context(doc, selection, input, None, None, Some(plane), layer)
+    execute_with_context(
+        doc,
+        selection,
+        input,
+        None,
+        None,
+        CommandPlanes {
+            construction: Some(plane),
+            ..CommandPlanes::default()
+        },
+        layer,
+    )
 }
 
 #[derive(Default)]
@@ -2474,7 +2497,10 @@ fn execute_with_target(
         input,
         target,
         second_rail,
-        construction_plane,
+        CommandPlanes {
+            construction: construction_plane,
+            ..CommandPlanes::default()
+        },
         None,
     )
 }
@@ -3281,7 +3307,10 @@ fn execute_linear_dimension(
             ParamValue::Bool(axis == DimensionAxis::Vertical),
         );
         if plane != Plane::world_xy() {
-            let frame = recipe.frame(plane);
+            let frame = recipe.frame(
+                plane,
+                ["CPlane origin", "CPlane X direction", "CPlane Y direction"],
+            );
             recipe.wire(frame, dimension, 3);
         }
         dimension
@@ -3311,15 +3340,37 @@ fn execute_linear_dimension(
     })
 }
 
+#[derive(Default)]
+struct CommandPlanes {
+    construction: Option<Plane>,
+    orthographic_view: Option<Plane>,
+}
+
 fn execute_make_2d(
     doc: &mut Document,
     selection: &BTreeSet<NodeId>,
     args: &[&str],
-    construction_plane: Option<mantis_kernel::Plane>,
+    planes: CommandPlanes,
     layer: Option<NodeId>,
 ) -> Result<CommandResult, String> {
-    use mantis_kernel::Plane;
-    let (args, local) = layout_frame(args);
+    let (args, plane) = match args.split_last() {
+        Some((view, rest)) if view.eq_ignore_ascii_case("view") => {
+            let plane = planes
+                .orthographic_view
+                .ok_or("Switch to a parallel viewport before using Make2D View.")?;
+            (rest, plane)
+        }
+        _ => {
+            let (args, local) = layout_frame(args);
+            (
+                args,
+                planes
+                    .construction
+                    .filter(|_| local)
+                    .unwrap_or_else(Plane::world_xy),
+            )
+        }
+    };
     let hidden = args
         .first()
         .is_some_and(|arg| arg.eq_ignore_ascii_case("hidden"));
@@ -3337,7 +3388,7 @@ fn execute_make_2d(
         }
         _ => {
             return Err(
-                "Make2D accepts Hidden, an optional XY offset, and a World or CPlane view.".into(),
+                "Make2D accepts Hidden, an optional XY offset, and a World, CPlane, or View orientation.".into(),
             )
         }
     };
@@ -3352,8 +3403,15 @@ fn execute_make_2d(
         recipe.param(id, "hidden", ParamValue::Bool(true));
     }
     recipe.wire(source, id, 0);
-    if let Some(plane) = construction_plane.filter(|plane| local && *plane != Plane::world_xy()) {
-        let frame = recipe.frame(plane);
+    if plane != Plane::world_xy() {
+        let frame = recipe.frame(
+            plane,
+            [
+                "Projection origin",
+                "Projection X direction",
+                "Projection Y direction",
+            ],
+        );
         recipe.wire(frame, id, 1);
     }
     if let Some(offset) = offset {
@@ -3391,9 +3449,10 @@ fn execute_with_context(
     input: &str,
     target: Option<NodeId>,
     second_rail: Option<NodeId>,
-    construction_plane: Option<mantis_kernel::Plane>,
+    planes: CommandPlanes,
     layer: Option<NodeId>,
 ) -> Result<CommandResult, String> {
+    let construction_plane = planes.construction;
     if !doc.editable() {
         return Err("History is read-only; return to the latest block first.".into());
     }
@@ -3437,7 +3496,7 @@ fn execute_with_context(
         return execute_angular_dimension(doc, selection, &args, layer);
     }
     if spec.name == "Make2D" {
-        return execute_make_2d(doc, selection, &args, construction_plane, layer);
+        return execute_make_2d(doc, selection, &args, planes, layer);
     }
     if matches!(spec.name, "Block" | "Insert") {
         return execute_named_block(doc, selection, spec.name, &args, layer);
@@ -6947,6 +7006,48 @@ mod tests {
         d.undo_pending().unwrap();
         assert_eq!(d.graph, original);
         assert!(execute(&mut d, &source, "Make2D NaN 0").is_err());
+        assert_eq!(d.graph, original);
+    }
+
+    #[test]
+    fn make_2d_view_uses_camera_axes_independently_of_the_construction_plane() {
+        use crate::viewport::{Camera, CameraView};
+        use mantis_kernel::Vec3;
+        let mut d = doc();
+        let source = run(&mut d, &BTreeSet::new(), "Box 2 3 5");
+        let original = d.graph.clone();
+        let camera = Camera {
+            view: CameraView::Right,
+            target: Vec3::new(20.0, 30.0, 40.0),
+            ..Camera::default()
+        };
+        let planes = CommandPlanes {
+            construction: Some(Plane::world_xy()),
+            orthographic_view: camera.orthographic_drawing_plane(),
+        };
+        let result = execute_with_context(
+            &mut d,
+            &source,
+            "Make2D 10 0 View",
+            None,
+            None,
+            planes,
+            None,
+        )
+        .unwrap();
+        let Value::List(lines) = first(&mut d, &result.selection) else {
+            panic!("expected drawing curves");
+        };
+        let actual = lines
+            .iter()
+            .map(|line| line.as_curve().unwrap().bbox())
+            .reduce(mantis_kernel::BBox::union)
+            .unwrap();
+        assert_eq!(actual.min, Vec3::new(10.0, 0.0, 0.0));
+        assert_eq!(actual.max, Vec3::new(13.0, 5.0, 0.0));
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, original);
+        assert!(execute(&mut d, &source, "Make2D View").is_err());
         assert_eq!(d.graph, original);
     }
 
