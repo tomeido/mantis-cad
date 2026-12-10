@@ -69,7 +69,7 @@ impl IntersectionSnaps {
 
     #[cfg(test)]
     fn nearest(&mut self, project: &ViewportProjection, pointer: egui::Pos2) -> Option<Vec3> {
-        self.closest(project, pointer)
+        self.closest(project, pointer, &[])
             .map(|candidate| candidate.point)
     }
 
@@ -77,6 +77,7 @@ impl IntersectionSnaps {
         &mut self,
         project: &ViewportProjection,
         pointer: egui::Pos2,
+        clipping: &[(Vec3, Vec3)],
     ) -> Option<SnapMatch> {
         let candidates: Vec<_> = self
             .curves
@@ -121,7 +122,7 @@ impl IntersectionSnaps {
                 break;
             }
         }
-        closest(project, &self.search.points, pointer, None)
+        closest(project, &self.search.points, pointer, None, clipping)
     }
 }
 

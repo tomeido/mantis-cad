@@ -3,6 +3,7 @@
 
 mod align;
 mod block_manager;
+mod clipping;
 mod create_unique_block;
 mod explode_block;
 mod replace_block;
@@ -955,6 +956,18 @@ const VIEW_COMMANDS: &[CommandSpec] = &[
         help: "Show or hide the viewport handles for moving, rotating, and scaling selected geometry.",
     },
     CommandSpec {
+        name: "ClippingPlane", component: "clipping_plane", example: "ClippingPlane -5 -5 5 5",
+        help: "Create a viewport clipping plane from two CPlane corners. Options include Offset n and Flip.",
+    },
+    CommandSpec {
+        name: "EnableClippingPlane", component: "", example: "EnableClippingPlane",
+        help: "Enable selected clipping planes in the modeling viewport.",
+    },
+    CommandSpec {
+        name: "DisableClippingPlane", component: "", example: "DisableClippingPlane",
+        help: "Disable selected clipping planes in the modeling viewport.",
+    },
+    CommandSpec {
         name: "SetDisplayMode", component: "", example: "SetDisplayMode Wireframe",
         help: "Switch the viewport between Shaded, Wireframe, and Zebra.",
     },
@@ -1367,6 +1380,14 @@ impl CommandPalette {
                             })
                     }
                 }),
+                Ok((spec, options)) if spec.name == "ClippingPlane" && options.is_empty() => {
+                    viewport
+                        .start_clipping_plane(doc.editable())
+                        .map(|message| CommandResult {
+                            selection: selection.clone(),
+                            message,
+                        })
+                }
                 Ok((spec, options))
                     if spec.name == "RevCloud"
                         && (revision_cloud_points_arguments(&options).is_some()
@@ -5434,6 +5455,12 @@ fn execute_with_context(
     }
     if spec.name == "ExtractOriginalCaptives" {
         return extract_original_captives(doc, selection, &args);
+    }
+    if spec.name == "ClippingPlane" {
+        return clipping::create(doc, &args, construction_plane, layer);
+    }
+    if matches!(spec.name, "EnableClippingPlane" | "DisableClippingPlane") {
+        return clipping::set_enabled(doc, selection, &args, spec.name == "EnableClippingPlane");
     }
     if spec.name == "Cage" {
         return create_cage(doc, selection, &args);
@@ -11858,6 +11885,47 @@ BLOCK_RECORD
     }
 
     #[test]
+    fn clipping_plane_tracks_its_construction_frame_and_undoes_changes() {
+        use crate::viewport::clipping;
+        use mantis_kernel::Vec3;
+
+        let mut d = doc();
+        let solids = run(&mut d, &BTreeSet::new(), "Box 6 4 4");
+        let mesh = first(&mut d, &solids);
+        let plane = Plane {
+            origin: Vec3::new(10.0, 20.0, 30.0),
+            x_axis: Vec3::Y,
+            y_axis: Vec3::Z,
+        };
+        let clip = execute_viewport_command(
+            &mut d,
+            &solids,
+            "ClippingPlane 3 4 -2 -5 Offset 2 Flip",
+            plane,
+            None,
+        )
+        .unwrap()
+        .selection;
+        let id = *clip.first().unwrap();
+        let frame = first(&mut d, &clip).as_plane().unwrap();
+        assert_eq!(frame.origin, Vec3::new(12.0, 18.0, 25.0));
+        assert_eq!(frame.normal(), Vec3::X);
+        let node = &d.graph.nodes[&id];
+        assert_eq!(node.params[clipping::WIDTH], ParamValue::Number(5.0));
+        assert_eq!(node.params[clipping::HEIGHT], ParamValue::Number(9.0));
+        assert_eq!(node.params[clipping::FLIPPED], ParamValue::Bool(true));
+        assert!(clipping::enabled(node));
+        run(&mut d, &clip, "DisableClippingPlane");
+        assert!(!clipping::enabled(&d.graph.nodes[&id]));
+        d.undo_pending().unwrap();
+        assert!(clipping::enabled(&d.graph.nodes[&id]));
+        d.redo_pending().unwrap();
+        run(&mut d, &clip, "EnableClippingPlane");
+        assert!(clipping::enabled(&d.graph.nodes[&id]));
+        assert_eq!(first(&mut d, &solids), mesh);
+    }
+
+    #[test]
     fn volume_centroid_places_a_live_point_when_a_closed_mesh_changes() {
         use mantis_kernel::Vec3;
 
@@ -12035,6 +12103,9 @@ BLOCK_RECORD
                             run(&mut d, &BTreeSet::new(), &format!("Point {u} {v} 0"))
                         })
                         .collect()
+                }
+                "EnableClippingPlane" | "DisableClippingPlane" => {
+                    run(&mut d, &BTreeSet::new(), "ClippingPlane -5 -5 5 5")
                 }
                 "SetPt" | "Align" => run(&mut d, &BTreeSet::new(), "Point 2 3 4"),
                 "DimCurveLength" => run(&mut d, &BTreeSet::new(), "Line 0 0 0 3 4 0"),

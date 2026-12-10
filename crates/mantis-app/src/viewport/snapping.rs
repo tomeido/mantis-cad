@@ -1,3 +1,4 @@
+use super::clipping;
 use super::curve_snap::{angle_on_arc, CurveSnap};
 use super::{
     clip_segment_depth, mesh_edges, screen_segment_fraction, screen_segment_hit, SceneGeom,
@@ -478,7 +479,7 @@ pub(super) fn nearest(
     targets: &[SnapTarget],
     pointer: egui::Pos2,
 ) -> Option<Vec3> {
-    closest(project, targets, pointer, None).map(|candidate| candidate.point)
+    closest(project, targets, pointer, None, &[]).map(|candidate| candidate.point)
 }
 
 #[derive(Clone, Copy)]
@@ -495,7 +496,8 @@ pub(super) fn constrained_curve_point(
     relation: CurveRelation,
     reference: Vec3,
 ) -> Option<Vec3> {
-    closest(project, targets, pointer, Some((relation, reference))).map(|candidate| candidate.point)
+    closest(project, targets, pointer, Some((relation, reference)), &[])
+        .map(|candidate| candidate.point)
 }
 
 pub(super) fn closest(
@@ -503,6 +505,7 @@ pub(super) fn closest(
     targets: &[SnapTarget],
     pointer: egui::Pos2,
     constraint: Option<(CurveRelation, Vec3)>,
+    clipping: &[(Vec3, Vec3)],
 ) -> Option<SnapMatch> {
     let mut best = None;
     for target in targets {
@@ -518,7 +521,9 @@ pub(super) fn closest(
                             .then(|| *start + direction * parameter)
                     }
                     Some((CurveRelation::Tangent, _)) => None,
-                    None => screen_segment_hit(project, pointer, *start, *end, SNAP_DISTANCE),
+                    None => clipping::clip_segment(clipping, *start, *end).and_then(|[a, b]| {
+                        screen_segment_hit(project, pointer, a, b, SNAP_DISTANCE)
+                    }),
                 };
                 let Some(point) = point else { continue };
                 (point, &[][..])
@@ -537,7 +542,9 @@ pub(super) fn closest(
                 (point, &[][..])
             }
         };
-        if constraint.is_some_and(|(_, reference)| reference.distance(point) <= 1e-9) {
+        if !clipping::includes_point(clipping, point)
+            || constraint.is_some_and(|(_, reference)| reference.distance(point) <= 1e-9)
+        {
             continue;
         }
         let Some(screen) = project.point(point) else {
@@ -549,8 +556,8 @@ pub(super) fn closest(
             guide
                 .windows(2)
                 .filter_map(|pair| {
-                    let [a, b] =
-                        clip_segment_depth(pair[0], pair[1], project.eye, project.forward)?;
+                    let [a, b] = clipping::clip_segment(clipping, pair[0], pair[1])?;
+                    let [a, b] = clip_segment_depth(a, b, project.eye, project.forward)?;
                     let start = project.point(a)?;
                     let edge = project.point(b)? - start;
                     let t = screen_segment_fraction(pointer, start, edge);
