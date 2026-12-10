@@ -1,6 +1,6 @@
 use super::{Camera, CameraView, ViewportPanel};
 use crate::workspace::validate_construction_plane;
-use mantis_kernel::{BBox, Curve, Mesh, Plane, Vec3};
+use mantis_kernel::{BBox, Curve, Mat4, Mesh, Plane, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 
