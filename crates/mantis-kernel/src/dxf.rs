@@ -1,6 +1,11 @@
 //! ASCII DXF model-space geometry.
 
-use crate::{curve::IntersectingLines, polycurve::PolyCurve, Curve, Mesh, NurbsCurve, Plane, Vec3};
+use crate::{
+    curve::IntersectingLines,
+    ops::{planar_hatch_families, HatchFamily},
+    polycurve::PolyCurve,
+    Curve, Mesh, NurbsCurve, Plane, Vec3,
+};
 use std::f64::consts::TAU;
 
 #[path = "dxf_export.rs"]
@@ -28,6 +33,7 @@ pub enum DxfGeometry {
     Point(Vec3),
     Curve(Curve),
     SolidHatch(Vec<Mesh>),
+    PatternHatch(Vec<Curve>),
     MultilineText(DxfText),
     SingleLineText(DxfText),
     LinearDimension(DxfLinearDimension),
@@ -838,7 +844,7 @@ fn parse_entity(name: &str, fields: Fields<'_>, scale: f64) -> Result<Option<Dxf
         "MTEXT" => return parse_mtext(fields, scale),
         "TEXT" => return parse_single_line_text(fields, scale),
         "DIMENSION" => return parse_dimension(fields, scale),
-        "HATCH" => return parse_solid_hatch(fields, scale),
+        "HATCH" => return parse_hatch(fields, scale),
         "LINE" => {
             let a = fields.point(10, scale)?;
             let b = fields.point(11, scale)?;
@@ -930,8 +936,13 @@ const HATCH_LOOP_EXTERNAL: u32 = 1;
 const HATCH_LOOP_POLYLINE: u32 = 2;
 const HATCH_LOOP_OUTERMOST: u32 = 16;
 
-fn parse_solid_hatch(fields: Fields<'_>, scale: f64) -> Result<Option<DxfGeometry>, String> {
-    if fields.flags(70)? != 1 || fields.flags(450)? != 0 {
+fn parse_hatch(fields: Fields<'_>, scale: f64) -> Result<Option<DxfGeometry>, String> {
+    let solid = match fields.flags(70)? {
+        0 if fields.get(78).is_some() => false,
+        1 => true,
+        _ => return Ok(None),
+    };
+    if fields.flags(450)? != 0 {
         return Ok(None);
     }
     let included_flags = match fields.flags(75)? {
@@ -942,17 +953,25 @@ fn parse_solid_hatch(fields: Fields<'_>, scale: f64) -> Result<Option<DxfGeometr
     };
     let loops = fields.flags(91)? as usize;
     if !(1..=32).contains(&loops) {
-        return Err("Solid hatch needs 1 to 32 boundary loops.".into());
+        return Err("Hatch needs 1 to 32 boundary loops.".into());
     }
     let (header, body) = fields.0.split_at(
         fields
             .0
             .iter()
             .position(|group| group.code == 92)
-            .ok_or("Solid hatch is missing its boundary loops.")?,
+            .ok_or("Hatch is missing its boundary loops.")?,
     );
     let mut plane = Fields(header).ocs()?;
     plane.origin = plane.normal() * Fields(header).scaled(30, Some(0.0), scale)?;
+    let families = if solid {
+        Vec::new()
+    } else {
+        let Some(families) = hatch_pattern_families(fields, plane, scale)? else {
+            return Ok(None);
+        };
+        families
+    };
     let end = body
         .iter()
         .position(|group| matches!(group.code, 75 | 76 | 78 | 98 | 450))
@@ -965,7 +984,7 @@ fn parse_solid_hatch(fields: Fields<'_>, scale: f64) -> Result<Option<DxfGeometr
         let (flags, following) = remaining
             .split_first()
             .filter(|(flag, _)| flag.code == 92)
-            .ok_or("Solid hatch is missing a boundary path.")?;
+            .ok_or("Hatch is missing a boundary path.")?;
         let flags = Fields(std::slice::from_ref(flags)).flags(92)?;
         let end = following
             .iter()
@@ -999,13 +1018,78 @@ fn parse_solid_hatch(fields: Fields<'_>, scale: f64) -> Result<Option<DxfGeometr
         boundaries.push(boundary);
     }
     if !remaining.is_empty() {
-        return Err("Solid hatch has more boundary paths than declared.".into());
+        return Err("Hatch has more boundary paths than declared.".into());
     }
     if boundaries.is_empty() {
         return Ok(None);
     }
-    let fills = crate::ops::planar_hatch_solid(&boundaries, 64)?;
-    Ok(Some(DxfGeometry::SolidHatch(fills)))
+    if solid {
+        let fills = crate::ops::planar_hatch_solid(&boundaries, 64)?;
+        return Ok(Some(DxfGeometry::SolidHatch(fills)));
+    }
+    let lines = planar_hatch_families(&boundaries, &families, 64)?;
+    // One source HATCH becomes one application geometry collection.
+    Ok((1..=1024)
+        .contains(&lines.len())
+        .then_some(DxfGeometry::PatternHatch(lines)))
+}
+
+fn hatch_pattern_families(
+    fields: Fields<'_>,
+    plane: Plane,
+    scale: f64,
+) -> Result<Option<Vec<HatchFamily>>, String> {
+    let count = fields.flags(78)? as usize;
+    if !(1..=32).contains(&count) {
+        return Ok(None);
+    }
+    let start = fields
+        .0
+        .iter()
+        .position(|group| group.code == 78)
+        .ok_or("Hatch is missing its pattern line count.")?;
+    let mut lines = &fields.0[start + 1..];
+    let end = lines
+        .iter()
+        .position(|group| matches!(group.code, 47 | 98 | 450 | 1001))
+        .unwrap_or(lines.len());
+    lines = &lines[..end];
+    let mut families = Vec::with_capacity(count);
+    for _ in 0..count {
+        let (first, remaining) = lines
+            .split_first()
+            .filter(|(group, _)| group.code == 53)
+            .ok_or("Hatch pattern line count does not match its declaration.")?;
+        let end = remaining
+            .iter()
+            .position(|group| group.code == 53)
+            .map_or(lines.len(), |index| index + 1);
+        let (line, rest) = lines.split_at(end);
+        lines = rest;
+        let line = Fields(line);
+        if line.flags(79)? != 0 || line.get(49).is_some() {
+            return Ok(None);
+        }
+        let angle = real(53, first.value)?.rem_euclid(360.0).to_radians();
+        let (sin, cos) = angle.sin_cos();
+        let origin = plane.point_at(line.scaled(43, None, scale)?, line.scaled(44, None, scale)?);
+        let offset_x = line.scaled(45, None, scale)?;
+        let offset_y = line.scaled(46, None, scale)?;
+        // A continuous line family repeats by the offset perpendicular to the line.
+        let spacing = (offset_y * cos - offset_x * sin).abs();
+        if spacing <= offset_x.hypot(offset_y) * 1e-12 {
+            return Ok(None);
+        }
+        families.push(HatchFamily {
+            spacing,
+            angle,
+            reference: Plane { origin, ..plane },
+        });
+    }
+    if !lines.is_empty() {
+        return Err("Hatch pattern line count does not match its declaration.".into());
+    }
+    Ok(Some(families))
 }
 
 fn hatch_polyline(
@@ -1017,7 +1101,7 @@ fn hatch_polyline(
 ) -> Result<Curve, String> {
     if count < 2 || count > budget || path.flags(73)? != 1 {
         return Err(
-            "Solid hatch boundary needs a closed path with 2 or more vertices and at most 8192 total."
+            "Hatch boundary needs a closed path with 2 or more vertices and at most 8192 total."
                 .into(),
         );
     }
@@ -1025,7 +1109,7 @@ fn hatch_polyline(
     let mut bulges = Vec::with_capacity(count);
     for coords in point_records(path) {
         if points.len() == count {
-            return Err("Solid hatch boundary vertex count does not match its declaration.".into());
+            return Err("Hatch boundary vertex count does not match its declaration.".into());
         }
         let x = coords.scaled(10, None, scale)?;
         let y = coords.scaled(20, None, scale)?;
@@ -1033,7 +1117,7 @@ fn hatch_polyline(
         bulges.push(coords.number(42, Some(0.0))?);
     }
     if points.len() != count {
-        return Err("Solid hatch boundary vertex count does not match its declaration.".into());
+        return Err("Hatch boundary vertex count does not match its declaration.".into());
     }
     polyline_curve(points, bulges, true, plane.normal())
 }
@@ -1046,11 +1130,11 @@ fn hatch_edge_path(
     scale: f64,
 ) -> Result<Option<Vec<Vec3>>, String> {
     if count == 0 || count > budget {
-        return Err("Solid hatch exceeds its boundary edge or vertex limit.".into());
+        return Err("Hatch exceeds its boundary edge or vertex limit.".into());
     }
     let Some((_, mut remaining)) = path.0.split_first().filter(|(group, _)| group.code == 93)
     else {
-        return Err("Solid hatch edge path is missing its edge count.".into());
+        return Err("Hatch edge path is missing its edge count.".into());
     };
     let mut points = Vec::with_capacity(count);
     let mut previous: Option<Vec3> = None;
@@ -1062,7 +1146,7 @@ fn hatch_edge_path(
         let (kind, following) = remaining
             .split_first()
             .filter(|(group, _)| group.code == 72)
-            .ok_or("Solid hatch edge count does not match its declaration.")?;
+            .ok_or("Hatch edge count does not match its declaration.")?;
         let end = following
             .iter()
             .position(|group| group.code == 72)
@@ -1099,7 +1183,7 @@ fn hatch_edge_path(
                     edge_plane.x_axis = major.normalized();
                     edge_plane.y_axis = plane.normal().cross(edge_plane.x_axis);
                     if edge_plane.x_axis == Vec3::ZERO || !(0.0 < ratio && ratio <= 1.0) {
-                        return Err("Solid hatch ellipse needs a nonzero major axis and a minor-to-major ratio in (0, 1].".into());
+                        return Err("Hatch ellipse needs a nonzero major axis and a minor-to-major ratio in (0, 1].".into());
                     }
                     (major.length(), ratio)
                 };
@@ -1127,21 +1211,19 @@ fn hatch_edge_path(
             _ => return Ok(None),
         };
         if !edge.has_valid_structure() || points.len() + samples > budget {
-            return Err(
-                "Solid hatch boundary has an invalid edge or too many sampled vertices.".into(),
-            );
+            return Err("Hatch boundary has an invalid edge or too many sampled vertices.".into());
         }
         if previous.is_some_and(|end| !meets(end, edge.point_at(0.0))) {
-            return Err("Solid hatch boundary edges must meet end to end.".into());
+            return Err("Hatch boundary edges must meet end to end.".into());
         }
         points.extend((0..samples).map(|i| edge.point_at(i as f64 / samples as f64)));
         previous = Some(edge.point_at(1.0));
     }
     if !remaining.is_empty() {
-        return Err("Solid hatch edge count does not match its declaration.".into());
+        return Err("Hatch edge count does not match its declaration.".into());
     }
     if points.len() < 3 || previous.is_none_or(|end| !meets(end, points[0])) {
-        return Err("Solid hatch boundary edges must form a closed loop.".into());
+        return Err("Hatch boundary edges must form a closed loop.".into());
     }
     Ok(Some(points))
 }
@@ -1179,7 +1261,7 @@ fn hatch_arc_angles(fields: Fields<'_>, ratio: f64) -> Result<(f64, f64), String
     let direction = match fields.number(73, None)? {
         0.0 => -1.0,
         1.0 => 1.0,
-        _ => return Err("Solid hatch arc direction must be 0 or 1.".into()),
+        _ => return Err("Hatch arc direction must be 0 or 1.".into()),
     };
     // Hatch ellipse edges store the direction of each endpoint ray. Convert
     // that angle to the parameter of its point on the ellipse.
@@ -1192,7 +1274,7 @@ fn hatch_arc_angles(fields: Fields<'_>, ratio: f64) -> Result<(f64, f64), String
         }
     };
     if difference == 0.0 {
-        return Err("Solid hatch arc angles coincide.".into());
+        return Err("Hatch arc angles coincide.".into());
     }
     let start = parameter(first);
     let sweep = if difference.abs() >= 360.0 {
@@ -1520,7 +1602,7 @@ mod tests {
     }
 
     #[test]
-    fn solid_hatch_import_uses_bulged_paths_and_skips_patterned_entities() {
+    fn solid_hatch_import_uses_bulged_paths_and_skips_missing_patterns() {
         let input = concat!(
             "0\nSECTION\n2\nENTITIES\n",
             "0\nHATCH\n8\nBent\n10\n0\n20\n0\n30\n0\n2\nSOLID\n70\n1\n91\n1\n",
@@ -1540,6 +1622,71 @@ mod tests {
             drawing.entities[0].geometry,
             DxfGeometry::Point(_)
         ));
+    }
+
+    #[test]
+    fn patterned_hatch_import_clips_continuous_families_in_the_object_plane() {
+        let input = drawing(
+            1,
+            concat!(
+                "0\nHATCH\n8\nFloors\n10\n0\n20\n0\n30\n2\n210\n0\n220\n1\n230\n0\n2\nCustom\n70\n0\n91\n2\n",
+                "92\n3\n72\n0\n73\n1\n93\n4\n10\n0\n20\n0\n10\n10\n20\n0\n10\n10\n20\n8\n10\n0\n20\n8\n97\n0\n",
+                "92\n18\n72\n0\n73\n1\n93\n4\n10\n3\n20\n2\n10\n7\n20\n2\n10\n7\n20\n6\n10\n3\n20\n6\n97\n0\n",
+                "75\n0\n76\n2\n52\n45\n41\n2\n77\n0\n78\n2\n",
+                "53\n0\n43\n0\n44\n1\n45\n3\n46\n2\n79\n0\n",
+                "53\n90\n43\n1\n44\n0\n45\n-4\n46\n2\n79\n0\n",
+                "47\n0.01\n98\n0\n0\nPOINT\n10\n0\n20\n0\n",
+            ),
+        );
+        let parsed = read_ascii(input.as_bytes()).unwrap();
+        assert_eq!(parsed.skipped, 0);
+        let entity = &parsed.entities[0];
+        assert_eq!(entity.layer, "Floors");
+        let DxfGeometry::PatternHatch(lines) = &entity.geometry else {
+            panic!("expected one collection of hatch lines");
+        };
+        assert_eq!(lines.len(), 10);
+        let mut length = 0.0;
+        for (i, line) in lines.iter().enumerate() {
+            let Curve::Line { a, b } = line else {
+                panic!("expected a hatch line");
+            };
+            for point in [a, b] {
+                assert!((point.y - 50.8).abs() < 1e-9);
+                if i < 6 {
+                    assert!((point.z / 25.4).round() as i32 % 2 == 1);
+                } else {
+                    assert!((point.x / 25.4).round() as i32 % 4 == -1);
+                }
+            }
+            let center = (*a + *b) * (0.5 / 25.4);
+            assert!(!((-7.0..-3.0).contains(&center.x) && (2.0..6.0).contains(&center.z)));
+            length += a.distance(*b);
+        }
+        assert!((length - 52.0 * 25.4).abs() < 1e-8);
+
+        let exported = write_ascii(&parsed.entities[..1]).unwrap();
+        let exported = read_ascii(exported.as_bytes()).unwrap();
+        assert_eq!(exported.entities.len(), 10);
+        assert!(exported.entities.iter().all(|entity| {
+            entity.layer == "Floors"
+                && matches!(entity.geometry, DxfGeometry::Curve(Curve::Line { .. }))
+        }));
+
+        let dashed = input.replacen("79\n0\n53\n90", "79\n2\n49\n1\n49\n-1\n53\n90", 1);
+        let parsed = read_ascii(dashed.as_bytes()).unwrap();
+        assert_eq!(parsed.skipped, 1);
+        assert!(matches!(
+            parsed.entities.as_slice(),
+            [DxfEntity {
+                geometry: DxfGeometry::Point(_),
+                ..
+            }]
+        ));
+        let wrong_count = input.replacen("78\n2", "78\n1", 1);
+        assert!(
+            matches!(read_ascii(wrong_count.as_bytes()), Err(error) if error.contains("pattern line count"))
+        );
     }
 
     #[test]
