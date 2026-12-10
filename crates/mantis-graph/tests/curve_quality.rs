@@ -43,7 +43,12 @@ fn curve_quality_ports_defaults_and_comb_geometry() {
     });
     let out = eval("curve_comb", std::slice::from_ref(&circle)).unwrap();
     assert_eq!(list(&out[0]).len(), 32);
-    assert_eq!(list(&out[1]), vec![Value::Number(0.5); 32].as_slice());
+    let curvatures = list(&out[1]);
+    assert_eq!(curvatures.len(), 32);
+    for value in curvatures {
+        let curvature = value.as_number().expect("expected numeric curvature");
+        assert!((curvature - 0.5).abs() <= 1e-12, "curvature: {curvature}");
+    }
     assert_eq!(list(&out[2]), vec![Value::Bool(true); 32].as_slice());
     let tooth = list(&out[0])[0].as_curve().unwrap();
     assert_eq!(tooth.point_at(0.0), Vec3::new(2.0, 0.0, 0.0));
