@@ -11,6 +11,7 @@ mod curve_chain_selection;
 mod curve_ends;
 mod curve_grips;
 mod curve_snap;
+mod draft_angle;
 mod drawing;
 mod duplicate_objects;
 mod edge_overlay;
@@ -28,6 +29,7 @@ pub use construction_plane::{ConstructionPlanes, NamedConstructionPlanes};
 use curvature_graph::CurvatureGraph;
 use curve_ends::CurveEnds;
 use curve_grips::CurveGrips;
+use draft_angle::DraftAngle;
 pub(crate) use drawing::CoordinateAxes;
 use drawing::{Drawing, SnapPreview, Tool};
 use edge_overlay::EdgeOverlay;
@@ -970,10 +972,11 @@ fn layer_batch<'a>(
 
 /// Turn scene items into GPU-ready batches; selected nodes' geometry gets the
 /// highlight color.
-pub fn build_batches(
+fn build_batches(
     items: &[SceneItem],
     selection: &BTreeSet<NodeId>,
     display: SurfaceDisplay,
+    draft_angle: Option<&DraftAngle>,
     layer_color: impl Fn(NodeId) -> Option<[u8; 3]>,
 ) -> (Vec<CpuBatch>, SceneStats) {
     let wireframe = display == SurfaceDisplay::Wireframe;
@@ -990,6 +993,7 @@ pub fn build_batches(
     let mut pts_s = CpuBatch::new(BatchMode::Points, SELECTED_COLOR, false);
     let mut colored = BTreeMap::new();
     let mut colored_meshes = BTreeMap::new();
+    let mut draft_batches = DraftAngle::batches();
 
     let mut stats = SceneStats {
         triangles: 0,
@@ -1010,6 +1014,10 @@ pub fn build_batches(
                 stats.triangles += m.triangle_count();
                 stats.vertices += m.vertex_count();
                 stats.bbox = stats.bbox.union(m.bbox());
+                if let Some(draft) = draft_angle.filter(|analysis| analysis.contains(item.node)) {
+                    draft.append(m, &mut draft_batches);
+                    continue;
+                }
                 let batch = if sel { &mut mesh_s } else { &mut mesh_n };
                 // Meshes use indexed batches, including when both meshes and curves draw lines.
                 let batch = layer_batch(batch, &mut colored_meshes, color);
@@ -1044,6 +1052,7 @@ pub fn build_batches(
         .into_iter()
         .chain(colored_meshes.into_values())
         .chain(colored.into_values())
+        .chain(draft_batches)
         .filter(|b| !b.vertices.is_empty())
         .collect();
     (batches, stats)
@@ -1435,6 +1444,7 @@ pub struct ViewportPanel {
     pub named_views: NamedViewportViews,
     pub named_selections: NamedSelections,
     edge_overlay: Option<EdgeOverlay>,
+    draft_angle: Option<DraftAngle>,
     curvature_graph: Option<CurvatureGraph>,
     curve_ends: Option<CurveEnds>,
     curve_grips: CurveGrips,
@@ -1467,6 +1477,7 @@ impl ViewportPanel {
             named_views: NamedViewportViews::default(),
             named_selections: NamedSelections::default(),
             edge_overlay: None,
+            draft_angle: None,
             curvature_graph: None,
             curve_ends: None,
             curve_grips: CurveGrips::default(),
@@ -1510,10 +1521,16 @@ impl ViewportPanel {
     }
 
     fn refresh_batches(&mut self, graph: &Graph, selection: &BTreeSet<NodeId>) {
-        let (batches, stats) = build_batches(&self.scene, selection, self.surface_display, |id| {
-            let layer = layers::membership(graph, graph.nodes.get(&id)?)?;
-            layers::color(graph, layer)
-        });
+        let (batches, stats) = build_batches(
+            &self.scene,
+            selection,
+            self.surface_display,
+            self.draft_angle.as_ref(),
+            |id| {
+                let layer = layers::membership(graph, graph.nodes.get(&id)?)?;
+                layers::color(graph, layer)
+            },
+        );
         self.stats = stats;
         if let Ok(mut s) = self.shared.lock() {
             s.pending = Some(batches);
@@ -1832,6 +1849,33 @@ impl ViewportPanel {
 
     pub fn clear_edge_overlay(&mut self) {
         self.edge_overlay = None;
+    }
+
+    pub fn draft_angle_command(
+        &mut self,
+        graph: &Graph,
+        command: &str,
+        options: &[&str],
+        selection: &BTreeSet<NodeId>,
+    ) -> Result<String, String> {
+        let message = if command == "DraftAngleAnalysisOff" {
+            if !options.is_empty() {
+                return Err("DraftAngleAnalysisOff takes no arguments.".into());
+            }
+            self.draft_angle = None;
+            "Draft angle colors hidden."
+        } else {
+            self.draft_angle = Some(DraftAngle::new(
+                selection,
+                options,
+                self.construction_plane().normal(),
+                self.camera.eye() - self.camera.target,
+                &self.scene,
+            )?);
+            "Showing draft angle colors."
+        };
+        self.refresh_batches(graph, selection);
+        Ok(message.into())
     }
 
     pub fn curvature_graph_command(
@@ -2529,6 +2573,9 @@ impl ViewportPanel {
             edges.paint(&painter, &project);
             overlay.push_str(" · ");
             overlay.push_str(&edges.status());
+        }
+        if let Some(draft) = &self.draft_angle {
+            draft.paint_legend(&painter, rect);
         }
         if let Some(graph) = &self.curvature_graph {
             graph.paint(&painter, &ViewportProjection::new(&self.camera, rect));
@@ -4145,7 +4192,7 @@ mod tests {
             },
         ];
         let sel: BTreeSet<NodeId> = [nid(2)].into_iter().collect();
-        let (batches, stats) = build_batches(&items, &sel, SurfaceDisplay::Shaded, |_| None);
+        let (batches, stats) = build_batches(&items, &sel, SurfaceDisplay::Shaded, None, |_| None);
         assert_eq!(stats.triangles, 24);
         // one normal mesh batch, one selected mesh batch, one selected point batch
         assert_eq!(batches.len(), 3);
@@ -4192,8 +4239,9 @@ mod tests {
             },
         ];
         let mode = SurfaceDisplay::Wireframe;
-        let (batches, stats) =
-            build_batches(&items, &BTreeSet::new(), mode, |_| Some([0, 180, 120]));
+        let (batches, stats) = build_batches(&items, &BTreeSet::new(), mode, None, |_| {
+            Some([0, 180, 120])
+        });
         assert_eq!(stats.triangles, 2);
         assert_eq!(batches.len(), 2);
         assert!(batches
@@ -4267,6 +4315,7 @@ mod tests {
             &items,
             &BTreeSet::from([nid(2)]),
             SurfaceDisplay::Shaded,
+            None,
             |_| layers::color(&doc.graph, layer),
         );
         assert_eq!(batches.len(), 2);
@@ -4339,8 +4388,13 @@ mod tests {
                 })),
             })
             .collect();
-        let (batches, stats) =
-            build_batches(&items, &BTreeSet::new(), SurfaceDisplay::Shaded, |_| None);
+        let (batches, stats) = build_batches(
+            &items,
+            &BTreeSet::new(),
+            SurfaceDisplay::Shaded,
+            None,
+            |_| None,
+        );
         assert_eq!(batches.len(), 1);
         let batch = &batches[0];
         assert_eq!(batch.mode, BatchMode::Lines);
@@ -4365,8 +4419,13 @@ mod tests {
             node: nid(1),
             geom: SceneGeom::Curve(circle),
         }];
-        let (batches, _) =
-            build_batches(&items, &BTreeSet::new(), SurfaceDisplay::Shaded, |_| None);
+        let (batches, _) = build_batches(
+            &items,
+            &BTreeSet::new(),
+            SurfaceDisplay::Shaded,
+            None,
+            |_| None,
+        );
         assert_eq!(batches.len(), 1);
         let b = &batches[0];
         assert_eq!(b.mode, BatchMode::Lines);

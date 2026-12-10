@@ -816,6 +816,14 @@ const VIEW_COMMANDS: &[CommandSpec] = &[
         help: "Hide the curve endpoint markers.",
     },
     CommandSpec {
+        name: "DraftAngleAnalysis", component: "", example: "DraftAngleAnalysis -3 3",
+        help: "Color selected surfaces by signed draft. Set lower and upper angles, then optionally WorldZ, CPlaneZ, View, or a pull vector.",
+    },
+    CommandSpec {
+        name: "DraftAngleAnalysisOff", component: "", example: "DraftAngleAnalysisOff",
+        help: "Hide the draft angle colors.",
+    },
+    CommandSpec {
         name: "Check", component: "", example: "Check",
         help: "Inspect selected meshes for invalid faces, open or non-manifold edges, and inconsistent winding.",
     },
@@ -1337,6 +1345,16 @@ impl CommandPalette {
                         selection: selection.clone(),
                         message,
                     }),
+                Ok((spec, options))
+                    if matches!(spec.name, "DraftAngleAnalysis" | "DraftAngleAnalysisOff") =>
+                {
+                    viewport
+                        .draft_angle_command(doc.display_graph(), spec.name, &options, selection)
+                        .map(|message| CommandResult {
+                            selection: selection.clone(),
+                            message,
+                        })
+                }
                 Ok((spec, options)) if matches!(spec.name, "ZoomNaked" | "ZoomNonManifold") => {
                     use mantis_kernel::solid::MeshEdgeKind;
                     let kind = if spec.name == "ZoomNaked" {
