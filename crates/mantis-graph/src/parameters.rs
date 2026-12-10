@@ -127,6 +127,21 @@ mod tests {
     }
 
     #[test]
+    fn hidden_make_2d_parameter_can_be_used_in_signed_edits() {
+        let registry = Registry::standard();
+        let options = BTreeMap::from([("hidden".into(), ParamValue::Bool(true))]);
+        assert_eq!(
+            registry.validate_parameters("mesh_make_2d", &options),
+            Ok(())
+        );
+        let malformed = BTreeMap::from([("hidden".into(), ParamValue::Number(1.0))]);
+        assert_eq!(
+            registry.validate_parameters("mesh_make_2d", &malformed),
+            Err("parameter hidden expects Bool".into()),
+        );
+    }
+
+    #[test]
     fn validation_accepts_gui_metadata_and_rejects_typos_and_wrong_types() {
         let registry = Registry::standard();
         let params = BTreeMap::from([
