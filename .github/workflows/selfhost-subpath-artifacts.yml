@@ -52,7 +52,8 @@ jobs:
               for binary in mantis-server mantis-admin mantis-cli; do
                 install -m 0755 "/tmp/target/release/$binary" "/out/$binary"
               done
-              /out/mantis-cli --version
+              /out/mantis-cli catalog --json > /tmp/catalog.json
+              test -s /tmp/catalog.json
             '
 
       - name: Build self-hosted web bundle at /mantis
