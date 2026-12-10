@@ -16,14 +16,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - version: 237
-            revision: 2372d19f4a41beffa798a03d4bacc3efc7ecd4ef
-          - version: 238
-            revision: 77e4f6d8aefd74a2461cacb882c6df8fbd784c15
-          - version: 239
-            revision: fe7ccfc8ca8d8e5ee23424724a9d02a92228fd37
-          - version: 240
-            revision: 8943fec053d71103c909ed74881b9f3cc711483d
+          - version: 241
+            revision: e8f4c7689bf12e609c27843c445326c19ed513da
+          - version: 242
+            revision: 50c198053f82c6d30bd0044f8dd9e390381427c0
+          - version: 243
+            revision: b3e13cc90dac456d6514bda5f8fd926d896cc10d
+          - version: 244
+            revision: 380bc44c02d82217f52dabf8fc2347794e618601
     env:
       EXPECTED_REVISION: ${{ matrix.revision }}
       EXPECTED_VERSION: 0.2.${{ matrix.version }}
@@ -47,7 +47,18 @@ jobs:
       - name: Build Linux server and tools for Debian bookworm
         run: |
           set -euo pipefail
-          docker run --rm             --user "$(id -u):$(id -g)"             --mount "type=bind,source=$GITHUB_WORKSPACE,target=/src,readonly"             --mount "type=bind,source=$RUNNER_TEMP/selfhost/release,target=/out"             --workdir /src             --env CARGO_HOME=/tmp/cargo             --env CARGO_TARGET_DIR=/tmp/target             --env RUSTUP_TOOLCHAIN=1.96.0             --env CARGO_BUILD_JOBS             --env "MANTIS_GIT_SHA=$EXPECTED_REVISION"             rust:1.96.0-bookworm@sha256:5e2214abe154fe26e39f64488952e5c991eeed1d6d6da7cc8381ae83927f0cfc             bash -euo pipefail -c '
+          docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            --mount "type=bind,source=$GITHUB_WORKSPACE,target=/src,readonly" \
+            --mount "type=bind,source=$RUNNER_TEMP/selfhost/release,target=/out" \
+            --workdir /src \
+            --env CARGO_HOME=/tmp/cargo \
+            --env CARGO_TARGET_DIR=/tmp/target \
+            --env RUSTUP_TOOLCHAIN=1.96.0 \
+            --env CARGO_BUILD_JOBS \
+            --env "MANTIS_GIT_SHA=$EXPECTED_REVISION" \
+            rust:1.96.0-bookworm@sha256:5e2214abe154fe26e39f64488952e5c991eeed1d6d6da7cc8381ae83927f0cfc \
+            bash -euo pipefail -c '
               cargo build --locked --release -p mantis-server -p mantis-admin -p mantis-cli
               for binary in mantis-server mantis-admin mantis-cli; do
                 install -m 0755 "/tmp/target/release/$binary" "/out/$binary"
@@ -62,7 +73,8 @@ jobs:
           set -euo pipefail
           rustup show active-toolchain
           cargo install --locked --version "$TRUNK_VERSION" trunk
-          MANTIS_GIT_SHA="$EXPECTED_REVISION" trunk build index.html --release --locked             --dist "$RUNNER_TEMP/selfhost/dist" --public-url /mantis/
+          MANTIS_GIT_SHA="$EXPECTED_REVISION" trunk build index.html --release --locked \
+            --dist "$RUNNER_TEMP/selfhost/dist" --public-url /mantis/
           cp ../../LICENSE ../../crates/mantis-kernel/THIRD_PARTY_LICENSES.md "$RUNNER_TEMP/selfhost/dist/"
           test -s "$RUNNER_TEMP/selfhost/dist/index.html"
 
