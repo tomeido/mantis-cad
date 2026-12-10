@@ -747,7 +747,7 @@ const COMMANDS: &[CommandSpec] = &[
         name: "OrientOnSrf",
         component: "orient_on_surface",
         example: "OrientOnSrf 0 0 0 3 1 1",
-        help: "Orient selected objects on the nearest face of a target mesh. Enter base and target world XYZ points. Add Flip, Rotate degrees, Scale factor, or Copy.",
+        help: "Orient selected objects on the nearest face of a target mesh. Enter base and target world XYZ points. Add Smooth, Flip, Rotate degrees, Scale factor, or Copy.",
     },
     CommandSpec {
         name: "OrientOnCrv",
@@ -4918,6 +4918,7 @@ fn execute_with_context(
     let mut guide_flip = false;
     let mut guide_rotation = None;
     let mut surface_scale = None;
+    let mut surface_smooth = false;
     let mut stretch_rigid = false;
     let mut stretch_length = false;
     let mut shear_rigid = false;
@@ -4956,6 +4957,10 @@ fn execute_with_context(
                             .filter(|value| value.is_finite())
                             .ok_or("Rotation must be finite.")?;
                         guide_rotation = Some(degrees.to_radians());
+                        rest
+                    }
+                    "smooth" if !curve_guide && !surface_smooth => {
+                        surface_smooth = true;
                         rest
                     }
                     "scale" if !curve_guide && surface_scale.is_none() => {
@@ -6510,7 +6515,11 @@ fn execute_with_context(
                     ["base point", "base X direction", "base Y direction"],
                 );
                 recipe.wire(frame, id, 3);
-                for (port, active) in [(4, guide_perpendicular), (5, guide_flip)] {
+                for (port, active) in [
+                    (4, guide_perpendicular),
+                    (5, guide_flip),
+                    (7, surface_smooth),
+                ] {
                     if active {
                         let toggle = recipe.add("bool_toggle");
                         recipe.param(toggle, "value", ParamValue::Bool(true));

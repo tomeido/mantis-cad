@@ -751,6 +751,7 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
                     PortSpec::item_default("uniform scale", ValueKind::Number, Value::Number(1.0)),
                     PortSpec::item_default("flip", ValueKind::Bool, Value::Bool(false)),
                     PortSpec::item_default("rotation", ValueKind::Number, Value::Number(0.0)),
+                    PortSpec::item_default("smooth normal", ValueKind::Bool, Value::Bool(false)),
                 ]
             },
             outputs: geo_out,
@@ -762,8 +763,10 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
                 let scale = util::finite(inputs, 4, "uniform scale")?;
                 let flip = util::boolean(inputs, 5, "flip")?;
                 let rotation = util::finite(inputs, 6, "rotation")?;
-                let transform = mantis_kernel::mesh_pull::MeshPull::new(&mesh, 1e-8)?
-                    .orient_plane(&plane, target, scale, flip, rotation)?;
+                let smooth = util::boolean(inputs, 7, "smooth normal")?;
+                let transform = mantis_kernel::mesh_pull::orient_on_mesh(
+                    &mesh, &plane, target, scale, flip, rotation, smooth,
+                )?;
                 checked_transform(geometry, &transform, "OrientOnSrf")
             },
         }),
