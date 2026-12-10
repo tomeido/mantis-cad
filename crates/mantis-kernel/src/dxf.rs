@@ -7,7 +7,7 @@ use std::f64::consts::TAU;
 mod export;
 #[path = "dxf_leader.rs"]
 mod leader;
-pub use export::write_ascii;
+pub use export::{can_export_solid_hatch, write_ascii};
 
 pub const MAX_DXF_BYTES: usize = 32 * 1024 * 1024;
 const MAX_GROUPS: usize = 1_000_000;

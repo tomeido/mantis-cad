@@ -7,12 +7,102 @@ use dimension::{BlockRecord, DimensionPicture};
 use super::{
     object_plane, DxfEntity, DxfGeometry, DxfLeader, DxfText, MAX_DXF_BYTES, MAX_ENTITIES,
 };
-use crate::{Curve, Vec3};
+use crate::{ops, solid, Curve, Mesh, Vec3};
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
 use std::fmt::{Display, Write as _};
 
-/// Write points, curves, plain text, and supported annotations in millimeters.
+/// A planar mesh with a closed perimeter can be represented as a solid hatch.
+pub fn can_export_solid_hatch(mesh: &Mesh) -> bool {
+    solid_hatch_regions(mesh).is_ok()
+}
+
+struct SolidHatchRegion {
+    normal: Vec3,
+    elevation: f64,
+    outer: usize,
+    rings: Vec<Vec<[f64; 2]>>,
+}
+
+fn solid_hatch_regions(mesh: &Mesh) -> Result<Vec<SolidHatchRegion>, String> {
+    if mesh.indices.is_empty() || !ops::points_are_planar(&mesh.positions) {
+        return Err("DXF solid hatch export needs a planar mesh.".into());
+    }
+    let topology = solid::check_mesh_topology(mesh, 1e-7)?;
+    if topology.boundary_edges == 0 || topology.has_integrity_issues() {
+        return Err("DXF solid hatch export needs valid faces with a closed perimeter.".into());
+    }
+    let parts = solid::split_disjoint_mesh(mesh, 1e-7)?;
+    if parts.is_empty() || parts.len() > MAX_ENTITIES {
+        return Err("DXF solid hatch has an unsupported number of filled regions.".into());
+    }
+    parts.iter().map(solid_hatch_region).collect()
+}
+
+fn solid_hatch_region(part: &Mesh) -> Result<SolidHatchRegion, String> {
+    let boundaries = solid::mesh_border(part, 1e-7)?;
+    let filled_area: f64 = ops::planar_hatch_solid(&boundaries, 3)?
+        .iter()
+        .map(Mesh::area)
+        .sum();
+    let mesh_area = part.area();
+    if !mesh_area.is_finite() || (filled_area - mesh_area).abs() > filled_area * 1e-8 {
+        return Err("DXF hatch boundaries do not enclose the mesh's planar faces.".into());
+    }
+    let areas = boundaries
+        .iter()
+        .map(|curve| curve.area_properties().map(|(area, _)| area))
+        .collect::<Result<Vec<_>, _>>()?;
+    let outer = areas
+        .iter()
+        .enumerate()
+        .max_by(|(_, a), (_, b)| a.total_cmp(b))
+        .map(|(index, _)| index)
+        .ok_or("DXF solid hatch needs a closed boundary.")?;
+    let triangle = part
+        .indices
+        .first()
+        .ok_or("DXF hatch has no planar faces.")?;
+    let [a, b, c] = triangle.map(|id| part.positions[id as usize]);
+    let plane = object_plane((b - a).cross(c - a))?;
+    let normal = plane.normal();
+    let elevation = a.dot(normal);
+    let rings = boundaries
+        .into_iter()
+        .map(|boundary| {
+            let Curve::Polyline {
+                points,
+                closed: true,
+            } = boundary
+            else {
+                return Err("DXF hatch export needs closed polygon boundaries.".into());
+            };
+            points
+                .into_iter()
+                .map(|point| {
+                    let x = point.dot(plane.x_axis);
+                    let y = point.dot(plane.y_axis);
+                    if x.abs() <= 1e12 && y.abs() <= 1e12 {
+                        Ok([x, y])
+                    } else {
+                        Err("DXF hatch boundary exceeds the supported coordinate range.".into())
+                    }
+                })
+                .collect::<Result<Vec<[f64; 2]>, String>>()
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if elevation.abs() > 1e12 {
+        return Err("DXF hatch elevation exceeds the supported coordinate range.".into());
+    }
+    Ok(SolidHatchRegion {
+        normal,
+        elevation,
+        outer,
+        rings,
+    })
+}
+
+/// Write model-space drawing geometry and annotations in millimeters.
 pub fn write_ascii(entities: &[DxfEntity]) -> Result<String, String> {
     if entities.is_empty() || entities.len() > MAX_ENTITIES {
         return Err("DXF export needs between 1 and 10,000 drawing objects.".into());
@@ -92,8 +182,10 @@ pub fn write_ascii(entities: &[DxfEntity]) -> Result<String, String> {
             DxfGeometry::Curve(curve) => writer.curve(layer, curve)?,
             DxfGeometry::MultilineText(text) => writer.multiline_text(layer, text, 1)?,
             DxfGeometry::Leader(leader) => writer.leader(layer, leader)?,
-            DxfGeometry::SolidHatch(_) => {
-                return Err("DXF hatch export needs native boundary curves.".into())
+            DxfGeometry::SolidHatch(meshes) => {
+                for mesh in meshes {
+                    writer.solid_hatch(layer, mesh)?;
+                }
             }
             DxfGeometry::SingleLineText(text) => writer.single_line_text(layer, text)?,
             DxfGeometry::LinearDimension(dimension) => {
@@ -194,6 +286,33 @@ impl Writer {
         self.group(100, "AcDbEntity");
         self.group(8, layer);
         self.group(100, subclass);
+    }
+
+    fn solid_hatch(&mut self, layer: &str, mesh: &Mesh) -> Result<(), String> {
+        for region in solid_hatch_regions(mesh)? {
+            self.entity("HATCH", layer, "AcDbHatch");
+            self.point(10, Vec3::new(0.0, 0.0, region.elevation))?;
+            self.point(210, region.normal)?;
+            self.group(2, "SOLID");
+            self.group(70, 1);
+            self.group(71, 0);
+            self.group(91, region.rings.len());
+            for (index, ring) in region.rings.iter().enumerate() {
+                self.group(92, if index == region.outer { 3 } else { 2 });
+                self.group(72, 0);
+                self.group(73, 1);
+                self.group(93, ring.len());
+                for [x, y] in ring {
+                    self.group(10, x);
+                    self.group(20, y);
+                }
+                self.group(97, 0);
+            }
+            self.group(75, 0);
+            self.group(76, 1);
+            self.group(98, 0);
+        }
+        Ok(())
     }
 
     fn single_line_text(&mut self, layer: &str, annotation: &DxfText) -> Result<(), String> {
@@ -469,6 +588,95 @@ impl Writer {
 mod tests {
     use super::*;
     use crate::{dxf::read_ascii, NurbsCurve, Plane};
+
+    #[test]
+    fn dxf_export_round_trips_a_solid_hatch_with_a_tilted_hole() {
+        let plane =
+            crate::Plane::from_normal(Vec3::new(12.0, 5.0, 28.0), Vec3::new(1.0, -2.0, 3.0));
+        let rectangle = |x: f64, y: f64, width: f64, height: f64| Curve::Polyline {
+            points: [
+                (x, y),
+                (x + width, y),
+                (x + width, y + height),
+                (x, y + height),
+            ]
+            .into_iter()
+            .map(|(u, v)| plane.point_at(u, v))
+            .collect(),
+            closed: true,
+        };
+        let meshes = ops::planar_hatch_solid(
+            &[
+                rectangle(0.0, 0.0, 10.0, 8.0),
+                rectangle(3.0, 2.0, 4.0, 4.0),
+            ],
+            32,
+        )
+        .unwrap();
+        assert_eq!(meshes.len(), 1);
+        assert!(can_export_solid_hatch(&meshes[0]));
+        let dxf = write_ascii(&[DxfEntity {
+            layer: "Section Fill".into(),
+            geometry: DxfGeometry::SolidHatch(meshes),
+        }])
+        .unwrap();
+        assert!(dxf.contains("0\nHATCH\n") && dxf.contains("91\n2\n"));
+        let drawing = super::super::read_ascii(dxf.as_bytes()).unwrap();
+        let [entity] = drawing.entities.as_slice() else {
+            panic!("expected one HATCH");
+        };
+        assert_eq!(entity.layer, "Section Fill");
+        let DxfGeometry::SolidHatch(fills) = &entity.geometry else {
+            panic!("expected a solid fill");
+        };
+        let [fill] = fills.as_slice() else {
+            panic!("expected a filled region with one hole");
+        };
+        assert!((fill.area() - 64.0).abs() < 1e-8, "area {}", fill.area());
+        assert!(fill
+            .positions
+            .iter()
+            .all(|&p| (p - plane.origin).dot(plane.normal()).abs() < 1e-9));
+        assert!(!can_export_solid_hatch(&Mesh::box_mesh(
+            &plane, 2.0, 3.0, 4.0
+        )));
+    }
+
+    #[test]
+    fn dxf_export_rejects_fills_with_too_many_boundary_loops_during_selection() {
+        let columns = 65_u32;
+        let rows = 3_u32;
+        let vertex = |x, y| y * (columns + 1) + x;
+        let mut mesh = Mesh::new();
+        for y in 0..=rows {
+            for x in 0..=columns {
+                mesh.positions
+                    .push(Vec3::new(f64::from(x), f64::from(y), 0.0));
+            }
+        }
+        for y in 0..rows {
+            for x in 0..columns {
+                if y == 1 && x % 2 == 1 {
+                    continue;
+                }
+                let [a, b, c, d] = [
+                    vertex(x, y),
+                    vertex(x + 1, y),
+                    vertex(x + 1, y + 1),
+                    vertex(x, y + 1),
+                ];
+                mesh.indices.extend([[a, b, c], [a, c, d]]);
+            }
+        }
+        mesh.recompute_normals();
+        assert!(!solid::check_mesh_topology(&mesh, 1e-7)
+            .unwrap()
+            .has_integrity_issues());
+        assert!(!can_export_solid_hatch(&mesh));
+        assert!(
+            matches!(solid_hatch_regions(&mesh), Err(error) if error.contains("1 to 32 boundaries"))
+        );
+    }
 
     #[test]
     fn dxf_export_round_trips_reversed_tilted_arc_and_layers() {
