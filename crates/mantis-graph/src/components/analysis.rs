@@ -6,7 +6,22 @@ use crate::value::{Value, ValueKind};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-fn bounding_geometry(geometry: &[Value], plane: mantis_kernel::Plane) -> Result<Value, String> {
+fn bounding_rectangle(
+    origin: mantis_kernel::Vec3,
+    a: mantis_kernel::Vec3,
+    b: mantis_kernel::Vec3,
+) -> Value {
+    Value::Curve(Arc::new(mantis_kernel::Curve::Polyline {
+        points: vec![origin, origin + a, origin + a + b, origin + b],
+        closed: true,
+    }))
+}
+
+fn bounding_geometry(
+    geometry: &[Value],
+    plane: mantis_kernel::Plane,
+    curves: bool,
+) -> Result<Value, String> {
     use mantis_kernel::{BBox, Curve, Mat4, Mesh, Plane, Vec3};
 
     let x = plane.x_axis.normalized();
@@ -60,10 +75,18 @@ fn bounding_geometry(geometry: &[Value], plane: mantis_kernel::Plane) -> Result<
             a: origin,
             b: origin + *edge,
         }))),
-        [a, b] => Ok(Value::Curve(Arc::new(Curve::Polyline {
-            points: vec![origin, origin + *a, origin + *a + *b, origin + *b],
-            closed: true,
-        }))),
+        [a, b] => Ok(bounding_rectangle(origin, *a, *b)),
+        [x, y, z] if curves => Ok(Value::List(
+            [(*x, *y, *z), (*y, *z, *x), (*z, *x, *y)]
+                .into_iter()
+                .flat_map(|(a, b, normal)| {
+                    [
+                        bounding_rectangle(origin, b, a),
+                        bounding_rectangle(origin + normal, a, b),
+                    ]
+                })
+                .collect(),
+        )),
         _ => Ok(Value::Mesh(Arc::new(Mesh::box_mesh(
             &Plane {
                 origin,
@@ -172,13 +195,15 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
                         ValueKind::Plane,
                         Value::Plane(mantis_kernel::Plane::world_xy()),
                     ),
+                    PortSpec::item_default("output curves", ValueKind::Bool, Value::Bool(false)),
                 ]
             },
             outputs: || vec![PortSpec::item("bounds geometry", ValueKind::Any)],
             eval: |inputs, _| {
                 let geometry = util::list(inputs, 0, "geometry")?;
                 let plane = util::plane(inputs, 1, "plane")?;
-                Ok(vec![bounding_geometry(geometry, plane)?])
+                let curves = util::boolean(inputs, 2, "output curves")?;
+                Ok(vec![bounding_geometry(geometry, plane, curves)?])
             },
         }),
         Arc::new(FnComponent {
