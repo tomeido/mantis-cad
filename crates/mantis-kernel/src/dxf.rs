@@ -1,6 +1,6 @@
 //! ASCII DXF model-space geometry.
 
-use crate::{polycurve::PolyCurve, Curve, Plane, Vec3};
+use crate::{polycurve::PolyCurve, Curve, NurbsCurve, Plane, Vec3};
 use std::f64::consts::TAU;
 
 #[path = "dxf_export.rs"]
@@ -39,7 +39,7 @@ impl Group<'_> {
     }
 }
 
-/// Read editable model-space points, lines, circles, arcs and lightweight polylines.
+/// Read editable model-space points, lines, circles, arcs, polylines and splines.
 /// Drawing units convert to millimeters when the header declares them.
 pub fn read_ascii(bytes: &[u8]) -> Result<DxfDrawing, String> {
     if bytes.len() > MAX_DXF_BYTES {
@@ -120,37 +120,63 @@ fn read_groups(bytes: &[u8]) -> Result<Vec<Group<'_>>, String> {
     Err("DXF file has too many group records.".into())
 }
 
-fn read_entities(mut groups: &[Group<'_>], scale: f64) -> Result<DxfDrawing, String> {
+fn read_entities<'a>(mut groups: &'a [Group<'a>], scale: f64) -> Result<DxfDrawing, String> {
     let mut drawing = DxfDrawing {
         entities: Vec::new(),
         skipped: 0,
     };
-    while let Some((entity, rest)) = groups.split_first() {
-        if entity.code != 0 {
-            return Err("Expected a DXF entity name.".into());
-        }
-        let end = rest
-            .iter()
-            .position(|group| group.code == 0)
-            .unwrap_or(rest.len());
-        let fields = Fields(&rest[..end]);
+    while let Some(EntityRecord {
+        entity,
+        fields,
+        rest,
+    }) = take_entity(groups)?
+    {
         if drawing.skipped + drawing.entities.len() == MAX_ENTITIES {
             return Err("DXF exceeds 10,000 drawing entities.".into());
         }
-        let geometry = parse_entity(&entity.value.to_ascii_uppercase(), fields, scale)
-            .map_err(|error| format!("DXF {}: {error}", entity.value))?;
+        let (geometry, remaining) = if entity.is(0, "POLYLINE") {
+            read_legacy_polyline(fields, rest, scale)
+        } else {
+            parse_entity(&entity.value.to_ascii_uppercase(), fields, scale)
+                .map(|geometry| (geometry, rest))
+        }
+        .map_err(|error| format!("DXF {}: {error}", entity.value))?;
         if let Some(geometry) = geometry {
             let layer = fields.get(8).unwrap_or("0").chars().take(64).collect();
             drawing.entities.push(DxfEntity { layer, geometry });
         } else {
             drawing.skipped += 1;
         }
-        groups = &rest[end..];
+        groups = remaining;
     }
     if drawing.entities.is_empty() {
         return Err("DXF file contains no supported model-space geometry.".into());
     }
     Ok(drawing)
+}
+
+struct EntityRecord<'a> {
+    entity: Group<'a>,
+    fields: Fields<'a>,
+    rest: &'a [Group<'a>],
+}
+
+fn take_entity<'a>(groups: &'a [Group<'a>]) -> Result<Option<EntityRecord<'a>>, String> {
+    let Some((entity, fields)) = groups.split_first() else {
+        return Ok(None);
+    };
+    if entity.code != 0 {
+        return Err("Expected a DXF entity name.".into());
+    }
+    let end = fields
+        .iter()
+        .position(|group| group.code == 0)
+        .unwrap_or(fields.len());
+    Ok(Some(EntityRecord {
+        entity: *entity,
+        fields: Fields(&fields[..end]),
+        rest: &fields[end..],
+    }))
 }
 
 #[derive(Clone, Copy)]
@@ -279,6 +305,7 @@ fn parse_entity(name: &str, fields: Fields<'_>, scale: f64) -> Result<Option<Dxf
             }
         }
         "LWPOLYLINE" => lightweight_polyline(fields, scale)?,
+        "SPLINE" if fields.get(10).is_some() => spline(fields, scale)?,
         _ => return Ok(None),
     };
     Ok(Some(DxfGeometry::Curve(curve)))
@@ -290,14 +317,7 @@ fn lightweight_polyline(fields: Fields<'_>, scale: f64) -> Result<Curve, String>
     let z = fields.scaled(38, Some(0.0), scale)?;
     let mut points = Vec::new();
     let mut bulges = Vec::new();
-    let mut remaining = fields.0;
-    while let Some(start) = remaining.iter().position(|group| group.code == 10) {
-        remaining = &remaining[start..];
-        let end = remaining[1..]
-            .iter()
-            .position(|group| group.code == 10)
-            .map_or(remaining.len(), |next| next + 1);
-        let coords = Fields(&remaining[..end]);
+    for coords in point_records(fields) {
         let x = coords.scaled(10, None, scale)?;
         let y = coords.scaled(20, None, scale)?;
         points.push(plane.point_at_3(x, y, z));
@@ -305,10 +325,137 @@ fn lightweight_polyline(fields: Fields<'_>, scale: f64) -> Result<Curve, String>
         if points.len() > MAX_POLYLINE_VERTICES {
             return Err("Lightweight polyline exceeds 10,000 vertices.".into());
         }
-        remaining = &remaining[end..];
     }
     if points.len() < 2 || fields.get(90).is_some() && fields.flags(90)? as usize != points.len() {
         return Err("Lightweight polyline vertex count is invalid.".into());
+    }
+    polyline_curve(points, bulges, closed, plane.normal())
+}
+
+fn point_records(fields: Fields<'_>) -> impl Iterator<Item = Fields<'_>> {
+    let mut remaining = fields.0;
+    std::iter::from_fn(move || {
+        let start = remaining.iter().position(|group| group.code == 10)?;
+        remaining = &remaining[start..];
+        let end = remaining[1..]
+            .iter()
+            .position(|group| group.code == 10)
+            .map_or(remaining.len(), |next| next + 1);
+        let (point, rest) = remaining.split_at(end);
+        remaining = rest;
+        Some(Fields(point))
+    })
+}
+
+fn read_legacy_polyline<'a>(
+    fields: Fields<'a>,
+    mut remaining: &'a [Group<'a>],
+    scale: f64,
+) -> Result<(Option<DxfGeometry>, &'a [Group<'a>]), String> {
+    let flags = fields.flags(70)?;
+    let supported = fields.flags(67)? == 0 && flags & (2 | 4 | 16 | 64) == 0;
+    let spatial = flags & 8 != 0;
+    let mut points = Vec::new();
+    let mut bulges = Vec::new();
+    let plane = if supported && !spatial {
+        fields.ocs()?
+    } else {
+        Plane::world_xy()
+    };
+    let elevation = if supported && !spatial {
+        fields.scaled(30, Some(0.0), scale)?
+    } else {
+        0.0
+    };
+    while let Some(EntityRecord {
+        entity,
+        fields: vertex,
+        rest,
+    }) = take_entity(remaining)?
+    {
+        if entity.is(0, "SEQEND") {
+            if !supported {
+                return Ok((None, rest));
+            }
+            let curve = polyline_curve(points, bulges, flags & 1 != 0, plane.normal())?;
+            return Ok((Some(DxfGeometry::Curve(curve)), rest));
+        }
+        if !entity.is(0, "VERTEX") {
+            break;
+        }
+        if supported {
+            if points.len() == MAX_POLYLINE_VERTICES {
+                return Err("Polyline exceeds 10,000 vertices.".into());
+            }
+            let x = vertex.scaled(10, None, scale)?;
+            let y = vertex.scaled(20, None, scale)?;
+            let point = if spatial {
+                Vec3::new(x, y, vertex.scaled(30, Some(0.0), scale)?)
+            } else {
+                plane.point_at_3(x, y, elevation)
+            };
+            points.push(point);
+            bulges.push(if spatial {
+                0.0
+            } else {
+                vertex.number(42, Some(0.0))?
+            });
+        }
+        remaining = rest;
+    }
+    Err("Polyline is missing its terminating SEQEND record.".into())
+}
+
+fn spline(fields: Fields<'_>, scale: f64) -> Result<Curve, String> {
+    let degree = fields.flags(71)? as usize;
+    let control_points = point_records(fields)
+        .take(MAX_POLYLINE_VERTICES + 1)
+        .map(|point| point.point(10, scale))
+        .collect::<Result<Vec<_>, _>>()?;
+    if control_points.len() > MAX_POLYLINE_VERTICES || degree > crate::curve::MAX_DEGREE {
+        return Err("Spline exceeds the supported degree or control-point limit.".into());
+    }
+    let list = |code| {
+        fields
+            .0
+            .iter()
+            .filter(|group| group.code == code)
+            .take(MAX_POLYLINE_VERTICES + 13)
+            .map(|group| real(code, group.value))
+            .collect::<Result<Vec<_>, _>>()
+    };
+    let knots = list(40)?;
+    let mut weights = list(41)?;
+    if weights.is_empty() {
+        weights.resize(control_points.len(), 1.0);
+    }
+    if fields.flags(72)? as usize != knots.len()
+        || fields.flags(73)? as usize != control_points.len()
+    {
+        return Err("Spline knot or control-point count is invalid.".into());
+    }
+    let curve = NurbsCurve {
+        degree,
+        control_points,
+        weights,
+        knots,
+    };
+    if !curve.has_valid_data()
+        || curve.knots[curve.degree] >= curve.knots[curve.control_points.len()]
+    {
+        return Err("Spline needs valid knots, weights and a nonzero parameter domain.".into());
+    }
+    Ok(Curve::Nurbs(curve))
+}
+
+fn polyline_curve(
+    points: Vec<Vec3>,
+    bulges: Vec<f64>,
+    closed: bool,
+    normal: Vec3,
+) -> Result<Curve, String> {
+    if points.len() < 2 {
+        return Err("Polyline needs at least two vertices.".into());
     }
     let edge_count = if closed {
         points.len()
@@ -318,7 +465,6 @@ fn lightweight_polyline(fields: Fields<'_>, scale: f64) -> Result<Curve, String>
     if bulges[..edge_count].iter().all(|bulge| *bulge == 0.0) {
         return Ok(Curve::Polyline { points, closed });
     }
-    let normal = plane.normal();
     let segments = (0..edge_count)
         .map(|i| {
             let a = points[i];
@@ -472,5 +618,69 @@ mod tests {
             drawing(4, "0\nLWPOLYLINE\n90\n5\n10\n0\n20\n0\n10\n2\n20\n0\n").as_bytes()
         )
         .is_err());
+    }
+
+    #[test]
+    fn dxf_round_trips_a_rational_spline_and_spatial_polyline() {
+        let spline = Curve::Nurbs(NurbsCurve {
+            degree: 2,
+            control_points: vec![Vec3::X, Vec3::new(1., 1., 0.), Vec3::Y],
+            weights: vec![1.0, 0.75, 1.0],
+            knots: vec![0., 0., 0., 1., 1., 1.],
+        });
+        let path = Curve::Polyline {
+            points: vec![Vec3::ZERO, Vec3::X, Vec3::new(1., 2., 3.)],
+            closed: true,
+        };
+        let text = write_ascii(&[
+            DxfEntity {
+                layer: "Profiles".into(),
+                geometry: DxfGeometry::Curve(spline.clone()),
+            },
+            DxfEntity {
+                layer: "Spatial".into(),
+                geometry: DxfGeometry::Curve(path.clone()),
+            },
+        ])
+        .unwrap();
+        let imported = read_ascii(text.as_bytes()).unwrap();
+        assert_eq!(imported.skipped, 0);
+        assert_eq!(imported.entities.len(), 2);
+        let DxfGeometry::Curve(actual_spline) = &imported.entities[0].geometry else {
+            panic!("expected spline")
+        };
+        assert_eq!(actual_spline, &spline);
+        let DxfGeometry::Curve(actual_path) = &imported.entities[1].geometry else {
+            panic!("expected spatial polyline")
+        };
+        assert_eq!(actual_path, &path);
+        assert_eq!(imported.entities[1].layer, "Spatial");
+    }
+
+    #[test]
+    fn legacy_dxf_polyline_preserves_elevation_and_counts_a_mesh_once() {
+        let text = drawing(
+            4,
+            "0\nPOLYLINE\n70\n1\n30\n10\n\
+            0\nVERTEX\n10\n0\n20\n0\n42\n-1\n0\nVERTEX\n10\n2\n20\n0\n0\nSEQEND\n\
+            0\nPOLYLINE\n70\n16\n0\nVERTEX\n0\nVERTEX\n0\nSEQEND\n0\nPOINT\n10\n1\n20\n2\n",
+        );
+        let imported = read_ascii(text.as_bytes()).unwrap();
+        assert_eq!(imported.skipped, 1);
+        assert_eq!(imported.entities.len(), 2);
+        let DxfGeometry::Curve(Curve::PolyCurve(curve)) = &imported.entities[0].geometry else {
+            panic!("expected polycurve")
+        };
+        assert!(curve.is_closed());
+        assert!(
+            curve.segments()[0]
+                .point_at(0.5)
+                .distance(Vec3::new(1., 1., 10.))
+                < 1e-12
+        );
+        let incomplete = drawing(4, "0\nPOLYLINE\n70\n8\n0\nVERTEX\n10\n0\n20\n0\n");
+        assert!(
+            matches!(read_ascii(incomplete.as_bytes()), Err(error) if error.contains("SEQEND"))
+        );
     }
 }
