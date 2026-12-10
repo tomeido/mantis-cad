@@ -39,7 +39,7 @@ impl Curve {
     }
 }
 
-fn linear_spline(mut points: Vec<Vec3>) -> Result<NurbsCurve, String> {
+pub(super) fn linear_spline(mut points: Vec<Vec3>) -> Result<NurbsCurve, String> {
     points.dedup();
     let (distances, length) = cumulative_lengths(&points);
     if !length.is_finite() || length <= 0.0 {

@@ -32,6 +32,8 @@ mod insert_knot;
 mod rebuild;
 #[path = "curve_reduce_polyline.rs"]
 mod reduce_polyline;
+#[path = "curve_remove_knot.rs"]
+mod remove_knot;
 #[path = "curve_trim.rs"]
 mod trim;
 pub use intersection::{curve_intersections, CurveIntersection, IntersectingLines};

@@ -229,6 +229,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Add a curve control point at a normalized parameter between 0 and 1 while preserving its shape. Add Copy to show the original.",
     },
     CommandSpec {
+        name: "RemoveKnot",
+        component: "remove_curve_knot",
+        example: "RemoveKnot 0.5",
+        help: "Remove an interior curve knot at a normalized parameter. Set a model-unit tolerance and add Copy to show the original.",
+    },
+    CommandSpec {
         name: "SetControlPoint",
         component: "edit_curve_control_point",
         example: "SetControlPoint 2 4 1 0",
@@ -5594,6 +5600,7 @@ fn execute_with_context(
             | "SetControlPoint"
             | "ReducePolyline"
             | "InsertKnot"
+            | "RemoveKnot"
             | "FitCrv"
     ) && args
         .last()
@@ -6118,6 +6125,7 @@ fn execute_with_context(
         "Unweld" | "ReduceMesh" => arity(&[1])?,
         "Smooth" => arity(&[0, 1, 2])?,
         "ReducePolyline" | "InsertKnot" => arity(&[1])?,
+        "RemoveKnot" => arity(&[1, 2])?,
         "OffsetMesh" => arity(&[1, 2, 3])?,
         "PlanarSrf" => arity(&[0, 1])?,
         "Cap" | "FillMeshHoles" => arity(&[0, 1])?,
@@ -6662,6 +6670,7 @@ fn execute_with_context(
             | "CloseCrv"
             | "ReducePolyline"
             | "InsertKnot"
+            | "RemoveKnot"
             | "FitCrv"
             | "Mirror"
             | "Flip"
@@ -7067,8 +7076,11 @@ fn execute_with_context(
             "ReducePolyline" => {
                 recipe.number(id, 1, nums[0], "reduction tolerance");
             }
-            "InsertKnot" => {
+            "InsertKnot" | "RemoveKnot" => {
                 recipe.number(id, 1, nums[0], "knot parameter");
+                if let Some(&tolerance) = nums.get(1) {
+                    recipe.number(id, 2, tolerance, "removal tolerance");
+                }
             }
             "SetControlPoint" => {
                 recipe.number(id, 1, nums[0], "control point index");
@@ -7547,6 +7559,7 @@ fn execute_with_context(
         "CloseCrv",
         "ReducePolyline",
         "InsertKnot",
+        "RemoveKnot",
         "FitCrv",
         "Mirror",
         "ProjectToCPlane",
@@ -8579,6 +8592,31 @@ mod tests {
         assert!(mesh.positions[280].distance(Vec3::new(2.0, 2.0, 4.0)) < 1e-12);
         d.undo_pending().unwrap();
         assert_eq!(d.graph, original);
+    }
+
+    #[test]
+    fn remove_knot_relinks_the_curve_as_one_undoable_operation() {
+        let mut d = doc();
+        let base = run(&mut d, &BTreeSet::new(), "Line 0 0 0 4 0 0");
+        let refined = run(&mut d, &base, "InsertKnot 0.25");
+        let before = d.graph.clone();
+        let id = *refined.first().unwrap();
+        assert!(execute(&mut d, &refined, "RemoveKnot 0.9").is_err());
+        assert_eq!(d.graph, before);
+        let restored = run(&mut d, &refined, "RemoveKnot 0.25");
+        let output = first(&mut d, &restored).as_curve().unwrap();
+        assert_eq!(output.control_vertices().unwrap().len(), 2);
+        assert_eq!(output.point_at(0.25), Vec3::X);
+        assert!(!d.graph.nodes[&id].preview());
+        assert!(d
+            .graph
+            .edges
+            .iter()
+            .any(|edge| { edge.from == (id, 0) && edge.to == (*restored.first().unwrap(), 0) }));
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, before);
+        d.redo_pending().unwrap();
+        assert_eq!(first(&mut d, &restored).as_curve().unwrap(), output);
     }
 
     #[test]
@@ -12136,6 +12174,7 @@ BLOCK_RECORD
                     &BTreeSet::new(),
                     "Polyline 0 0 0 1 0.02 0 2 0 0 2 2 0",
                 ),
+                "RemoveKnot" => run(&mut d, &BTreeSet::new(), "Polyline 0 0 0 2 0 0 4 0 0"),
                 "InsertKnot" | "SetControlPoint" => {
                     run(&mut d, &BTreeSet::new(), "Line 0 0 0 4 0 0")
                 }
