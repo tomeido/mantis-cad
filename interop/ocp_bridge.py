@@ -1131,20 +1131,84 @@ def boundary_tangent_control(surface, side, guide, index, factor):
     return gp_Pnt(*coords), w
 
 
-def match_surface_tangency(moving, moving_side, reference, reference_side, guide, flip, tolerance, strength):
+def elevate_boundary_cross_degree(surface, side, min_degree, min_rows):
+    transverse_u = side.startswith("u")
+    degree, count, knots, along_count = ((surface.UDegree(), surface.NbUPoles(), surface.NbUKnots(), surface.NbVPoles())
+                                         if transverse_u else
+                                         (surface.VDegree(), surface.NbVPoles(), surface.NbVKnots(), surface.NbUPoles()))
+    target = max(degree, min_degree)
+    if count + (target - degree) * (knots - 1) < min_rows:
+        target += 1
+    if (count + (target - degree) * (knots - 1)) * along_count > MAX_VERTICES:
+        raise BridgeError("The surface match would exceed the control-point limit")
+    surface.IncreaseDegree(target if transverse_u else surface.UDegree(),
+                           surface.VDegree() if transverse_u else target)
+
+
+def boundary_curvature_intervals(surface, side):
+    if side.startswith("u"):
+        degree, knots, multiplicities = surface.UDegree(), surface.UKnots(), surface.UMultiplicities()
+    else:
+        degree, knots, multiplicities = surface.VDegree(), surface.VKnots(), surface.VMultiplicities()
+    knots, multiplicities = list(knots), list(multiplicities)
+    if side.endswith("max"):
+        knots.reverse()
+        multiplicities.reverse()
+    if multiplicities[0] != degree + 1:
+        raise BridgeError("Curvature matching needs clamped transverse knots at both boundaries")
+    first = abs(knots[1] - knots[0])
+    next_knot = 1 if multiplicities[1] >= 2 else 2
+    second = abs(knots[next_knot] - knots[0])
+    return first / degree, second / degree, first / (degree - 1)
+
+
+def match_surface_curvature(moving, moving_side, reference, reference_side, count, strength):
+    move_first, move_second, move_derivative = boundary_curvature_intervals(moving, moving_side)
+    ref_first, ref_second, ref_derivative = boundary_curvature_intervals(reference, reference_side)
+
+    def homogeneous(surface, side, index, inward):
+        pole = boundary_pole_index(surface, side, index, inward)
+        weight = surface.Weight(*pole)
+        return (*(weight * value for value in surface.Pole(*pole).Coord()), weight)
+
+    for index in range(1, count + 1):
+        a, b, c = (homogeneous(reference, reference_side, index, row) for row in range(3))
+        start, tangent = (homogeneous(moving, moving_side, index, row) for row in range(2))
+        # Adjacent differences in homogeneous space give the first derivative
+        # spline's controls. Correct its next control to match the seam's
+        # second derivative after reversing and scaling the transverse parameter.
+        controls = []
+        for p0, p1, p2, q0, q1 in zip(a, b, c, start, tangent):
+            second_derivative = ((p2 - p1) / ref_second - (p1 - p0) / ref_first) / ref_derivative
+            derivative = (q1 - q0) / move_first
+            controls.append(q1 + move_second * (derivative + move_derivative * (strength ** 2) * second_derivative))
+        weight = controls[3]
+        if weight <= 0 or not all(math.isfinite(value) for value in controls):
+            raise BridgeError("Use a smaller tangent scale to preserve finite, positive curvature controls")
+        coords = [value / weight for value in controls[:3]]
+        if not all(math.isfinite(value) for value in coords):
+            raise BridgeError("Use a smaller tangent scale to preserve finite curvature controls")
+        moving.SetPole(*boundary_pole_index(moving, moving_side, index, inward=2), gp_Pnt(*coords), weight)
+
+
+def match_surface_derivatives(moving, moving_side, reference, reference_side, guide, flip, tolerance, strength,
+                              match_curvature):
     refine_surface_boundary(reference, reference_side, guide, flip, tolerance)
     transverse_u = moving_side.startswith("u")
     transverse_count = moving.NbUPoles() if transverse_u else moving.NbVPoles()
-    if transverse_count == 2:
-        if 3 * guide.NbPoles() > MAX_VERTICES:
-            raise BridgeError("The tangent match would exceed the control-point limit")
-        moving.IncreaseDegree(2 if transverse_u else moving.UDegree(), moving.VDegree() if transverse_u else 2)
+    if match_curvature:
+        elevate_boundary_cross_degree(moving, moving_side, 2, 4)
+        elevate_boundary_cross_degree(reference, reference_side, 2, 3)
+    elif transverse_count == 2:
+        elevate_boundary_cross_degree(moving, moving_side, 2, 3)
     moving_interval = boundary_derivative_interval(moving, moving_side)
     reference_interval = boundary_derivative_interval(reference, reference_side)
     factor = strength * moving_interval / reference_interval
     for i in range(1, guide.NbPoles() + 1):
         point, weight = boundary_tangent_control(reference, reference_side, guide, i, factor)
         moving.SetPole(*boundary_pole_index(moving, moving_side, i, inward=1), point, weight)
+    if match_curvature:
+        match_surface_curvature(moving, moving_side, reference, reference_side, guide.NbPoles(), strength)
 
 
 def match_surface_boundary(inputs, parameters, warnings, document):
@@ -1155,8 +1219,8 @@ def match_surface_boundary(inputs, parameters, warnings, document):
     moving_side = parameters.get("moving_side", "u_max")
     reference_side = parameters.get("reference_side", "u_min")
     continuity = parameters.get("continuity", "position")
-    if continuity not in ("position", "tangency"):
-        raise BridgeError("Choose position or tangency continuity")
+    if continuity not in ("position", "tangency", "curvature"):
+        raise BridgeError("Choose position, tangency, or curvature continuity")
     edge = surface_boundary_curve(moving, moving_side)
     guide = surface_boundary_curve(reference, reference_side)
     flip = parameters.get("reverse_reference", False)
@@ -1184,9 +1248,10 @@ def match_surface_boundary(inputs, parameters, warnings, document):
         raise BridgeError("The surface boundaries could not be refined to compatible knots")
     for i in range(1, guide.NbPoles() + 1):
         moving.SetPole(*boundary_pole_index(moving, moving_side, i), guide.Pole(i), guide.Weight(i))
-    if continuity == "tangency":
+    if continuity in ("tangency", "curvature"):
         strength = number(parameters.get("tangent_scale", 1.), "tangent scale", positive=True)
-        match_surface_tangency(moving, moving_side, reference, reference_side, guide, flip, tolerance, strength)
+        match_surface_derivatives(moving, moving_side, reference, reference_side, guide, flip, tolerance,
+                                  strength, continuity == "curvature")
     return refined_nurbs_result(face, moving, inputs[0], parameters, warnings)
 
 
@@ -3262,7 +3327,7 @@ def brep(request):
         return extract_surface_control_points(inputs, warnings, request.get("document"))
     elif operation in ("edit_surface_control_point", "edit_surface_control_point_uvn"):
         return edit_surface_control_point(inputs, parameters, warnings, request.get("document"))
-    elif operation == "match_surface_boundary":
+    elif operation in ("match_surface_boundary", "match_surface_boundary_curvature"):
         return match_surface_boundary(inputs, parameters, warnings, request.get("document"))
     elif operation == "blend_surface_boundaries":
         return blend_surface_boundaries(inputs, parameters, warnings, request.get("document"))

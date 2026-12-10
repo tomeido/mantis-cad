@@ -171,7 +171,7 @@ pub struct CadIo {
     surface_control_weight: f64,
     surface_boundary_sides: [usize; 2],
     reverse_surface_reference: bool,
-    match_tangent: bool,
+    surface_match_continuity: usize,
     match_tangent_scale: f64,
     blend_tangent_scales: [f64; 2],
     grid_counts: [u32; 2],
@@ -289,7 +289,7 @@ impl Default for CadIo {
             surface_control_weight: 1.,
             surface_boundary_sides: [1, 0],
             reverse_surface_reference: false,
-            match_tangent: false,
+            surface_match_continuity: 0,
             match_tangent_scale: 1.,
             blend_tangent_scales: [0.5; 2],
             grid_counts: [4; 2],
@@ -428,6 +428,8 @@ impl CadIo {
                             ("reverse_v", "Reverse V"), ("swap_uv", "Swap U and V"), ("flip_normal", "Flip normal")];
                         const SURFACE_SIDES: &[(&str, &str)] = &[("u_min", "U start"), ("u_max", "U end"),
                             ("v_min", "V start"), ("v_max", "V end")];
+                        const SURFACE_MATCH_CONTINUITY: &[(&str, &str)] = &[("position", "Position"),
+                            ("tangency", "Tangency"), ("curvature", "Curvature")];
                         const TRANSFORMS: &[(&str, &str)] = &[("move", "Move"), ("rotate", "Rotate 3D"), ("scale", "Scale")];
                         const CENTROIDS: &[(&str, &str)] = &[("none", "No point"), ("area", "Area centroid"), ("volume", "Volume centroid")];
                         const DRAWING_VIEWS: &[&str] = &["Construction plane", "Top", "Front", "Right"];
@@ -891,9 +893,16 @@ impl CadIo {
                                 });
                             } else {
                                 ui.horizontal(|ui| {
-                                    ui.checkbox(&mut self.match_tangent, "Match tangency");
+                                    ui.label("Continuity");
+                                    egui::ComboBox::from_id_salt("surface_match_continuity")
+                                        .selected_text(SURFACE_MATCH_CONTINUITY[self.surface_match_continuity].1)
+                                        .show_ui(ui, |ui| {
+                                            for (index, (_, label)) in SURFACE_MATCH_CONTINUITY.iter().enumerate() {
+                                                ui.selectable_value(&mut self.surface_match_continuity, index, *label);
+                                            }
+                                        });
                                     ui.label("Tangent scale");
-                                    ui.add_enabled(self.match_tangent,
+                                    ui.add_enabled(self.surface_match_continuity != 0,
                                         egui::DragValue::new(&mut self.match_tangent_scale).range(0.000001..=1e6).speed(0.05));
                                 });
                                 ui.checkbox(&mut self.refine_copy, "Keep original visible");
@@ -1104,8 +1113,8 @@ impl CadIo {
                                         parameters["reverse_reference"] = json!(self.reverse_surface_reference);
                                         if operation == "blend_surface_boundaries" {
                                             parameters["tangent_scales"] = json!(self.blend_tangent_scales);
-                                        } else if self.match_tangent {
-                                            parameters["continuity"] = json!("tangency");
+                                        } else if self.surface_match_continuity != 0 {
+                                            parameters["continuity"] = json!(SURFACE_MATCH_CONTINUITY[self.surface_match_continuity].0);
                                             parameters["tangent_scale"] = json!(self.match_tangent_scale);
                                         }
                                     } else if matches!(operation, "surface_control_point_grid" | "surface_through_point_grid") {
@@ -1116,6 +1125,7 @@ impl CadIo {
                                     }
                                     let request_operation = match operation {
                                         "edit_surface_control_point" if self.surface_control_use_uvn => "edit_surface_control_point_uvn",
+                                        "match_surface_boundary" if SURFACE_MATCH_CONTINUITY[self.surface_match_continuity].0 == "curvature" => "match_surface_boundary_curvature",
                                         _ => operation,
                                     };
                                     let request = json!({"operation":request_operation,"objects":objects,"document":document,"parameters":parameters});

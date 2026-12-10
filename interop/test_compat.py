@@ -2204,6 +2204,54 @@ class CompatibilityTests(unittest.TestCase):
         with self.assertRaisesRegex(common.BridgeError, "tangent scale"):
             ocp.brep(dict(request, parameters=dict(tangent_request, tangent_scale=0)))
 
+    def test_match_surface_boundary_matches_curvature_across_nonuniform_rational_patches(self):
+        def patch(coordinates, counts, label):
+            points = [{"geometry": {"kind": "point", "point": p(*xyz)}} for xyz in coordinates]
+            result = ocp.brep({"operation": "surface_control_point_grid", "objects": points,
+                               "parameters": {"counts": counts, "degrees": [2, 2]}})
+            return ocp.standalone_nurbs_face(result["objects"], [], None, label)
+
+        face, moving = patch([(x, y, .12 * y) for y in (0, 1, 2) for x in (0, 1.5, 3)], [3, 3], "Moving surface")
+        moving.InsertUKnot(.32, 1, 0, False)
+        face.Reverse()
+        source = ocp.shape_record(ocp.refined_nurbs_face(face, moving), "Moving surface")
+        edge = [(4, 2, .3), (4, 1, .8), (4, 0, 0)]
+        ref_face, guide = patch([(x + d, y, z + .45 * d * d) for d in (0, 1, 2) for x, y, z in edge],
+                                [3, 3], "Reference surface")
+        guide.InsertVKnot(.2, 1, 0, False)
+        guide.SetPole(2, 1, guide.Pole(2, 1), .94)
+        reference = ocp.shape_record(ocp.refined_nurbs_face(ref_face, guide), "Reference surface")
+
+        strength = .6
+        result = ocp.brep({"operation": "match_surface_boundary_curvature", "objects": [source, reference],
+                           "parameters": {"moving_side": "u_max", "reference_side": "v_min",
+                                          "reverse_reference": True, "continuity": "curvature",
+                                          "tangent_scale": strength}})
+        path = self.root / "curvature-matched-surface.3dm"
+        bridge.export_3dm({"path": str(path), "objects": result["objects"]})
+        imported = bridge.import_3dm({"path": str(path)})
+        restored_face, restored = ocp.standalone_nurbs_face(imported["objects"], [], imported["document"],
+                                                            "Reopened curvature match")
+        self.assertTrue(restored_face.Orientation() == ocp.TopAbs_REVERSED)
+        self.assertTrue(restored.IsURational() or restored.IsVRational())
+        self.assertEqual((restored.UDegree(), restored.VDegree()), (2, 2))
+
+        def derivatives(surface, u, v):
+            point = ocp.gp_Pnt()
+            vectors = [ocp.gp_Vec() for _ in range(5)]
+            surface.D2(u, v, point, *vectors)
+            return point, *vectors
+
+        for step in range(21):
+            t = step / 20
+            point, du, _, duu, _, duv = derivatives(restored, 1, t)
+            target, _, dv, _, dvv, duv_ref = derivatives(guide, 1 - t, 0)
+            self.assertLess(point.Distance(target), 1e-10)
+            self.assertLess(du.Subtracted(dv.Multiplied(strength)).Magnitude(), 1e-9)
+            self.assertLess(duu.Subtracted(dvv.Multiplied(strength ** 2)).Magnitude(), 1e-8)
+            self.assertLess(duv.Added(duv_ref.Multiplied(strength)).Magnitude(), 1e-8)
+            self.assertLess(restored.Value(0, t).Distance(moving.Value(0, t)), 1e-10)
+
     def test_blend_surface_boundaries_keeps_both_positions_and_tangents_in_3dm(self):
         def grid(coordinates, counts, degrees):
             points = [{"geometry": {"kind": "point", "point": p(*xyz)}} for xyz in coordinates]
