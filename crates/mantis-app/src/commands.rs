@@ -108,6 +108,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Place a horizontal or vertical CPlane dimension. Pick three points or enter XYZ coordinates. Continue adds chained dimensions. Baseline measures several points from one datum.",
     },
     CommandSpec {
+        name: "DimRotated",
+        component: "linear_dimension",
+        example: "DimRotated 30 0 0 0 4 2 0 -1 5 0",
+        help: "Place a linear dimension at an angle from the CPlane X axis. Enter degrees or pick two points for the direction.",
+    },
+    CommandSpec {
         name: "DimOrdinate",
         component: "ordinate_dimension",
         example: "DimOrdinate X -4 3 0 -3 7 0",
@@ -1281,6 +1287,15 @@ impl CommandPalette {
                             message,
                         })
                 }
+                Ok((spec, options)) if spec.name == "DimRotated" && options.len() <= 1 => options
+                    .first()
+                    .map(|angle| rotated_dimension_angle(angle))
+                    .transpose()
+                    .and_then(|angle| viewport.start_rotated_dimension(doc.editable(), angle))
+                    .map(|message| CommandResult {
+                        selection: selection.clone(),
+                        message,
+                    }),
                 Ok((spec, options))
                     if spec.name == "DimOrdinate" && ordinate_axis(&options).1.is_empty() =>
                 {
@@ -3480,6 +3495,15 @@ fn execute_ordinate_dimension(
     })
 }
 
+fn rotated_dimension_angle(value: &str) -> Result<f64, String> {
+    value
+        .parse::<f64>()
+        .ok()
+        .filter(|angle| angle.is_finite())
+        .map(|angle| angle.rem_euclid(360.0))
+        .ok_or_else(|| "Enter a finite rotation angle in degrees.".into())
+}
+
 fn execute_linear_dimension(
     doc: &mut Document,
     command: &str,
@@ -3489,10 +3513,18 @@ fn execute_linear_dimension(
 ) -> Result<CommandResult, String> {
     use mantis_graph::{AlignedDimension, DimensionAxis};
     use mantis_kernel::{Plane, Vec3};
-    let (axis, sequence, args) = if command == "Dim" {
-        linear_dimension_options(args)
-    } else {
-        (None, None, args)
+    let mut plane = plane.unwrap_or_else(Plane::world_xy);
+    let (axis, sequence, args) = match command {
+        "Dim" => linear_dimension_options(args),
+        "DimRotated" => {
+            let (angle, coordinates) = args.split_first().ok_or(
+                "Enter rotation degrees followed by the two measured points and line position.",
+            )?;
+            let degrees = rotated_dimension_angle(angle)?;
+            plane = plane.rotated_about(plane.origin, plane.normal(), degrees.to_radians());
+            (Some(DimensionAxis::Horizontal), None, coordinates)
+        }
+        _ => (None, None, args),
     };
     let coordinates = args
         .iter()
@@ -3513,7 +3545,6 @@ fn execute_linear_dimension(
         Vec3::new(*bx, *by, *bz),
         Vec3::new(*px, *py, *pz),
     ];
-    let plane = plane.unwrap_or_else(Plane::world_xy);
     if let Some(sequence) = sequence {
         let axis =
             axis.unwrap_or_else(|| DimensionAxis::for_placement(start, end, placement, plane));
@@ -3529,7 +3560,7 @@ fn execute_linear_dimension(
     }
 
     let mut recipe = Recipe::default();
-    let id = if command == "Dim" {
+    let id = if matches!(command, "Dim" | "DimRotated") {
         let axis =
             axis.unwrap_or_else(|| DimensionAxis::for_placement(start, end, placement, plane));
         AlignedDimension::in_plane(start, end, placement, plane, axis)?;
@@ -3842,7 +3873,7 @@ fn execute_with_context(
     if matches!(spec.name, "DimRadius" | "DimDiameter") {
         return execute_radial_dimension(doc, selection, &args, spec.name == "DimDiameter", layer);
     }
-    if matches!(spec.name, "Dim" | "DimAligned") {
+    if matches!(spec.name, "Dim" | "DimAligned" | "DimRotated") {
         return execute_linear_dimension(doc, spec.name, &args, construction_plane, layer);
     }
     if spec.name == "DimOrdinate" {
@@ -6163,6 +6194,36 @@ mod tests {
         );
         document.undo_pending().unwrap();
         assert!(document.graph.nodes.is_empty());
+    }
+
+    #[test]
+    fn rotated_dimension_measures_along_a_turned_construction_plane_axis() {
+        let mut document = doc();
+        let empty = BTreeSet::new();
+        let plane = Plane {
+            origin: Vec3::new(1.0, 2.0, 3.0),
+            x_axis: Vec3::Y,
+            y_axis: Vec3::Z,
+        };
+        let selection = execute_viewport_command(
+            &mut document,
+            &empty,
+            "DimRotated 90 10 2 3 11 5 7 12 0 4",
+            plane,
+            None,
+        )
+        .unwrap()
+        .selection;
+        let Value::AlignedDimension(result) = first(&mut document, &selection) else {
+            panic!("expected a rotated editable dimension");
+        };
+        assert!((result.length() - 4.0).abs() < 1e-9);
+        let [start, end] = result.extension_ends();
+        assert!(start.distance(Vec3::new(1.0, 0.0, 3.0)) < 1e-9);
+        assert!(end.distance(Vec3::new(1.0, 0.0, 7.0)) < 1e-9);
+        let before = document.graph.clone();
+        assert!(execute(&mut document, &empty, "DimRotated NaN 0 0 0 3 4 0 0 2 0").is_err());
+        assert_eq!(document.graph, before);
     }
 
     #[test]
