@@ -22,36 +22,14 @@ fn bounding_geometry(
     plane: mantis_kernel::Plane,
     curves: bool,
 ) -> Result<Value, String> {
-    use mantis_kernel::{BBox, Curve, Mat4, Mesh, Plane, Vec3};
+    use mantis_kernel::{Curve, Mesh, Plane};
 
-    let x = plane.x_axis.normalized();
-    let normal = x.cross(plane.y_axis).normalized();
-    if !plane.origin.is_finite() || !normal.is_finite() || normal == Vec3::ZERO {
-        return Err("BoundingBox needs a finite coordinate plane.".into());
-    }
-    let y = normal.cross(x);
-    let to_local = Mat4([
-        [x.x, y.x, normal.x, 0.0],
-        [x.y, y.y, normal.y, 0.0],
-        [x.z, y.z, normal.z, 0.0],
-        [
-            -plane.origin.dot(x),
-            -plane.origin.dot(y),
-            -plane.origin.dot(normal),
-            1.0,
-        ],
-    ]);
-    let coordinates = (plane != Plane::world_xy()).then_some(&to_local);
-    let bounds = geometry.iter().try_fold(BBox::EMPTY, |bounds, value| {
-        value
-            .geometry_bounds(coordinates)
-            .map(|object| bounds.union(object))
-    })?;
+    let (bounds, plane) = crate::bounds_in_plane(geometry, plane)?;
+    let x = plane.x_axis;
+    let y = plane.y_axis;
+    let normal = plane.normal();
     let extent = bounds.max - bounds.min;
-    if bounds.is_empty() || !extent.length().is_finite() {
-        return Err("BoundingBox needs geometry with finite bounds.".into());
-    }
-    let origin = plane.origin + x * bounds.min.x + y * bounds.min.y + normal * bounds.min.z;
+    let origin = plane.point_at_3(bounds.min.x, bounds.min.y, bounds.min.z);
     let scale = [
         bounds.min.x,
         bounds.min.y,
