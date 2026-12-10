@@ -310,10 +310,72 @@ pub fn deform_with_cage(mesh: &Mesh, bounds: BBox, controls: [Vec3; 8]) -> Resul
     )
 }
 
+/// Move a captive's bounding-box center with the cage and align its axes with
+/// the orthonormal frame of the local cage deformation.
+pub fn rigid_cage_transform(
+    object: BBox,
+    bounds: BBox,
+    controls: [Vec3; 8],
+) -> Result<Mat4, String> {
+    if object.is_empty() || !object.min.is_finite() || !object.max.is_finite() {
+        return Err("Rigid CageEdit needs finite object bounds.".into());
+    }
+    let cage = Cage::new(bounds, controls)?;
+    let center = object.min.lerp(object.max, 0.5);
+    let u = cage.x(center);
+    let v = (center.y - cage.min.y) / cage.size.y;
+    let w = (center.z - cage.min.z) / cage.size.z;
+    let [a, b, c, d, e, f, g, h] = cage.displacement;
+    let dx = (b - a).lerp(d - c, v).lerp((f - e).lerp(h - g, v), w);
+    let dy = (c - a).lerp(d - b, u).lerp((g - e).lerp(h - f, u), w);
+    let x = (Vec3::X + dx / cage.size.x).normalized();
+    let y_guide = (Vec3::Y + dy / cage.size.y).normalized();
+    let z = x.cross(y_guide).normalized();
+    if !z.is_finite() || z == Vec3::ZERO {
+        return Err("Rigid CageEdit needs independent local cage directions.".into());
+    }
+    let mut transform = Mat4::identity();
+    for (column, axis) in transform.0.iter_mut().zip([x, z.cross(x), z]) {
+        *column = [axis.x, axis.y, axis.z, 0.0];
+    }
+    let shift = cage.mapped(center)? - transform.transform_vector(center);
+    if !shift.is_finite() {
+        return Err("CageEdit exceeds the supported coordinate range.".into());
+    }
+    transform.0[3] = [shift.x, shift.y, shift.z, 1.0];
+    Ok(transform)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{solid::check_mesh_topology, Plane};
+
+    #[test]
+    fn rigid_cage_motion_follows_local_rotation_and_keeps_distances() {
+        let bounds = BBox {
+            min: Vec3::ZERO,
+            max: Vec3::new(2.0, 2.0, 2.0),
+        };
+        let corners = cage_corners(bounds);
+        let rotation = Mat4::rotation_axis(Vec3::ZERO, Vec3::Z, std::f64::consts::FRAC_PI_2);
+        let rotated = corners.map(|point| rotation.transform_point(point));
+        let transform = rigid_cage_transform(bounds, bounds, rotated).unwrap();
+        for (point, expected) in corners.into_iter().zip(rotated) {
+            assert!(transform.transform_point(point).distance(expected) < 1e-9);
+        }
+
+        let mut controls = corners;
+        controls[7] = controls[7] + Vec3::Z;
+        let transform = rigid_cage_transform(bounds, bounds, controls).unwrap();
+        let center = transform.transform_point(bounds.center());
+        assert!(center.distance(Vec3::new(1.0, 1.0, 1.125)) < 1e-9);
+        let distance = transform
+            .transform_point(bounds.min)
+            .distance(transform.transform_point(bounds.max));
+        assert!((distance - bounds.diagonal()).abs() < 1e-9);
+        assert!((transform.linear_determinant() - 1.0).abs() < 1e-9);
+    }
 
     #[test]
     fn a_moved_box_corner_deforms_the_top_surface_and_preserves_mesh_closure() {
