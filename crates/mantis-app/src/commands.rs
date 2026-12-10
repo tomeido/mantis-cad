@@ -81,6 +81,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Select a circle or circular arc. Enter or pick the radius label position.",
     },
     CommandSpec {
+        name: "DimAngle",
+        component: "angular_dimension",
+        example: "DimAngle Points 0 0 0 3 0 0 0 3 0 4 4 0",
+        help: "Measure a selected circular arc or place an angular dimension from an apex and two ray points.",
+    },
+    CommandSpec {
         name: "DimDiameter",
         component: "radial_dimension",
         example: "DimDiameter 5 3 0",
@@ -1161,6 +1167,22 @@ impl CommandPalette {
         if run && self.open {
             let result = match parse(&self.input) {
                 Ok((spec, options))
+                    if spec.name == "DimAngle" && strip_angle_points(&options).1.is_empty() =>
+                {
+                    let (points, _) = strip_angle_points(&options);
+                    let arc = if points {
+                        None
+                    } else {
+                        angular_arc_source(doc, selection).ok()
+                    };
+                    viewport
+                        .start_angular_dimension(doc.editable(), arc)
+                        .map(|message| CommandResult {
+                            selection: selection.clone(),
+                            message,
+                        })
+                }
+                Ok((spec, options))
                     if spec.name == "Dim" && dimension_axis(&options).1.is_empty() =>
                 {
                     viewport
@@ -1671,7 +1693,8 @@ pub fn visible_dxf(
             SceneGeom::Mesh(_)
             | SceneGeom::AnnotationDot(_)
             | SceneGeom::AlignedDimension(_)
-            | SceneGeom::RadialDimension(_) => {
+            | SceneGeom::RadialDimension(_)
+            | SceneGeom::AngularDimension(_) => {
                 omitted += 1;
                 continue;
             }
@@ -2656,6 +2679,79 @@ fn execute_radial_dimension(
     })
 }
 
+fn strip_angle_points<'a>(args: &'a [&'a str]) -> (bool, &'a [&'a str]) {
+    match args {
+        [option, tail @ ..] if option.eq_ignore_ascii_case("points") => (true, tail),
+        _ => (false, args),
+    }
+}
+
+fn angular_arc_source(
+    doc: &mut Document,
+    selection: &BTreeSet<NodeId>,
+) -> Result<(NodeId, std::sync::Arc<mantis_kernel::Curve>), String> {
+    let (source, curve) = radial_source(doc, selection)
+        .map_err(|_| "Select one circular arc or use DimAngle Points.")?;
+    if !matches!(curve.as_ref(), mantis_kernel::Curve::Arc { .. }) {
+        return Err("Select one circular arc or use DimAngle Points.".into());
+    }
+    Ok((source, curve))
+}
+
+fn execute_angular_dimension(
+    doc: &mut Document,
+    selection: &BTreeSet<NodeId>,
+    args: &[&str],
+    layer: Option<NodeId>,
+) -> Result<CommandResult, String> {
+    use mantis_graph::AngularDimension;
+    use mantis_kernel::Vec3;
+    let (points, args) = strip_angle_points(args);
+    let coordinates = args
+        .iter()
+        .map(|coordinate| {
+            coordinate
+                .parse::<f64>()
+                .ok()
+                .filter(|value| value.abs() <= 1e9)
+                .ok_or("Dimension coordinates must be finite and within ±1,000,000,000.")
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut recipe = Recipe::default();
+    let id = match coordinates.as_slice() {
+        [x, y, z] if !points => {
+            let (source, curve) = angular_arc_source(doc, selection)?;
+            AngularDimension::from_arc(&curve, Vec3::new(*x, *y, *z))?;
+            let id = recipe.add("angular_dimension_arc");
+            recipe.wire(source, id, 0);
+            recipe.vector(id, 1, &coordinates, "Dimension arc");
+            id
+        }
+        [ax, ay, az, bx, by, bz, cx, cy, cz, px, py, pz] => {
+            AngularDimension::new(Vec3::new(*ax, *ay, *az), Vec3::new(*bx, *by, *bz), Vec3::new(*cx, *cy, *cz), Vec3::new(*px, *py, *pz))?;
+            let id = recipe.add("angular_dimension");
+            for (port, (point, label)) in coordinates.chunks_exact(3).zip(["Apex", "First ray", "Second ray", "Dimension arc"]).enumerate() {
+                recipe.vector(id, port as u16, point, label);
+            }
+            id
+        }
+        _ => return Err("Use DimAngle with a selected arc and label XYZ, or DimAngle Points with apex, two ray points, and placement XYZ.".into()),
+    };
+    if let Some(layer) = layer {
+        recipe.param(
+            id,
+            crate::viewport::layers::LAYER_MEMBERSHIP,
+            ParamValue::Text(layer.to_hex()),
+        );
+    }
+    recipe.layout(doc);
+    doc.apply_ops(recipe.ops)?;
+    Ok(CommandResult {
+        selection: BTreeSet::from([id]),
+        message: "Placed angular dimension.".into(),
+    })
+}
+
 fn dimension_axis<'a>(args: &'a [&'a str]) -> (Option<mantis_graph::DimensionAxis>, &'a [&'a str]) {
     use mantis_graph::DimensionAxis;
     match args {
@@ -2776,6 +2872,9 @@ fn execute_with_context(
     }
     if matches!(spec.name, "Dim" | "DimAligned") {
         return execute_linear_dimension(doc, spec.name, &args, construction_plane, layer);
+    }
+    if spec.name == "DimAngle" {
+        return execute_angular_dimension(doc, selection, &args, layer);
     }
     if matches!(spec.name, "Block" | "Insert") {
         return execute_named_block(doc, selection, spec.name, &args, layer);
@@ -4839,6 +4938,37 @@ mod tests {
         document.undo_pending().unwrap();
         assert_eq!(length(first(&mut document, &diameter)), 6.0);
         assert!(document.graph.nodes[&node].preview());
+    }
+
+    #[test]
+    fn angular_dimension_creates_one_edit_and_accepts_points_or_arc() {
+        let mut document = doc();
+        let empty = BTreeSet::new();
+        assert!(execute(
+            &mut document,
+            &empty,
+            "DimAngle Points 0 0 0 1 0 0 2 0 0 0 3 0"
+        )
+        .is_err());
+        assert!(document.graph.nodes.is_empty());
+        let points = run(
+            &mut document,
+            &empty,
+            "DimAngle Points 0 0 0 3 0 0 0 3 0 -4 -4 0",
+        );
+        let Value::AngularDimension(dimension) = first(&mut document, &points) else {
+            panic!("expected points dimension");
+        };
+        assert!((dimension.radians().to_degrees() - 270.0).abs() < 1e-10);
+        document.undo_pending().unwrap();
+        assert!(document.graph.nodes.is_empty());
+        let arc = run(&mut document, &empty, "Arc 5 0 120");
+        let id = run(&mut document, &arc, "DimAngle 8 2 0");
+        let Value::AngularDimension(dimension) = first(&mut document, &id) else {
+            panic!("expected associative angle dimension");
+        };
+        assert!((dimension.radians().to_degrees() - 120.0).abs() < 1e-10);
+        assert!(document.graph.nodes[arc.first().unwrap()].preview());
     }
 
     #[test]

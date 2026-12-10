@@ -433,6 +433,7 @@ pub enum SceneGeom {
     AnnotationDot(mantis_graph::AnnotationDot),
     AlignedDimension(mantis_graph::AlignedDimension),
     RadialDimension(mantis_graph::RadialDimension),
+    AngularDimension(mantis_graph::AngularDimension),
 }
 
 impl SceneGeom {
@@ -444,6 +445,7 @@ impl SceneGeom {
             Self::AnnotationDot(dot) => BBox::from_points([&dot.anchor]),
             Self::AlignedDimension(dimension) => dimension.bounds(),
             Self::RadialDimension(dimension) => dimension.bounds(),
+            Self::AngularDimension(dimension) => dimension.bounds(),
         }
     }
 }
@@ -603,7 +605,8 @@ pub fn pick_scene(
             }
             SceneGeom::AnnotationDot(_)
             | SceneGeom::AlignedDimension(_)
-            | SceneGeom::RadialDimension(_) => {}
+            | SceneGeom::RadialDimension(_)
+            | SceneGeom::AngularDimension(_) => {}
             SceneGeom::Curve(curve) => {
                 let mut points = viewport_curve_points(curve);
                 if curve.is_closed() {
@@ -818,6 +821,11 @@ fn collect_value(node: NodeId, locked: bool, v: &Value, items: &mut Vec<SceneIte
             geom: SceneGeom::RadialDimension(*dimension),
             locked,
         }),
+        Value::AngularDimension(dimension) => items.push(SceneItem {
+            node,
+            geom: SceneGeom::AngularDimension(*dimension),
+            locked,
+        }),
         Value::List(l) if depth < 8 => {
             for e in l {
                 collect_value(node, locked, e, items, depth + 1);
@@ -844,6 +852,7 @@ pub fn scene_byte_size(items: &[SceneItem]) -> usize {
             SceneGeom::AnnotationDot(dot) => 24 + dot.text.len(),
             SceneGeom::AlignedDimension(_) => 72,
             SceneGeom::RadialDimension(_) => 73,
+            SceneGeom::AngularDimension(_) => 96,
         })
         .sum()
 }
@@ -1078,6 +1087,9 @@ fn build_batches(
                 stats.bbox = stats.bbox.union(dimension.bounds())
             }
             SceneGeom::RadialDimension(dimension) => {
+                stats.bbox = stats.bbox.union(dimension.bounds())
+            }
+            SceneGeom::AngularDimension(dimension) => {
                 stats.bbox = stats.bbox.union(dimension.bounds())
             }
         }
@@ -1849,6 +1861,7 @@ impl ViewportPanel {
                 SceneGeom::Point(point) => !point.is_finite(),
                 SceneGeom::AnnotationDot(dot) => !dot.anchor.is_finite(),
                 SceneGeom::RadialDimension(dimension) => !dimension.is_valid(),
+                SceneGeom::AngularDimension(dimension) => !dimension.arc().has_valid_structure(),
                 SceneGeom::AlignedDimension(dimension) => !dimension.is_valid(),
                 SceneGeom::Curve(curve) => !curve.has_valid_structure(),
                 SceneGeom::Mesh(mesh) => mantis_kernel::solid::check_mesh_topology(mesh, 1e-7)
@@ -2731,6 +2744,24 @@ impl ViewportPanel {
         self.cancel_drawing();
         self.drawing
             .prepare_radial_dimension(source, curve, diameter);
+    }
+
+    pub(crate) fn start_angular_dimension(
+        &mut self,
+        editable: bool,
+        arc: Option<(NodeId, Arc<Curve>)>,
+    ) -> Result<String, String> {
+        if !editable {
+            return Err("History is read-only; return to the latest block first.".into());
+        }
+        self.cancel_drawing();
+        let message = if arc.is_some() {
+            "Pick the dimension arc location."
+        } else {
+            "Pick the angle apex."
+        };
+        self.drawing.prepare_angular_dimension(arc);
+        Ok(message.into())
     }
 
     pub fn cancel_drawing(&mut self) {

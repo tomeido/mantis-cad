@@ -213,6 +213,48 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         Arc::new(FnComponent {
+            type_name: "angular_dimension",
+            label: "Angular Dimension",
+            category: "Params",
+            inputs: || {
+                vec![
+                    PortSpec::item("apex", ValueKind::Vector),
+                    PortSpec::item("first point", ValueKind::Vector),
+                    PortSpec::item("second point", ValueKind::Vector),
+                    PortSpec::item("placement", ValueKind::Vector),
+                ]
+            },
+            outputs: || vec![PortSpec::item("dimension", ValueKind::AngularDimension)],
+            eval: |inputs, _| {
+                let apex = util::vector(inputs, 0, "apex")?;
+                let first = util::vector(inputs, 1, "first point")?;
+                let second = util::vector(inputs, 2, "second point")?;
+                let placement = util::vector(inputs, 3, "placement")?;
+                Ok(vec![Value::AngularDimension(crate::AngularDimension::new(
+                    apex, first, second, placement,
+                )?)])
+            },
+        }),
+        Arc::new(FnComponent {
+            type_name: "angular_dimension_arc",
+            label: "Arc Angle Dimension",
+            category: "Params",
+            inputs: || {
+                vec![
+                    PortSpec::item("arc", ValueKind::Curve),
+                    PortSpec::item("placement", ValueKind::Vector),
+                ]
+            },
+            outputs: || vec![PortSpec::item("dimension", ValueKind::AngularDimension)],
+            eval: |inputs, _| {
+                let arc = util::curve(inputs, 0, "arc")?;
+                let placement = util::vector(inputs, 1, "placement")?;
+                Ok(vec![Value::AngularDimension(
+                    crate::AngularDimension::from_arc(&arc, placement)?,
+                )])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "pi_const",
             label: "Pi",
             category: "Params",

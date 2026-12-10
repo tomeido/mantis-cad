@@ -1,5 +1,5 @@
 use super::{clip_segment_depth, screen_segment_hit, SceneGeom, SceneItem, ViewportProjection};
-use mantis_graph::{AlignedDimension, NodeId, RadialDimension};
+use mantis_graph::{AlignedDimension, AngularDimension, NodeId, RadialDimension};
 use mantis_kernel::Vec3;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -36,6 +36,15 @@ fn label(
             (
                 projection.point(dimension.label)?,
                 format!("{prefix}{:.3}", dimension.length()),
+            )
+        }
+        SceneGeom::AngularDimension(dimension) => {
+            let center = projection.point(dimension.apex)?;
+            let anchor = projection.point(dimension.label())?;
+            let offset = (anchor - center).normalized() * 16.0;
+            (
+                anchor + offset,
+                format!("{:.3}°", dimension.radians().to_degrees()),
             )
         }
         _ => return None,
@@ -97,6 +106,25 @@ pub(super) fn paint_radial_dimension(
     }
 }
 
+pub(super) fn paint_angular_dimension(
+    dimension: AngularDimension,
+    projection: &ViewportProjection,
+    painter: &egui::Painter,
+    color: egui::Color32,
+) {
+    paint_strokes(dimension.segments(), projection, painter, color);
+    let arc = dimension.arc();
+    for [tip, direction] in [[0.0, 0.12], [1.0, 0.88]] {
+        let (Some(tip), Some(direction)) = (
+            projection.point(arc.point_at(tip)),
+            projection.point(arc.point_at(direction)),
+        ) else {
+            continue;
+        };
+        paint_arrow(painter, tip, direction, color);
+    }
+}
+
 fn paint_strokes(
     segments: impl IntoIterator<Item = [Vec3; 2]>,
     projection: &ViewportProjection,
@@ -150,6 +178,7 @@ pub(super) fn pick(
             let picked = match item.geom {
                 SceneGeom::AlignedDimension(dimension) => dimension.segments().into_iter().any(hit),
                 SceneGeom::RadialDimension(dimension) => dimension.segments().into_iter().any(hit),
+                SceneGeom::AngularDimension(dimension) => dimension.segments().any(hit),
                 _ => false,
             };
             picked.then_some(item.node)
@@ -167,7 +196,9 @@ pub(super) fn paint(
             egui::Color32::from_rgb(232, 150, 60)
         } else if matches!(
             item.geom,
-            SceneGeom::AlignedDimension(_) | SceneGeom::RadialDimension(_)
+            SceneGeom::AlignedDimension(_)
+                | SceneGeom::RadialDimension(_)
+                | SceneGeom::AngularDimension(_)
         ) {
             egui::Color32::from_rgb(174, 205, 255)
         } else {
@@ -179,6 +210,9 @@ pub(super) fn paint(
             }
             SceneGeom::RadialDimension(dimension) => {
                 paint_radial_dimension(dimension, projection, painter, border)
+            }
+            SceneGeom::AngularDimension(dimension) => {
+                paint_angular_dimension(dimension, projection, painter, border)
             }
             _ => {}
         }
