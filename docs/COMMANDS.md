@@ -307,6 +307,8 @@ MantisCAD 도면에는 표시 방식과 좌표가 함께 저장됩니다. DXF로
 수정 구름을 그립니다. 원호 각도는 90도부터 180도까지 지정할 수 있습니다.
 닫힌 곡선에서는 원호가 바깥으로 불어나고, `Flip`을 붙이면 방향이 뒤집힙니다.
 원의 반지름처럼 원본 곡선의 치수를 변경하면 수정 구름도 갱신됩니다.
+`RevCloud Curve Length 2 Angle 120`은 현의 목표 길이 2에 맞춰 원호 수를
+계산합니다. 원본 길이나 목표 길이를 바꾸면 원호 수를 다시 계산합니다.
 [Rhino 수정 구름 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/revcloud.htm)
 
 `DimAngle Points`는 꼭짓점, 두 방향을 정하는 점, 치수 원호 위치를 차례로 지정합니다.

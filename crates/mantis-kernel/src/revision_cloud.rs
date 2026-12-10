@@ -102,6 +102,34 @@ pub fn revision_cloud(
     )?))
 }
 
+/// Redistribute the cloud over the source using a target chord length.
+pub fn revision_cloud_by_chord_length(
+    curve: &Curve,
+    target: f64,
+    degrees: f64,
+    flipped: bool,
+    reference: Plane,
+) -> Result<Curve, String> {
+    if !target.is_finite() || target <= 0.0 {
+        return Err("RevCloud needs a finite positive chord length.".into());
+    }
+    if !curve.has_valid_structure() {
+        return Err("RevCloud needs a nondegenerate source curve.".into());
+    }
+    let length = curve.length();
+    if !length.is_finite() || length <= 0.0 {
+        return Err("RevCloud needs a finite positive source curve length.".into());
+    }
+    let minimum = if curve.is_closed() { 3.0 } else { 2.0 };
+    let divisions = (length / target).ceil().max(minimum);
+    if divisions > MAX_POLYCURVE_SEGMENTS as f64 {
+        return Err(format!(
+            "This chord length needs more than {MAX_POLYCURVE_SEGMENTS} segments. Increase the chord length."
+        ));
+    }
+    revision_cloud(curve, divisions as usize, degrees, flipped, reference)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,6 +161,25 @@ mod tests {
         let reversed = circle.reversed().unwrap();
         let cloud = revision_cloud(&reversed, 8, 120.0, false, plane).unwrap();
         assert!(cloud.point_at(1.0 / 16.0).length() > 5.0);
+    }
+
+    #[test]
+    fn target_chord_length_sets_the_division_count() {
+        let plane = Plane::world_xy();
+        let source = Curve::Circle { plane, radius: 5.0 };
+        let Curve::PolyCurve(cloud) =
+            revision_cloud_by_chord_length(&source, 2.0, 120.0, false, plane).unwrap()
+        else {
+            panic!("expected a revision cloud");
+        };
+        assert!(cloud.is_closed());
+        assert_eq!(cloud.segments().len(), 16);
+        assert!(cloud.segments().iter().all(|arc| {
+            let chord = arc.point_at(0.0).distance(arc.point_at(1.0));
+            chord > 1.9 && chord <= 2.0
+        }));
+        assert!(revision_cloud_by_chord_length(&source, 0.0, 120.0, false, plane).is_err());
+        assert!(revision_cloud_by_chord_length(&source, 0.0001, 120.0, false, plane).is_err());
     }
 
     #[test]

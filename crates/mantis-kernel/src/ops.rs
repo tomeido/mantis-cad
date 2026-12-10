@@ -18,7 +18,9 @@ pub use curve_boolean::{curve_boolean, CurveRegionOp};
 pub use regions::{
     planar_cross_hatch_lines, planar_hatch_lines, planar_hatch_solid, planar_regions,
 };
-pub use revision_cloud::{revision_cloud, MAX_REVISION_CLOUD_SEGMENTS};
+pub use revision_cloud::{
+    revision_cloud, revision_cloud_by_chord_length, MAX_REVISION_CLOUD_SEGMENTS,
+};
 
 pub(crate) fn points_are_planar(points: &[Vec3]) -> bool {
     let Some(&origin) = points.first() else {

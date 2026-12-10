@@ -579,7 +579,7 @@ const COMMANDS: &[CommandSpec] = &[
         name: "RevCloud",
         component: "curve_revision_cloud",
         example: "RevCloud Curve Divide 12 Angle 120",
-        help: "Draw circular revision-cloud arcs along a selected planar curve. Set the division count and arc angle, or use Flip to reverse the bulge.",
+        help: "Draw circular revision-cloud arcs along a selected planar curve. Use Divide for a segment count or Length for a target chord, set the arc angle, and use Flip to reverse the bulge.",
     },
     CommandSpec {
         name: "Hatch",
@@ -4027,6 +4027,11 @@ struct CommandPlanes {
     view: Option<crate::viewport::DrawingView>,
 }
 
+enum RevisionCloudSpacing {
+    Divisions(usize),
+    ChordLength(f64),
+}
+
 fn execute_revision_cloud(
     doc: &mut Document,
     selection: &BTreeSet<NodeId>,
@@ -4038,17 +4043,34 @@ fn execute_revision_cloud(
         [mode, rest @ ..] if mode.eq_ignore_ascii_case("curve") => rest,
         _ => args,
     };
-    let usage = "Use RevCloud Curve [Divide count] [Angle degrees] [Flip].";
-    let mut count = None;
+    let usage = "Use RevCloud Curve [Divide count | Length chord] [Angle degrees] [Flip].";
+    let mut spacing = None;
     let mut angle = None;
     let mut flipped = false;
     while let Some((option, rest)) = args.split_first() {
         args = rest;
         if option.eq_ignore_ascii_case("flip") && !flipped {
             flipped = true;
-        } else if option.eq_ignore_ascii_case("divide") && count.is_none() {
+        } else if option.eq_ignore_ascii_case("divide") && spacing.is_none() {
             let (value, rest) = args.split_first().ok_or(usage)?;
-            count = Some(value.parse::<usize>().map_err(|_| usage)?);
+            let count = value.parse::<usize>().map_err(|_| usage)?;
+            if !(2..=mantis_kernel::ops::MAX_REVISION_CLOUD_SEGMENTS).contains(&count) {
+                return Err(format!(
+                    "RevCloud needs 2 to {} divisions.",
+                    mantis_kernel::ops::MAX_REVISION_CLOUD_SEGMENTS
+                ));
+            }
+            spacing = Some(RevisionCloudSpacing::Divisions(count));
+            args = rest;
+        } else if option.eq_ignore_ascii_case("length") && spacing.is_none() {
+            let (value, rest) = args.split_first().ok_or(usage)?;
+            let chord = value.parse::<f64>().map_err(|_| usage)?;
+            if !chord.is_finite() || chord <= 0.0 || chord > 1e9 {
+                return Err(
+                    "RevCloud needs a positive chord length no greater than 1,000,000,000.".into(),
+                );
+            }
+            spacing = Some(RevisionCloudSpacing::ChordLength(chord));
             args = rest;
         } else if option.eq_ignore_ascii_case("angle") && angle.is_none() {
             let (value, rest) = args.split_first().ok_or(usage)?;
@@ -4071,21 +4093,21 @@ fn execute_revision_cloud(
                     .is_some_and(|node| node.preview())
         })
         .ok_or("Select one visible planar curve for RevCloud.")?;
-    let count = count.unwrap_or(12);
     let angle = angle.unwrap_or(120.0);
-    if !(2..=mantis_kernel::ops::MAX_REVISION_CLOUD_SEGMENTS).contains(&count) {
-        return Err(format!(
-            "RevCloud needs 2 to {} divisions.",
-            mantis_kernel::ops::MAX_REVISION_CLOUD_SEGMENTS
-        ));
-    }
     if !(90.0..=180.0).contains(&angle) {
         return Err("RevCloud angle must be from 90 to 180 degrees.".into());
     }
     let mut recipe = Recipe::default();
     let cloud = recipe.add("curve_revision_cloud");
     recipe.wire(source, cloud, 0);
-    recipe.number(cloud, 1, count as f64, "Cloud divisions");
+    match spacing.unwrap_or(RevisionCloudSpacing::Divisions(12)) {
+        RevisionCloudSpacing::Divisions(count) => {
+            recipe.number(cloud, 1, count as f64, "Cloud divisions");
+        }
+        RevisionCloudSpacing::ChordLength(chord) => {
+            recipe.number(cloud, 5, chord, "Cloud chord length");
+        }
+    }
     recipe.number(cloud, 2, angle, "Cloud arc angle");
     let flip = recipe.add("bool_toggle");
     recipe.param(flip, "value", ParamValue::Bool(flipped));
@@ -4101,7 +4123,14 @@ fn execute_revision_cloud(
             ParamValue::Text(layer.to_hex()),
         );
     }
-    recipe.evaluate(doc, "RevCloud")?;
+    let (_, evaluated) = recipe.evaluate(doc, "RevCloud")?;
+    let Some([Value::Curve(curve)]) = evaluated.outputs.get(&cloud).map(Vec::as_slice) else {
+        return Err("RevCloud did not return a curve.".into());
+    };
+    let mantis_kernel::Curve::PolyCurve(polycurve) = curve.as_ref() else {
+        return Err("RevCloud did not return a polycurve.".into());
+    };
+    let count = polycurve.segments().len();
     recipe.layout(doc);
     doc.apply_ops(recipe.ops)?;
     Ok(CommandResult {
@@ -7284,6 +7313,46 @@ mod tests {
         let original = d.graph.clone();
         assert!(execute(&mut d, &BTreeSet::new(), "InterpCrv 1 1 1 1 1 1").is_err());
         assert_eq!(d.graph, original);
+    }
+
+    #[test]
+    fn revision_cloud_target_chord_recalculates_the_arc_count() {
+        let mut document = doc();
+        let source = run(&mut document, &BTreeSet::new(), "Circle 5");
+        let before = document.graph.clone();
+        assert!(execute(&mut document, &source, "RevCloud Curve Divide 8 Length 2").is_err());
+        assert!(execute(&mut document, &source, "RevCloud Curve Length 0").is_err());
+        assert_eq!(document.graph, before);
+        let selected = run(&mut document, &source, "RevCloud Curve Length 2 Angle 120");
+        let count = |doc: &mut Document| {
+            let Value::Curve(value) = first(doc, &selected) else {
+                panic!("expected a cloud");
+            };
+            let mantis_kernel::Curve::PolyCurve(poly) = value.as_ref() else {
+                panic!("expected a polycurve");
+            };
+            poly.segments().len()
+        };
+        assert_eq!(count(&mut document), 16);
+        let cloud = *selected.first().unwrap();
+        let target = document
+            .graph
+            .edges
+            .iter()
+            .find(|edge| edge.to == (cloud, 5))
+            .unwrap()
+            .from
+            .0;
+        document
+            .apply_ops(vec![GraphOp::SetParam {
+                id: target,
+                key: "value".into(),
+                value: ParamValue::Number(4.0),
+            }])
+            .unwrap();
+        assert_eq!(count(&mut document), 8);
+        document.undo_pending().unwrap();
+        assert_eq!(count(&mut document), 16);
     }
 
     #[test]
