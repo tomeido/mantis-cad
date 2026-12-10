@@ -239,8 +239,13 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
                 } else {
                     crate::DimensionAxis::Horizontal
                 };
+                let absolute = params
+                    .get("absolute")
+                    .and_then(ParamValue::as_bool)
+                    .unwrap_or(false);
                 Ok(vec![Value::OrdinateDimension(
-                    crate::OrdinateDimension::new(plane, axis, feature, placement)?,
+                    crate::OrdinateDimension::new(plane, axis, feature, placement)?
+                        .with_absolute_label(absolute),
                 )])
             },
         }),

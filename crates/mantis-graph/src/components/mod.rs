@@ -210,12 +210,20 @@ impl Component for FnComponent {
                     "Use first-angle orthographic placement",
                 ),
             ],
-            "ordinate_dimension" => vec![ParamSpec::new(
-                "vertical",
-                ParamKind::Bool,
-                Some(ParamValue::Bool(false)),
-                "Measure on the construction plane Y axis",
-            )],
+            "ordinate_dimension" => vec![
+                ParamSpec::new(
+                    "vertical",
+                    ParamKind::Bool,
+                    Some(ParamValue::Bool(false)),
+                    "Measure on the construction plane Y axis",
+                ),
+                ParamSpec::new(
+                    "absolute",
+                    ParamKind::Bool,
+                    Some(ParamValue::Bool(false)),
+                    "Display the distance from the datum without its coordinate sign",
+                ),
+            ],
             "imported_geometry" => vec![
                 ParamSpec::new(
                     "data",

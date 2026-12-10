@@ -117,7 +117,7 @@ const COMMANDS: &[CommandSpec] = &[
         name: "DimOrdinate",
         component: "ordinate_dimension",
         example: "DimOrdinate X -4 3 0 -3 7 0",
-        help: "Measure an X or Y coordinate from the CPlane origin. Pick a measured point and label position, or enter their XYZ coordinates.",
+        help: "Measure an X or Y distance from the CPlane origin. Use Signed to show the coordinate sign. Pick two points or enter XYZ coordinates.",
     },
     CommandSpec {
         name: "DimRadius",
@@ -1297,10 +1297,11 @@ impl CommandPalette {
                         message,
                     }),
                 Ok((spec, options))
-                    if spec.name == "DimOrdinate" && ordinate_axis(&options).1.is_empty() =>
+                    if spec.name == "DimOrdinate" && ordinate_options(&options).2.is_empty() =>
                 {
+                    let (axis, absolute, _) = ordinate_options(&options);
                     viewport
-                        .start_ordinate_dimension(doc.editable(), ordinate_axis(&options).0)
+                        .start_ordinate_dimension(doc.editable(), axis, absolute)
                         .map(|message| CommandResult {
                             selection: selection.clone(),
                             message,
@@ -1870,6 +1871,7 @@ pub fn visible_dxf(
                     feature: dimension.feature,
                     placement: dimension.placement,
                     vertical: dimension.axis == mantis_graph::DimensionAxis::Vertical,
+                    absolute_label: dimension.absolute_label,
                 })
             }
             SceneGeom::AngularDimension(dimension) => {
@@ -3417,21 +3419,23 @@ fn linear_dimension_options<'a>(
     (axis, Some(sequence), rest)
 }
 
-fn ordinate_axis<'a>(args: &'a [&'a str]) -> (Option<mantis_graph::DimensionAxis>, &'a [&'a str]) {
+fn ordinate_options<'a>(
+    mut args: &'a [&'a str],
+) -> (Option<mantis_graph::DimensionAxis>, bool, &'a [&'a str]) {
     use mantis_graph::DimensionAxis;
-    match args {
-        [axis, args @ ..]
-            if axis.eq_ignore_ascii_case("X") || axis.eq_ignore_ascii_case("XDatum") =>
-        {
-            (Some(DimensionAxis::Horizontal), args)
+    let mut axis = None;
+    let mut absolute = None;
+    while let Some((option, rest)) = args.split_first() {
+        match option.to_ascii_lowercase().as_str() {
+            "x" | "xdatum" if axis.is_none() => axis = Some(DimensionAxis::Horizontal),
+            "y" | "ydatum" if axis.is_none() => axis = Some(DimensionAxis::Vertical),
+            "absolute" if absolute.is_none() => absolute = Some(true),
+            "signed" if absolute.is_none() => absolute = Some(false),
+            _ => break,
         }
-        [axis, args @ ..]
-            if axis.eq_ignore_ascii_case("Y") || axis.eq_ignore_ascii_case("YDatum") =>
-        {
-            (Some(DimensionAxis::Vertical), args)
-        }
-        _ => (None, args),
+        args = rest;
     }
+    (axis, absolute.unwrap_or(true), args)
 }
 
 fn execute_ordinate_dimension(
@@ -3443,7 +3447,7 @@ fn execute_ordinate_dimension(
     use mantis_graph::{DimensionAxis, OrdinateDimension};
     use mantis_kernel::{Plane, Vec3};
 
-    let (axis, arguments) = ordinate_axis(args);
+    let (axis, absolute, arguments) = ordinate_options(args);
     let coordinates = arguments
         .iter()
         .map(|coordinate| {
@@ -3471,6 +3475,7 @@ fn execute_ordinate_dimension(
         "vertical",
         ParamValue::Bool(axis == DimensionAxis::Vertical),
     );
+    recipe.param(id, "absolute", ParamValue::Bool(absolute));
     recipe.vector(id, 0, &coordinates[..3], "Measured point");
     recipe.vector(id, 1, &coordinates[3..], "Label position");
     if plane != Plane::world_xy() {
@@ -6224,6 +6229,42 @@ mod tests {
         let before = document.graph.clone();
         assert!(execute(&mut document, &empty, "DimRotated NaN 0 0 0 3 4 0 0 2 0").is_err());
         assert_eq!(document.graph, before);
+    }
+
+    #[test]
+    fn ordinate_labels_offer_distances_and_signed_coordinates() {
+        let mut document = doc();
+        let empty = BTreeSet::new();
+        let distance = run(&mut document, &empty, "DimOrdinate X -4 3 0 -3 7 0");
+        let signed = run(&mut document, &empty, "DimOrdinate Signed Y 4 -3 0 8 -2 0");
+        let moved = run(&mut document, &distance, "Move 2 0 1");
+        for (selection, coordinate, label) in [
+            (distance, -4.0, 4.0),
+            (signed, -3.0, -3.0),
+            (moved, -4.0, 4.0),
+        ] {
+            let Value::OrdinateDimension(dimension) = first(&mut document, &selection) else {
+                panic!("expected an ordinate dimension");
+            };
+            assert_eq!(dimension.coordinate(), coordinate);
+            assert_eq!(dimension.label_coordinate(), label);
+        }
+        let visibility = crate::viewport::ObjectVisibility::default();
+        let (dxf, omitted) = visible_dxf(&mut document, &visibility).unwrap();
+        assert_eq!(omitted, 0);
+        assert!(dxf.contains("1\n4\n") && dxf.contains("1\n-3\n"), "{dxf}");
+        let drawing = mantis_kernel::dxf::read_ascii(dxf.as_bytes()).unwrap();
+        assert_eq!(
+            drawing
+                .entities
+                .iter()
+                .filter(|entity| matches!(
+                    entity.geometry,
+                    mantis_kernel::dxf::DxfGeometry::OrdinateDimension(_)
+                ))
+                .count(),
+            2
+        );
     }
 
     #[test]

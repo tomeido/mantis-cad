@@ -38,12 +38,15 @@ fn transform_geo(v: &Value, m: &Mat4, verb: &str) -> Result<Value, String> {
             Ok(Value::RadialDimension(transformed))
         }
         Value::OrdinateDimension(dimension) => {
-            Ok(Value::OrdinateDimension(crate::OrdinateDimension::new(
+            let transformed = crate::OrdinateDimension::new(
                 dimension.plane.transformed(m),
                 dimension.axis,
                 m.transform_point(dimension.feature),
                 m.transform_point(dimension.placement),
-            )?))
+            )?;
+            Ok(Value::OrdinateDimension(
+                transformed.with_absolute_label(dimension.absolute_label),
+            ))
         }
         Value::AngularDimension(dimension) => {
             Ok(Value::AngularDimension(crate::AngularDimension::new(

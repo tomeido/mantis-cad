@@ -42,7 +42,11 @@ fn label(
         }
         SceneGeom::OrdinateDimension(dimension) => (
             projection.point(dimension.placement)?,
-            format!("{} {:.3}", dimension.axis_name(), dimension.coordinate()),
+            format!(
+                "{} {:.3}",
+                dimension.axis_name(),
+                dimension.label_coordinate()
+            ),
         ),
         SceneGeom::AngularDimension(dimension) => {
             let center = projection.point(dimension.apex)?;
