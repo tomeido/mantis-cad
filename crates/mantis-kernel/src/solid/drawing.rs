@@ -85,10 +85,9 @@ impl ProjectedFace {
     }
 }
 
-fn visible_intervals(hidden: &mut [[f64; 2]], minimum: f64) -> impl Iterator<Item = [f64; 2]> + '_ {
-    hidden.sort_unstable_by(|a, b| a[0].total_cmp(&b[0]));
+fn uncovered_intervals(covered: &[[f64; 2]], minimum: f64) -> impl Iterator<Item = [f64; 2]> + '_ {
     let mut covered_end = 0.0_f64;
-    hidden
+    covered
         .iter()
         .copied()
         .chain([[1.0, 1.0]])
@@ -99,6 +98,99 @@ fn visible_intervals(hidden: &mut [[f64; 2]], minimum: f64) -> impl Iterator<Ite
         })
 }
 
+fn merge_intervals(ranges: &mut Vec<[f64; 2]>) {
+    ranges.sort_unstable_by(|a, b| a[0].total_cmp(&b[0]));
+    let mut count = 0;
+    for i in 0..ranges.len() {
+        let [start, end] = ranges[i];
+        if count > 0 && start <= ranges[count - 1][1] {
+            ranges[count - 1][1] = end.max(ranges[count - 1][1]);
+        } else {
+            ranges[count] = [start, end];
+            count += 1;
+        }
+    }
+    ranges.truncate(count);
+}
+
+struct DrawingLines {
+    points: Weld,
+    edges: BTreeSet<(u32, u32)>,
+}
+
+impl DrawingLines {
+    fn new(tolerance: f64) -> Self {
+        Self {
+            points: Weld::new(tolerance),
+            edges: BTreeSet::new(),
+        }
+    }
+
+    fn add(&mut self, [a, b]: [Vec3; 2]) -> Result<(), String> {
+        let a = self.points.add(a)?;
+        let b = self.points.add(b)?;
+        if a != b {
+            self.edges.insert((a.min(b), a.max(b)));
+        }
+        if self.edges.len() > MAX_FRAGMENTS {
+            return Err("Make2D drawing has too many curve segments".into());
+        }
+        Ok(())
+    }
+
+    fn segments(&self) -> impl Iterator<Item = [Vec3; 2]> + '_ {
+        self.edges
+            .iter()
+            .map(|&(a, b)| [a, b].map(|index| self.points.points[index as usize]))
+    }
+
+    fn curves(&self) -> Vec<Curve> {
+        self.segments().map(|[a, b]| Curve::Line { a, b }).collect()
+    }
+}
+
+fn coincident_interval([a, b]: [Vec3; 2], other: [Vec3; 2], tolerance: f64) -> Option<[f64; 2]> {
+    let direction = b - a;
+    let length = direction.length();
+    let points = other.map(|point| point - a);
+    if points
+        .into_iter()
+        .any(|point| cross_xy(direction, point).abs() > length * tolerance)
+    {
+        return None;
+    }
+    let [u, v] = points.map(|point| direction.dot(point) / (length * length));
+    let start = u.min(v).max(0.0);
+    let end = u.max(v).min(1.0);
+    (end > start).then_some([start, end])
+}
+
+fn hidden_lines(
+    hidden: &DrawingLines,
+    visible: &DrawingLines,
+    tolerance: f64,
+) -> Result<Vec<Curve>, String> {
+    if hidden.edges.len().saturating_mul(visible.edges.len()) > MAX_EDGE_FACE_PAIRS {
+        return Err("Make2D exceeded the hidden-line work limit. Reduce mesh resolution.".into());
+    }
+    let mut result = DrawingLines::new(tolerance);
+    let mut covered = Vec::new();
+    for [a, b] in hidden.segments() {
+        // A visible edge takes precedence wherever it lies on the same line.
+        covered.extend(
+            visible
+                .segments()
+                .filter_map(|other| coincident_interval([a, b], other, tolerance)),
+        );
+        merge_intervals(&mut covered);
+        for span in uncovered_intervals(&covered, tolerance / a.distance(b)) {
+            result.add(span.map(|t| a.lerp(b, t)))?;
+        }
+        covered.clear();
+    }
+    Ok(result.curves())
+}
+
 /// Project visible boundaries, creases, and silhouettes along the plane normal
 /// to world XY. The returned lines keep scale and accept an XY drawing offset.
 pub fn mesh_make_2d(
@@ -106,6 +198,27 @@ pub fn mesh_make_2d(
     plane: Plane,
     offset: Vec3,
     tolerance: f64,
+) -> Result<Vec<Curve>, String> {
+    mesh_drawing(meshes, plane, offset, tolerance, false)
+}
+
+/// Project occluded feature edges to world XY. Exclude spans drawn as visible
+/// curves at the same position so the two drawings can be combined.
+pub fn mesh_make_2d_hidden(
+    meshes: &[&Mesh],
+    plane: Plane,
+    offset: Vec3,
+    tolerance: f64,
+) -> Result<Vec<Curve>, String> {
+    mesh_drawing(meshes, plane, offset, tolerance, true)
+}
+
+fn mesh_drawing(
+    meshes: &[&Mesh],
+    plane: Plane,
+    offset: Vec3,
+    tolerance: f64,
+    want_hidden: bool,
 ) -> Result<Vec<Curve>, String> {
     tolerance_valid(tolerance)?;
     if !plane.origin.is_finite()
@@ -161,36 +274,36 @@ pub fn mesh_make_2d(
         return Err("Make2D exceeded the visibility work limit. Reduce mesh resolution.".into());
     }
 
-    let mut visible = BTreeSet::new();
-    let mut points = Weld::new(tolerance);
-    let mut hidden = Vec::new();
+    let mut visible = DrawingLines::new(tolerance);
+    let mut hidden_segments = DrawingLines::new(tolerance);
+    let mut covered = Vec::new();
     for [a, b] in segments {
         let bounds = BBox::from_points(&[a, b]);
-        hidden.extend(
+        covered.extend(
             faces
                 .iter()
                 .filter_map(|face| face.hidden_interval([a, b], bounds, tolerance)),
         );
+        merge_intervals(&mut covered);
         let minimum = tolerance / flat(b - a).length();
-        for [start, end] in visible_intervals(&mut hidden, minimum) {
-            let from = points.add(flat(a.lerp(b, start)) + offset)?;
-            let to = points.add(flat(a.lerp(b, end)) + offset)?;
-            if from != to {
-                visible.insert((from.min(to), from.max(to)));
-            }
-            if visible.len() > MAX_FRAGMENTS {
-                return Err("Make2D drawing has too many curve segments".into());
+        let project_span = |span: [f64; 2]| span.map(|t| flat(a.lerp(b, t)) + offset);
+        for span in uncovered_intervals(&covered, minimum) {
+            visible.add(project_span(span))?;
+        }
+        if want_hidden {
+            for &span in &covered {
+                if span[1] - span[0] > minimum {
+                    hidden_segments.add(project_span(span))?;
+                }
             }
         }
-        hidden.clear();
+        covered.clear();
     }
-    Ok(visible
-        .into_iter()
-        .map(|(a, b)| Curve::Line {
-            a: points.points[a as usize],
-            b: points.points[b as usize],
-        })
-        .collect())
+    if want_hidden {
+        hidden_lines(&hidden_segments, &visible, tolerance)
+    } else {
+        Ok(visible.curves())
+    }
 }
 
 #[cfg(test)]
@@ -235,6 +348,27 @@ mod tests {
             .collect::<Vec<_>>();
         bottom.sort_unstable_by(|a, b| a[0].total_cmp(&b[0]));
         assert_eq!(bottom, [[0.0, 2.0], [4.0, 6.0]]);
+    }
+
+    #[test]
+    fn hidden_lines_omit_coincident_outlines_and_keep_only_the_covered_span() {
+        let rear = Mesh::box_mesh(&Plane::world_xy(), 6.0, 2.0, 1.0);
+        let front = Mesh::box_mesh(
+            &Plane::world_xy_at(Vec3::new(2.0, -1.0, 2.0)),
+            2.0,
+            2.0,
+            1.0,
+        );
+        let project = |meshes: &[&Mesh]| {
+            mesh_make_2d_hidden(meshes, Plane::world_xy(), Vec3::X * 10.0, 1e-7).unwrap()
+        };
+        assert!(project(&[&rear]).is_empty());
+        let lines = project(&[&rear, &front]);
+        let [line] = lines.as_slice() else {
+            panic!("expected one hidden line, got {lines:?}");
+        };
+        assert_eq!(line.bbox().min, Vec3::new(12.0, 0.0, 0.0));
+        assert_eq!(line.bbox().max, Vec3::new(14.0, 0.0, 0.0));
     }
 
     #[test]

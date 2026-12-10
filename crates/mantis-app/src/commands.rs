@@ -505,7 +505,7 @@ const COMMANDS: &[CommandSpec] = &[
         name: "Make2D",
         component: "mesh_make_2d",
         example: "Make2D 10 0 World",
-        help: "Draw selected meshes as visible orthographic curves on world XY. Optional drawing offset X Y; choose World or CPlane for the view.",
+        help: "Draw selected meshes as visible orthographic curves on world XY. Start with Hidden for occluded edges. Optional drawing offset X Y; choose World or CPlane for the view.",
     },
     CommandSpec {
         name: "Section",
@@ -3320,7 +3320,10 @@ fn execute_make_2d(
 ) -> Result<CommandResult, String> {
     use mantis_kernel::Plane;
     let (args, local) = layout_frame(args);
-    let offset = match args {
+    let hidden = args
+        .first()
+        .is_some_and(|arg| arg.eq_ignore_ascii_case("hidden"));
+    let offset = match &args[usize::from(hidden)..] {
         [] => None,
         [x, y] => {
             let parse_xy = |coordinate: &str| {
@@ -3332,7 +3335,11 @@ fn execute_make_2d(
             };
             Some([parse_xy(x)?, parse_xy(y)?, 0.0])
         }
-        _ => return Err("Make2D accepts an optional XY offset and a World or CPlane view.".into()),
+        _ => {
+            return Err(
+                "Make2D accepts Hidden, an optional XY offset, and a World or CPlane view.".into(),
+            )
+        }
     };
     let selected = ordered_selection(doc, selection);
     if !(1..=32).contains(&selected.len()) {
@@ -3341,6 +3348,9 @@ fn execute_make_2d(
     let mut recipe = Recipe::default();
     let source = recipe.merge(&selected);
     let id = recipe.add("mesh_make_2d");
+    if hidden {
+        recipe.param(id, "hidden", ParamValue::Bool(true));
+    }
     recipe.wire(source, id, 0);
     if let Some(plane) = construction_plane.filter(|plane| local && *plane != Plane::world_xy()) {
         let frame = recipe.frame(plane);
@@ -3361,10 +3371,11 @@ fn execute_make_2d(
     else {
         return Err("Make2D did not return a drawing.".into());
     };
+    let visibility = if hidden { "hidden" } else { "visible" };
     if curves.is_empty() {
-        return Err("Select a view with visible mesh edges.".into());
+        return Err(format!("No {visibility} mesh edges in this view."));
     }
-    let message = format!("Drew {} visible Make2D curves.", curves.len());
+    let message = format!("Drew {} {visibility} Make2D curves.", curves.len());
     recipe.layout(doc);
     doc.end_gesture();
     doc.apply_ops(recipe.ops)?;
@@ -6937,6 +6948,32 @@ mod tests {
         assert_eq!(d.graph, original);
         assert!(execute(&mut d, &source, "Make2D NaN 0").is_err());
         assert_eq!(d.graph, original);
+    }
+
+    #[test]
+    fn hidden_make_2d_returns_only_the_occluded_span_and_leaves_the_sources_visible() {
+        use mantis_kernel::Vec3;
+        let mut d = doc();
+        let rear = run(&mut d, &BTreeSet::new(), "Box 6 2 1");
+        let before = d.graph.clone();
+        assert!(execute(&mut d, &rear, "Make2D Hidden").is_err());
+        assert_eq!(d.graph, before);
+
+        let front = run(&mut d, &BTreeSet::new(), "Box 2 2 1");
+        let moved = run(&mut d, &front, "Move 2 -1 2");
+        let sources = rear.union(&moved).copied().collect();
+        let before = d.graph.clone();
+        let drawing = run(&mut d, &sources, "Make2D Hidden 10 0 World");
+        let Value::List(lines) = first(&mut d, &drawing) else {
+            panic!("expected a list of Make2D curves");
+        };
+        assert_eq!(lines.len(), 1);
+        let bounds = lines[0].as_curve().unwrap().bbox();
+        assert_eq!(bounds.min, Vec3::new(12.0, 0.0, 0.0));
+        assert_eq!(bounds.max, Vec3::new(14.0, 0.0, 0.0));
+        assert!(sources.iter().all(|id| d.graph.nodes[id].preview()));
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, before);
     }
 
     #[test]
