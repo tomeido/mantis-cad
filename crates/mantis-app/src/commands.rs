@@ -709,9 +709,9 @@ const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "CageEdit",
-        component: "cage_edit_mesh",
+        component: "cage_edit_geometry",
         example: "CageEdit 8 0 0 1",
-        help: "Create an editable eight-point box cage around selected meshes. Optionally enter a corner number from 1 to 8 and an initial XYZ offset. Add Copy to keep the originals.",
+        help: "Create an editable eight-point box cage around selected curves or meshes. Optionally enter a corner number from 1 to 8 and an initial XYZ offset. Add Copy to keep the originals.",
     },
     CommandSpec {
         name: "Stretch",
@@ -5673,7 +5673,7 @@ fn execute_with_context(
             BBox, Vec3,
         };
         let bounds = selected.iter().try_fold(BBox::EMPTY, |bounds, &node| {
-            let geometry = first_output(node).ok_or("Select meshes for CageEdit.")?;
+            let geometry = first_output(node).ok_or("Select curves or meshes for CageEdit.")?;
             geometry
                 .geometry_bounds(None)
                 .map(|object| bounds.union(object))

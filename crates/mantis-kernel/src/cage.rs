@@ -1,8 +1,9 @@
 use crate::{
     mesh_deform::{deform_mesh_with_faces, validate_mesh},
-    BBox, Mat4, Mesh, Vec3,
+    BBox, Curve, Mat4, Mesh, NurbsCurve, Vec3,
 };
 
+const MAX_CURVE_POINTS: usize = 65_536;
 const SIZE_ERROR: &str = "CageEdit exceeds the mesh size limit.";
 
 pub const CAGE_CORNERS: [&str; 8] = ["000", "100", "010", "110", "001", "101", "011", "111"];
@@ -105,6 +106,133 @@ impl Cage {
         point + bottom.lerp(top, z)
     }
 
+    fn affine(&self) -> Option<Mat4> {
+        let [a, b, c, d, e, f, g, h] = self.displacement;
+        let x = b - a;
+        let y = c - a;
+        let z = e - a;
+        let tolerance = self.tolerance * 1e-7;
+        for (actual, expected) in [
+            (d, a + x + y),
+            (f, a + x + z),
+            (g, a + y + z),
+            (h, a + x + y + z),
+        ] {
+            if actual.distance(expected) > tolerance {
+                return None;
+            }
+        }
+        let mut transform = Mat4::identity();
+        for (i, (axis, offset)) in [Vec3::X, Vec3::Y, Vec3::Z]
+            .into_iter()
+            .zip([x / self.size.x, y / self.size.y, z / self.size.z])
+            .enumerate()
+        {
+            let column = axis + offset;
+            transform.0[i] = [column.x, column.y, column.z, 0.0];
+        }
+        let translation = a
+            - x * (self.min.x / self.size.x)
+            - y * (self.min.y / self.size.y)
+            - z * (self.min.z / self.size.z);
+        transform.0[3] = [translation.x, translation.y, translation.z, 1.0];
+        Some(transform)
+    }
+
+    fn mapped(&self, point: Vec3) -> Result<Vec3, String> {
+        let mapped = self.point(point, self.x(point));
+        if mapped.is_finite() {
+            return Ok(mapped);
+        }
+        Err("CageEdit exceeds the supported coordinate range.".into())
+    }
+
+    fn line(&self, a: Vec3, b: Vec3) -> Result<Curve, String> {
+        let start = self.mapped(a)?;
+        let end = self.mapped(b)?;
+        let first_sample = self.mapped(a.lerp(b, 1.0 / 3.0))? - start;
+        let last_sample = self.mapped(a.lerp(b, 2.0 / 3.0))? - start;
+        let span = end - start;
+        // A trilinear map restricted to a line is cubic. Recover its
+        // Bézier controls from the mapped endpoints and two interior values.
+        let first = start + first_sample * 3.0 - last_sample * 1.5 + span / 3.0;
+        let last = start + last_sample * 3.0 - first_sample * 1.5 - span * (5.0 / 6.0);
+        let tolerance = 1e-9 * span.length().max(1.0);
+        if !first.is_finite() || !last.is_finite() {
+            return Err("CageEdit exceeds the supported coordinate range.".into());
+        }
+        if first.distance(start.lerp(end, 1.0 / 3.0)) <= tolerance
+            && last.distance(start.lerp(end, 2.0 / 3.0)) <= tolerance
+        {
+            return Ok(Curve::Line { a: start, b: end });
+        }
+        Ok(Curve::Nurbs(NurbsCurve {
+            degree: 3,
+            control_points: vec![start, first, last, end],
+            weights: vec![1.0; 4],
+            knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+        }))
+    }
+
+    fn sample_curve(&self, curve: &Curve) -> Result<Curve, String> {
+        let mut parameters = curve.corner_parameters();
+        parameters.extend((0..=128).map(|i| f64::from(i) / 128.0));
+        parameters.sort_by(f64::total_cmp);
+        parameters.dedup_by(|a, b| (*a - *b).abs() < 1e-12);
+        if parameters.len() >= MAX_CURVE_POINTS {
+            return Err("CageEdit exceeds the curve sampling limit.".into());
+        }
+        let mut points = Vec::new();
+        let mut first = self.mapped(curve.point_at(0.0))?;
+        for pair in parameters.windows(2) {
+            let next = self.mapped(curve.point_at(pair[1]))?;
+            self.sample_interval(curve, [pair[0], pair[1]], [first, next], &mut points, 0)?;
+            first = next;
+        }
+        let closed = curve.is_closed();
+        if !closed {
+            points.push(first);
+        }
+        if points.len() < 2 {
+            return Err("CageEdit needs a nonempty curve.".into());
+        }
+        Ok(Curve::Polyline { points, closed })
+    }
+
+    fn sample_interval(
+        &self,
+        curve: &Curve,
+        parameter: [f64; 2],
+        points: [Vec3; 2],
+        output: &mut Vec<Vec3>,
+        depth: usize,
+    ) -> Result<(), String> {
+        if output.len() >= MAX_CURVE_POINTS - 1 {
+            return Err("CageEdit exceeds the curve sampling limit.".into());
+        }
+        let [a, b] = points;
+        let [start, end] = parameter;
+        let span = end - start;
+        let quarter = self.mapped(curve.point_at(start + span * 0.25))?;
+        let middle = self.mapped(curve.point_at(start + span * 0.5))?;
+        let last = self.mapped(curve.point_at(start + span * 0.75))?;
+        let deviation = quarter
+            .distance(a.lerp(b, 0.25))
+            .max(middle.distance(a.lerp(b, 0.5)))
+            .max(last.distance(a.lerp(b, 0.75)));
+        if deviation > self.tolerance {
+            if depth == 24 {
+                return Err("CageEdit cannot resolve the curve at this model precision.".into());
+            }
+            let pivot = start + span * 0.5;
+            self.sample_interval(curve, [start, pivot], [a, middle], output, depth + 1)?;
+            self.sample_interval(curve, [pivot, end], [middle, b], output, depth + 1)?;
+        } else {
+            output.push(a);
+        }
+        Ok(())
+    }
+
     fn needs_split(&self, a: Vec3, b: Vec3, from_x: f64, to_x: f64) -> bool {
         let first = self.point(a, from_x);
         let last = self.point(b, to_x);
@@ -126,6 +254,28 @@ impl Cage {
             self.point(a, first) / 3.0 + self.point(b, second) / 3.0 + self.point(c, third) / 3.0;
         self.point(center, x).distance(faceted) > self.tolerance
     }
+}
+
+/// Move a curve with a box cage, keeping affine images and cubic images of
+/// source lines exact. Other nonlinear curves become editable polylines.
+pub fn deform_curve_with_cage(
+    curve: &Curve,
+    bounds: BBox,
+    controls: [Vec3; 8],
+) -> Result<Curve, String> {
+    let cage = Cage::new(bounds, controls)?;
+    let result = if let Some(transform) = cage.affine() {
+        curve.transformed(&transform)
+    } else if let Curve::Line { a, b } = curve {
+        cage.line(*a, *b)?
+    } else {
+        cage.sample_curve(curve)?
+    };
+    let bounds = result.bbox();
+    if bounds.is_empty() || !bounds.min.is_finite() || !bounds.max.is_finite() {
+        return Err("CageEdit exceeds the supported coordinate range.".into());
+    }
+    Ok(result)
 }
 
 /// Apply a trilinear 2x2x2 control cage to a mesh, refining shared edges
@@ -206,6 +356,46 @@ mod tests {
             .positions
             .iter()
             .any(|point| point.x + point.y + point.z > 1.02));
+    }
+
+    #[test]
+    fn curve_cage_returns_the_exact_cubic_image_of_a_diagonal_line() {
+        let bounds = BBox {
+            min: Vec3::ZERO,
+            max: Vec3::new(2.0, 2.0, 2.0),
+        };
+        let line = Curve::Line {
+            a: bounds.min,
+            b: bounds.max,
+        };
+        let mut controls = cage_corners(bounds);
+        controls[7] = controls[7] + Vec3::Z;
+        let result = deform_curve_with_cage(&line, bounds, controls).unwrap();
+        let Curve::Nurbs(spline) = &result else {
+            panic!("expected an exact cubic")
+        };
+        assert_eq!(spline.degree, 3);
+        for station in [0.0, 0.2, 0.5, 0.8, 1.0] {
+            let expected = Vec3::new(
+                2.0 * station,
+                2.0 * station,
+                2.0 * station + station.powi(3),
+            );
+            assert!(result.point_at(station).distance(expected) < 1e-8);
+        }
+        let profile = Curve::Circle {
+            plane: Plane::world_xy_at(Vec3::Z),
+            radius: 0.5,
+        };
+        let shifted = cage_corners(bounds).map(|point| point + Vec3::Y);
+        let translated = deform_curve_with_cage(&profile, bounds, shifted).unwrap();
+        let Curve::Circle { plane, radius } = translated else {
+            panic!("expected a rigid circle")
+        };
+        assert_eq!(plane.origin, Vec3::Y + Vec3::Z);
+        assert_eq!(radius, 0.5);
+        let bent = deform_curve_with_cage(&profile, bounds, controls).unwrap();
+        assert!(matches!(bent, Curve::Polyline { closed: true, points } if points.len()>=128));
     }
 
     #[test]

@@ -249,6 +249,43 @@ fn evaluate_stretch(inputs: &[Value]) -> Result<Vec<Value>, String> {
     Ok(vec![result])
 }
 
+fn cage_inputs(kind: ValueKind, name: &'static str) -> Vec<PortSpec> {
+    let mut ports = vec![
+        PortSpec::item(name, kind),
+        PortSpec::item("rest minimum", ValueKind::Vector),
+        PortSpec::item("rest maximum", ValueKind::Vector),
+    ];
+    ports.extend(
+        mantis_kernel::cage::CAGE_CORNERS.map(|name| PortSpec::item(name, ValueKind::Vector)),
+    );
+    ports
+}
+
+fn evaluate_cage(inputs: &[Value]) -> Result<Vec<Value>, String> {
+    let geometry = util::any(inputs, 0, "geometry")?;
+    let min = util::vector(inputs, 1, "rest minimum")?;
+    let max = util::vector(inputs, 2, "rest maximum")?;
+    let mut controls = [Vec3::ZERO; 8];
+    for ((i, point), name) in controls
+        .iter_mut()
+        .enumerate()
+        .zip(mantis_kernel::cage::CAGE_CORNERS)
+    {
+        *point = util::vector(inputs, i + 3, name)?;
+    }
+    let bounds = mantis_kernel::BBox { min, max };
+    let result = match geometry {
+        Value::Mesh(mesh) => Value::Mesh(Arc::new(mantis_kernel::cage::deform_with_cage(
+            mesh, bounds, controls,
+        )?)),
+        Value::Curve(curve) => Value::Curve(Arc::new(mantis_kernel::cage::deform_curve_with_cage(
+            curve, bounds, controls,
+        )?)),
+        _ => return Err("CageEdit needs a curve or mesh.".into()),
+    };
+    Ok(vec![result])
+}
+
 fn plane_in() -> PortSpec {
     PortSpec::item_default("plane", ValueKind::Plane, Value::Plane(Plane::world_xy()))
 }
@@ -519,38 +556,19 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
         }),
         Arc::new(FnComponent {
             type_name: "cage_edit_mesh",
+            label: "Cage Edit Mesh",
+            category: "Transform",
+            inputs: || cage_inputs(ValueKind::Mesh, "mesh"),
+            outputs: || vec![PortSpec::item("mesh", ValueKind::Mesh)],
+            eval: |inputs, _| evaluate_cage(inputs),
+        }),
+        Arc::new(FnComponent {
+            type_name: "cage_edit_geometry",
             label: "Cage Edit",
             category: "Transform",
-            inputs: || {
-                let mut ports = vec![
-                    PortSpec::item("mesh", ValueKind::Mesh),
-                    PortSpec::item("rest minimum", ValueKind::Vector),
-                    PortSpec::item("rest maximum", ValueKind::Vector),
-                ];
-                ports.extend(
-                    mantis_kernel::cage::CAGE_CORNERS
-                        .map(|name| PortSpec::item(name, ValueKind::Vector)),
-                );
-                ports
-            },
-            outputs: || vec![PortSpec::item("mesh", ValueKind::Mesh)],
-            eval: |inputs, _| {
-                let mesh = util::mesh(inputs, 0, "mesh")?;
-                let min = util::vector(inputs, 1, "rest minimum")?;
-                let max = util::vector(inputs, 2, "rest maximum")?;
-                let mut controls = [Vec3::ZERO; 8];
-                for ((i, point), name) in controls
-                    .iter_mut()
-                    .enumerate()
-                    .zip(mantis_kernel::cage::CAGE_CORNERS)
-                {
-                    *point = util::vector(inputs, i + 3, name)?;
-                }
-                let bounds = mantis_kernel::BBox { min, max };
-                Ok(vec![Value::Mesh(Arc::new(
-                    mantis_kernel::cage::deform_with_cage(&mesh, bounds, controls)?,
-                ))])
-            },
+            inputs: || cage_inputs(ValueKind::Any, "geometry"),
+            outputs: geo_out,
+            eval: |inputs, _| evaluate_cage(inputs),
         }),
         Arc::new(FnComponent {
             type_name: "stretch_mesh",
