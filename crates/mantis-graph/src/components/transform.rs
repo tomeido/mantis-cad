@@ -370,6 +370,30 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         Arc::new(FnComponent {
+            type_name: "bend_mesh",
+            label: "Bend Mesh",
+            category: "Transform",
+            inputs: || {
+                vec![
+                    PortSpec::item("mesh", ValueKind::Mesh),
+                    PortSpec::item("spine start", ValueKind::Vector),
+                    PortSpec::item("spine end", ValueKind::Vector),
+                    PortSpec::item("bend side", ValueKind::Vector),
+                    PortSpec::item("angle", ValueKind::Number),
+                ]
+            },
+            outputs: || vec![PortSpec::item("mesh", ValueKind::Mesh)],
+            eval: |inputs, _| {
+                let mesh = util::mesh(inputs, 0, "mesh")?;
+                let start = util::vector(inputs, 1, "spine start")?;
+                let end = util::vector(inputs, 2, "spine end")?;
+                let side = util::vector(inputs, 3, "bend side")?;
+                let angle = util::finite(inputs, 4, "angle")?;
+                let result = mantis_kernel::bend::bend_mesh(&mesh, start, end, side, angle)?;
+                Ok(vec![Value::Mesh(Arc::new(result))])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "scale",
             label: "Scale",
             category: "Transform",

@@ -630,6 +630,12 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Taper selected meshes around two XYZ axis points. Enter positive start and end distances. Add Copy to retain the originals.",
     },
     CommandSpec {
+        name: "Bend",
+        component: "bend_mesh",
+        example: "Bend 0 0 0 0 0 10 1 0 0 45",
+        help: "Bend selected meshes along a circular spine. Enter the start, end and side points as XYZ triples, then the angle in degrees. Add Copy to retain the originals.",
+    },
+    CommandSpec {
         name: "Scale",
         component: "scale",
         example: "Scale 2",
@@ -4752,6 +4758,7 @@ fn execute_with_context(
         "Rotate3D"
             | "Twist"
             | "Taper"
+            | "Bend"
             | "Mirror"
             | "Scale"
             | "SetPt"
@@ -5112,6 +5119,7 @@ fn execute_with_context(
         "ScaleNU" => arity(&[3, 6])?,
         "Rotate3D" | "Twist" => arity(&[7])?,
         "Taper" => arity(&[8])?,
+        "Bend" => arity(&[10])?,
         "SubCrv" => arity(&[2])?,
         "Rebuild" => arity(&[2, 3])?,
         "FitCrv" => arity(&[1, 2])?,
@@ -5568,6 +5576,7 @@ fn execute_with_context(
             | "Rotate3D"
             | "Twist"
             | "Taper"
+            | "Bend"
             | "Scale"
             | "Scale1D"
             | "Scale2D"
@@ -6204,6 +6213,12 @@ fn execute_with_context(
                     recipe.number(id, 4, nums[7], "end distance");
                 }
             }
+            "Bend" => {
+                recipe.vector(id, 1, &nums[..3], "spine start");
+                recipe.vector(id, 2, &nums[3..6], "spine end");
+                recipe.vector(id, 3, &nums[6..9], "bend side");
+                recipe.number(id, 4, nums[9].to_radians(), "angle radians");
+            }
             "Mirror" | "ProjectToCPlane" | "Rotate3D" => {
                 let mirror = spec.name == "Mirror";
                 let target = args
@@ -6338,6 +6353,7 @@ fn execute_with_context(
         "Rotate3D",
         "Twist",
         "Taper",
+        "Bend",
         "Scale",
         "Scale1D",
         "Scale2D",
@@ -10394,6 +10410,7 @@ BLOCK_RECORD
                 | "Unweld"
                 | "Twist"
                 | "Taper"
+                | "Bend"
                 | "Smooth" => run(&mut d, &BTreeSet::new(), "Box 10 10 10"),
                 "ReduceMesh" => run(&mut d, &BTreeSet::new(), "Sphere 5"),
                 "Area" | "DimArea" | "DimVolume" | "Volume" | "Section" | "Contour"
