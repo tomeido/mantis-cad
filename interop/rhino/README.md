@@ -58,3 +58,9 @@ The archive contains desktop and mobile captures, exported comparison PNGs, thre
 ## Release controls
 
 A manual workflow run builds artifacts. A matching `rhino-v0.1.0-beta.1` tag also prepares a GitHub **draft**. The workflow never pushes to the Yak registry or posts to a community. Use GitHub prereleases for public testing. Keep the stable release pending until the [pilot and installation criteria](../../docs/review/launch.md) are met. Record the exact artifact hashes with test results. A build from a different toolchain needs its own verification.
+
+### Publish the existing GitHub asset to Yak
+
+For a public beta, keep the prerelease suffix. Run `Yak.exe login --ci` on a trusted workstation with the package owner's Rhino account. Place the output in the repository's Actions secret `YAK_TOKEN`. Keep the token out of source, logs and issues. From the main branch run **Publish a verified Rhino release to Yak** with the published tag. The job checks the GitHub digest and SHA256SUMS, uploads those exact bytes, and then searches the public index. Yak versions cannot be overwritten. If a search is delayed after a successful push, check `Yak.exe search --all --prerelease MantisCAD-Review` before trying another upload.
+
+See [McNeel's publishing guide](https://developer.rhino3d.com/en/guides/yak/pushing-a-package-to-the-server/) and [CI authentication](https://discourse.mcneel.com/t/yak-on-a-ci-server/130129/2).
