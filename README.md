@@ -1,42 +1,57 @@
-# 🦗 MantisCAD
+# MantisCAD
 
-**Rust로 만든 초경량 파라메트릭 CAD — Rhino의 감각, Grasshopper의 두뇌, 블록체인의 협업.**
+**Parametric CAD for humans and AI agents.** Edit a 3D model in the browser or on your desktop,
+then use the CLI to review which parameters changed, who signed the edit, and how the geometry changed.
 
-MantisCAD의 문서(document)는 3D 형상이 아니라 **"컴포넌트가 적용된 순서"** 그 자체입니다.
-슬라이더를 추가하고, 원을 그리고, 로프트를 연결한 모든 편집이 `GraphOp`(그래프 연산)으로
-기록되고, 이 연산들이 **서명된 해시체인 블록**에 담깁니다. 일반 파라메트릭 형상은
-모든 피어가 op-log를 결정론적으로 리플레이해 로컬에서 재생성합니다. CAD 파일에서
-가져온 형상과 외부 B-rep 연산 결과는 예외로 원본·미리보기 데이터를 노드 파라미터에
-보관하므로 프로젝트 크기가 형상 데이터만큼 증가합니다.
+사람과 AI 에이전트가 같은 설계를 편집할 수 있는 오픈소스 파라메트릭 CAD입니다.
+서명된 이력을 따라 설계 변수와 3D 형상이 어떻게 달라졌는지 확인하세요.
 
-> 기본 노드로 생성한 모델은 **작은 연산 기록**으로 보관합니다. 외부 CAD 형상은 원본 데이터도 함께 저장합니다.
+**[웹에서 시작 · Open in browser](https://domeido.asuscomm.com/mantis/)** ·
+[설치판 · Desktop previews](https://github.com/tomeido/mantis-cad/releases) ·
+[English quick start](#english-quick-start) ·
+[Agent protocol](AGENT_PROTOCOL.md) ·
+[MIT License](LICENSE)
 
+![Twisted tower at the same scale. Revision 2 by bob has 12 levels and 704 triangles. Revision 3 by demo-agent has 18 levels and 1,088 triangles.](docs/agent-history.png)
+
+## 12층에서 18층으로 · Agent demo
+
+[트위스트 타워 예제](examples/demo-chain.json)에서 모의 에이전트가 `levels` 슬라이더를 찾아
+**12에서 18로** 바꿉니다. 원본은 그대로 두고, 새 작업 파일에 서명한 변경 한 건을 기록합니다.
+위 그림은 두 리비전에서 내보낸 메시를 같은 축척으로 렌더링한 결과입니다.
+Rust와 C 컴파일러가 있으면 저장소 루트에서 아래 명령으로 재현할 수 있습니다. AI 서비스나 API 키는 필요 없습니다.
+
+Run this from a checkout of `main` with [Rust](rust-toolchain.toml) and a C toolchain.
+A scripted agent changes one slider in a temporary workspace, checks the dry run against the
+signed commit, and compares both meshes. It uses the real CLI with no AI service or API key.
+
+```bash
+cargo test --locked -p mantis-cli --test agent_history -- --nocapture
 ```
-┌─────────────────────────────────────────────────────────────┐
-│  mantis-app     egui GUI: 3D 뷰포트 + 노드 에디터 (native+wasm) │
-│  mantis-server  체인 동기화 HTTP 서버 + wasm 정적 호스팅          │
-│  mantis-admin   프로젝트·초대키·백업을 관리하는 운영 CLI            │
-│  mantis-cli     keygen / inspect / verify / replay / demo     │
-├─────────────────────────────────────────────────────────────┤
-│  mantis-protocol 프로젝트·ACL·동기화의 버전 고정 공용 계약            │
-│  mantis-chain   GraphOp만 담는 sha256+ed25519 블록체인          │
-│  mantis-history 서명 리비전의 정의·preview 형상 비교             │
-│  mantis-graph   Grasshopper식 데이터플로 엔진, 125개 컴포넌트     │
-│  mantis-kernel  기하 커널: NURBS·메시·extrude/revolve/loft/pipe │
-└─────────────────────────────────────────────────────────────┘
+
+```text
+Simulated agent changed levels from 12 to 18. The original workspace is unchanged.
+Revision 2 (bob) -> 3 (demo-agent) | dry run matched | signature verified
+Preview mesh | 384 -> 576 vertices | 704 -> 1088 triangles | geometry_changed
 ```
 
-## 왜 가벼운가
+**직접 편집하기** · 예제 파일을 내려받아 [웹 앱](https://domeido.asuscomm.com/mantis/)의
+**File → Open workspace / chain…**에서 엽니다. **Model → Design parameters**에서
+`levels`를 바꿔 보세요. 외부 에이전트를 연결할 때는 [데모 코드](crates/mantis-cli/tests/agent_history.rs)와
+[JSON 편집 절차](AGENT_PROTOCOL.md)를 참고하세요.
 
-| | 일반 CAD 파일 | MantisCAD 체인 |
-|---|---|---|
-| 기록 대상 | 정점·면·NURBS 지오메트리 전체 | 컴포넌트 연산, 가져온 CAD 원본은 별도 파라미터 |
-| 트위스트 타워 예시 | 수 MB (메시) | **수 KB (op 몇십 개)** |
-| 협업 동기화 | 파일 전체 전송 | 새 블록만 전송 (git처럼) |
-| 히스토리 | 없거나 별도 관리 | 체인 자체가 완전한 히스토리 (타임트래블 가능) |
+## 설계 이력을 저장하는 방식
 
-결정론이 핵심 규약입니다: 평가 순서·직렬화·해시 경로에 `HashMap` 금지(`BTreeMap`/`Vec`만),
-라이브러리 코드에 난수·시계 접근 금지, 노드 ID는 UI에서 생성되어 **op 안에 기록**됩니다.
+슬라이더 추가, 원 그리기, 로프트 연결 같은 편집을 `GraphOp`로 기록합니다.
+커밋하면 작성자가 연산 묶음에 서명합니다. 다른 사용자는 새 블록만 받아 검증하고
+같은 연산을 재생해 모델을 다시 만듭니다.
+
+동봉된 12층 타워의 JSON 파일은 9,384바이트이며, 연산 38개로 정점 384개와 삼각형 704개를
+재생성합니다. 외부 CAD에서 가져온 형상과 B-rep 연산 결과는 원본이나 미리보기 데이터도
+노드 파라미터에 보관하므로 프로젝트 크기가 그만큼 늘어납니다.
+
+평가 순서·직렬화·해시 경로에서는 `BTreeMap`과 `Vec`으로 순서를 고정합니다.
+라이브러리가 난수와 시계에 의존하지 않도록 UI에서 노드 ID를 생성해 연산에 기록합니다.
 블록 해시는 오직 연산+메타데이터만 커버하므로 플랫폼 간 부동소수점 미차가 체인을 포크시킬
 수 없습니다. 가져온 CAD 형상은 저장된 원본과 미리보기가 기록의 일부이며,
 외부 엔진을 다시 실행하지 않고 그 데이터를 재생합니다.
@@ -48,7 +63,7 @@ MantisCAD의 문서(document)는 3D 형상이 아니라 **"컴포넌트가 적�
   extrude(귀자르기 캡)/revolve/loft/pipe(평행이동 프레임)/planar surface,
   닫힌 메시 Boolean·평면 Trim/Split, OBJ 내보내기.
 - **mantis-graph** — `Component` 트레이트 + 레지스트리, 결정론적 위상정렬 평가기
-  (더티 추적 캐시), Grasshopper의 longest-list 매칭, 125개 빌트인 컴포넌트
+  (더티 추적 캐시), Grasshopper의 longest-list 매칭, 빌트인 컴포넌트
   (Params/Maths/Sets/Vector/Curve/Surface/Transform/Analysis).
 - **mantis-chain** — `Block { index, prev_hash, timestamp, author, author_pk, message, ops, hash, sig }`.
   `hash = sha256(정규 JSON)`, `sig = ed25519(해시 원바이트)`. 검증은 해시 링크·서명·
@@ -90,7 +105,7 @@ MantisCAD의 문서(document)는 3D 형상이 아니라 **"컴포넌트가 적�
 
 ### 프로젝트 열기·저장과 3D 선택
 
-**File → Open .mantis…** 또는 **Ctrl/⌘+O**로 프로젝트를 열고,
+**File → Open workspace / chain…** 또는 **Ctrl/⌘+O**로 프로젝트를 열고,
 **Save .mantis as… / Ctrl/⌘+S**로 저장합니다. 브라우저에서는 파일 업로드·다운로드,
 설치형 앱에서는 파일 선택창을 사용하며 `.mantis` 파일을 화면에 끌어 놓아도 열립니다.
 미커밋 작업과 복구 목록도 함께 보관하고 서명 비밀키는 포함하지 않습니다.
@@ -131,8 +146,8 @@ MantisCAD의 문서(document)는 3D 형상이 아니라 **"컴포넌트가 적�
 만들어집니다. 여러 곡선을 `Join`으로 연결한 뒤 닫힌 결과를 돌출하거나,
 `Explode`로 구성 곡선을 각각 편집할 수 있습니다. 곡선 교차는 `Intersect`로 확인하고, `Split`과 `Trim`으로 그 위치에서 자를 수 있습니다. 명령 하나는 실행 취소 한 단계로 처리됩니다.
 
-61종의 명령과 104종의 컴포넌트를 제공하며, 입력값·출력값 검사창으로 노드를 수정할 수
-있습니다. [명령 및 기능 가이드](docs/COMMANDS.md)에 예제와 지원 범위를 정리했습니다.
+입력값·출력값 검사창에서 노드를 수정할 수 있습니다.
+[명령 및 기능 가이드](docs/COMMANDS.md)에 예제와 지원 범위를 정리했습니다.
 직선·원형 배열, 리스트 정렬·이동·분기·병합, seed 난수가 추가되었고,
 화면 이동 중 재평가와 실행 취소 기록의 중복 복사를 줄였습니다.
 
@@ -247,6 +262,15 @@ cargo run --locked -p mantis-cli -- diff examples/demo-chain.json --from 1 --to 
 
 ### 정의·형상 변경 이력 비교
 
+GUI에서 저장한 `.mantis` 작업 파일과 CLI의 체인 JSON을 모두 읽습니다.
+파일을 검증한 뒤 커밋된 리비전끼리 비교합니다. 미커밋 편집과 복구 목록은
+비교에서 제외되며 파일에 그대로 남습니다.
+
+```bash
+# 저장한 작업 파일의 마지막 두 리비전 비교
+cargo run --locked -p mantis-cli -- diff model.mantis
+```
+
 `diff FILE [--from N] [--to N] [--geometry-scope preview|all] [--json]`의 `N`은
 genesis를 0으로 하는 블록 인덱스입니다.
 `--to`를 생략하면 head, `--from`까지 생략하면 head 직전(가능하지 않으면
@@ -359,23 +383,21 @@ GUI와 CLI는 컴포넌트의 같은 파라미터 정의를 사용하므로 명�
     불능으로 만들던 결함 차단 (`ChainError::NonFinite`)
   - **타입 강제변환**: 점→평면 배선이 거부되던 문제 수정
   - **지오메트리 견고성**: 비유한 방향/축이 NaN 메시를 만들던 경로 차단
-- 동봉: `examples/demo-chain.json` — 2인 협업 트위스트 타워, 38 ops / 5 KB
-  → 384정점 메시로 리플레이 (지오메트리 대비 5.3× 압축)
 
 ---
 
-### English TL;DR
+### English quick start
 
-MantisCAD is a featherweight Rhino-like parametric CAD in Rust. The document
-IS a Grasshopper-style node graph; every edit is a `GraphOp` sealed into
-sha256-linked, ed25519-signed blocks. Native parametric models replay from
-compact operations; imported CAD nodes also retain their geometry/source
-data in parameters. Workspace: `mantis-kernel` (geometry),
-`mantis-graph` (dataflow engine, 125 components), `mantis-chain` (op-log
-blockchain), `mantis-history` (definition and derived-preview revision diff),
-`mantis-protocol` (versioned project/access/sync contracts),
-`mantis-app` (egui GUI, native+wasm), `mantis-server` (public-read,
-invite-write multi-project sync + static hosting), `mantis-admin` (signed
-project/member operations), and `mantis-cli` (headless replay/inspect/demo).
-Run it online from one HTTPS origin, as a native GitHub Release, or locally
-with the same GHCR image. MIT license.
+Open the [web app](https://domeido.asuscomm.com/mantis/) or install a
+[desktop preview](https://github.com/tomeido/mantis-cad/releases). Download
+[demo-chain.json](examples/demo-chain.json) and choose **File → Open workspace / chain…**.
+Change `levels` in **Model → Design parameters**. Commit the edit and save a local
+`.mantis` workspace to compare the revisions.
+
+From a source checkout, run `cargo run --locked -p mantis-cli -- diff model.mantis`.
+The CLI validates the workspace and compares committed revisions. It leaves unsigned
+edits and recovery operations untouched. The input limit for `diff` is 32 MiB.
+
+For automation, follow the [agent protocol](AGENT_PROTOCOL.md). The GUI and CLI share a
+node graph and a signed history of edits. Imported CAD nodes also retain their geometry or
+source data. You can run MantisCAD locally or [host your own server](docs/DEPLOYMENT.md).
