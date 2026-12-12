@@ -84,8 +84,13 @@ def install(source, target):
             if relative == MANIFEST:
                 raise ValueError("Payload must not replace the installer ownership manifest")
             destination = child(target, relative)
-            if destination.exists() and relative not in previous:
-                raise ValueError(f"Existing unmanaged file would be overwritten: {destination}")
+            if destination.exists():
+                if relative not in previous:
+                    raise ValueError(f"Existing unmanaged file would be overwritten: {destination}")
+                # Uninstall leaves modified files in the manifest. Check their
+                # contents before copying any part of an upgrade or reinstall.
+                if not destination.is_file() or digest(destination) != previous[relative]:
+                    raise ValueError(f"Move the locally modified addon file aside and retry: {destination}")
             files[relative] = digest(path)
     if "compat.py" not in files:
         raise ValueError("Addon payload is missing compat.py")

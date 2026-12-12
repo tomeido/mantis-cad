@@ -54,7 +54,37 @@ class InstallTests(unittest.TestCase):
                 installer.install(source, link)
             self.assertEqual(sentinel.read_text(), "preserve")
 
-    def test_modified_owned_file_is_not_deleted(self):
+    def test_upgrade_checks_local_changes_before_copying_any_files(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source, target = root / "source", root / "target"
+            (source / "lib").mkdir(parents=True)
+            (source / "compat.py").write_text("version1")
+            (source / "lib/bridge.py").write_text("original")
+            installer.install(source, target)
+            marker = (target / installer.MANIFEST).read_bytes()
+            (source / "compat.py").write_text("version2")
+            (source / "lib/bridge.py").write_text("updated")
+            edited = target / "lib/bridge.py"
+            edited.write_text("local changes")
+
+            with self.assertRaisesRegex(ValueError, "bridge[.]py"):
+                installer.install(source, target)
+            self.assertEqual(edited.read_text(), "local changes")
+            self.assertEqual((target / "compat.py").read_text(), "version1")
+            self.assertEqual((target / installer.MANIFEST).read_bytes(), marker)
+
+            # Moving the modified file aside lets a retry restore the missing file.
+            backup = edited.with_suffix(".bak")
+            edited.rename(backup)
+            installer.install(source, target)
+            self.assertEqual(edited.read_text(), "updated")
+            self.assertEqual((target / "compat.py").read_text(), "version2")
+            installer.uninstall(target)
+            self.assertEqual(backup.read_text(), "local changes")
+            self.assertFalse(edited.exists())
+
+    def test_modified_owned_file_survives_uninstall_and_reinstall(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             source, target = root / "source", root / "target"
@@ -63,6 +93,9 @@ class InstallTests(unittest.TestCase):
             installer.install(source, target)
             (target / "compat.py").write_text("user modification")
             installer.uninstall(target)
+            self.assertEqual((target / "compat.py").read_text(), "user modification")
+            with self.assertRaisesRegex(ValueError, "compat[.]py"):
+                installer.install(source, target)
             self.assertEqual((target / "compat.py").read_text(), "user modification")
 
 
