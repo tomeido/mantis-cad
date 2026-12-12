@@ -1221,6 +1221,31 @@ impl CommandPalette {
         }
     }
 
+    fn examples(&mut self, ui: &mut egui::Ui) {
+        let q = normalize(self.input.split_whitespace().next().unwrap_or(""));
+        let mut matches = 0;
+        for spec in COMMANDS.iter().chain(VIEW_COMMANDS).filter(|s| {
+            q.is_empty() || normalize(s.name).contains(&q) || normalize(s.component).contains(&q)
+        }) {
+            matches += 1;
+            ui.horizontal(|ui| {
+                if ui
+                    .selectable_label(false, egui::RichText::new(spec.example).monospace())
+                    .clicked()
+                {
+                    self.input = spec.example.into();
+                    self.focus = true;
+                    self.error.clear();
+                }
+            });
+            ui.weak(spec.help);
+            ui.add_space(5.0);
+        }
+        if matches == 0 {
+            ui.weak("No command found. Clear the field to browse commands.");
+        }
+    }
+
     /// Return the completed command's output and new selected nodes.
     pub fn ui(
         &mut self,
@@ -1261,23 +1286,57 @@ impl CommandPalette {
             &*crate::viewport::object_locks::unlocked_selection(doc.display_graph(), selection);
         let mut open = self.open;
         let mut run = false;
-        egui::Window::new("Commands · Ctrl / Cmd + K")
-            .id(egui::Id::new("mantis_commands"))
-            .open(&mut open).default_width(560.0).resizable(true)
-            .show(ctx, |ui| {
+        let screen = ctx.screen_rect().size();
+        let compact = crate::app::compact_layout(screen);
+        let window = if compact {
+            // Leave room for the frame, title bar and a small screen inset.
+            let size = (screen - egui::vec2(36.0, 72.0))
+                .clamp(egui::vec2(160.0, 60.0), egui::vec2(560.0, 460.0));
+            egui::Window::new("Commands")
+                .id(egui::Id::new("mantis_commands_compact"))
+                .anchor(egui::Align2::CENTER_TOP, [0.0, 8.0])
+                .fixed_size(size)
+                .collapsible(false)
+        } else {
+            egui::Window::new("Commands · Ctrl / Cmd + K")
+                .id(egui::Id::new("mantis_commands"))
+                .default_width(560.0)
+                .resizable(true)
+        };
+        window.open(&mut open).show(ctx, |ui| {
+            if compact {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                ui.spacing_mut().interact_size.y = 32.0;
+            } else {
                 ui.label("Type a command and numbers, then Enter. Click an example to edit it.");
                 ui.weak("Coordinates use world axes. Angles are degrees. Numbers accept commas or spaces.");
-                ui.horizontal(|ui| {
-                    let response = ui.add(egui::TextEdit::singleline(&mut self.input)
-                        .desired_width(410.0).hint_text("Circle 5"));
-                    if std::mem::take(&mut self.focus) { response.request_focus(); }
-                    run |= (response.has_focus() || response.lost_focus())
-                        && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    let view_command = parse(&self.input).is_ok_and(|(spec, _)| VIEW_COMMANDS.iter().any(|view| view.name == spec.name));
-                    run |= ui.add_enabled(doc.editable() || view_command, egui::Button::new("Run")).clicked();
-                });
+            }
+            let mut reset_scroll = self.focus;
+            ui.horizontal(|ui| {
+                let entry = egui::TextEdit::singleline(&mut self.input).hint_text("Circle 5");
+                let mut button = egui::Button::new("Run");
+                let response = if compact {
+                    let button_size = egui::vec2(60.0, 36.0);
+                    let width = ui.available_width() - ui.spacing().item_spacing.x - button_size.x;
+                    button = button.min_size(button_size);
+                    ui.add_sized([width, button_size.y], entry.vertical_align(egui::Align::Center))
+                } else {
+                    ui.add(entry.desired_width(410.0))
+                };
+                if std::mem::take(&mut self.focus) { response.request_focus(); }
+                reset_scroll |= response.changed();
+                run |= (response.has_focus() || response.lost_focus())
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let view_command = parse(&self.input).is_ok_and(|(spec, _)| VIEW_COMMANDS.iter().any(|view| view.name == spec.name));
+                run |= ui.add_enabled(doc.editable() || view_command, button).clicked();
+            });
+            let mut body = |ui: &mut egui::Ui| {
                 if !doc.editable() { ui.colored_label(egui::Color32::LIGHT_RED, "History is read-only. Return to the latest block to edit the model."); }
-                ui.weak(format!("{} selected node(s). Operations connect to their first output; Shift-click nodes for multiple selection.", selection.len()));
+                if compact {
+                    ui.weak(format!("{} selected · Choose an example to edit it.", selection.len()));
+                } else {
+                    ui.weak(format!("{} selected node(s). Operations connect to their first output; Shift-click nodes for multiple selection.", selection.len()));
+                }
                 let primary_label = parse(&self.input).ok().and_then(|(spec, options)| match spec.name {
                     "Split" | "Trim" => Some((false, "Target curve. The other selected curves are cutters.")),
                     "CurveBoolean" if options.first().is_some_and(|mode| mode.eq_ignore_ascii_case("difference")) =>
@@ -1336,26 +1395,25 @@ impl CommandPalette {
                 }
                 if !self.error.is_empty() { ui.colored_label(egui::Color32::LIGHT_RED, &self.error); }
                 ui.separator();
-                let q = normalize(self.input.split_whitespace().next().unwrap_or(""));
-                egui::ScrollArea::vertical().max_height(340.0).show(ui, |ui| {
-                    let mut matches = 0;
-                    for spec in COMMANDS.iter().chain(VIEW_COMMANDS).filter(|s| q.is_empty() || normalize(s.name).contains(&q) || normalize(s.component).contains(&q)) {
-                        matches += 1;
-                        ui.horizontal(|ui| {
-                            if ui.selectable_label(false, egui::RichText::new(spec.example).monospace()).clicked() {
-                                self.input = spec.example.into();
-                                self.focus = true;
-                                self.error.clear();
-                            }
-                        });
-                        ui.weak(spec.help);
-                        ui.add_space(5.0);
-                    }
-                    if matches == 0 { ui.weak("No command found. Clear the field to browse commands."); }
-                });
-                ui.separator();
-                ui.weak("Modeling commands build an editable graph and take one Undo step. Select a node to inspect inputs and outputs. Right-click the graph for all components.");
-            });
+                if compact {
+                    self.examples(ui);
+                } else {
+                    egui::ScrollArea::vertical().max_height(340.0).show(ui, |ui| self.examples(ui));
+                    ui.separator();
+                    ui.weak("Modeling commands build an editable graph and take one Undo step. Select a node to inspect inputs and outputs. Right-click the graph for all components.");
+                }
+            };
+            if compact {
+                // Keep entry and Run in reach even with long errors or multiple rail selectors.
+                let mut scroll = egui::ScrollArea::vertical().min_scrolled_height(0.0);
+                if reset_scroll {
+                    scroll = scroll.vertical_scroll_offset(0.0);
+                }
+                scroll.show(ui, body);
+            } else {
+                body(ui);
+            }
+        });
         self.open = open;
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.open = false;
@@ -7782,6 +7840,77 @@ mod tests {
     fn doc() -> Document {
         Document::new(Identity::from_secret_hex("command test", &"19".repeat(32)).unwrap())
     }
+
+    #[test]
+    fn compact_palette_keeps_the_entry_and_run_button_on_screen() {
+        use egui::{Event, Modifiers, PointerButton};
+
+        for size in [egui::vec2(320.0, 540.0), egui::vec2(844.0, 390.0)] {
+            let ctx = egui::Context::default();
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            let mut document = doc();
+            let mut viewport = crate::viewport::ViewportPanel::new();
+            let empty = BTreeSet::new();
+            let mut palette = CommandPalette::default();
+            palette.show();
+            let mut frame = |events| {
+                let mut command = None;
+                let input = egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                };
+                let output = ctx.run(input, |ctx| {
+                    command = palette.ui(ctx, &mut document, &empty, &empty, &mut viewport);
+                });
+                (output, command)
+            };
+
+            // The first pass measures the unfiltered list, the second centers
+            // the window, and the next records widgets at that final position.
+            for _ in 0..3 {
+                frame(vec![]);
+            }
+            let window = ctx
+                .memory(|m| m.area_rect(egui::Id::new("mantis_commands_compact")))
+                .unwrap();
+            assert!(screen.contains_rect(window), "{window:?} in {screen:?}");
+            let focus = ctx.memory(|m| m.focused()).expect("focused command entry");
+            let entry = ctx.read_response(focus).unwrap().rect;
+            assert!(
+                window.contains_rect(entry),
+                "{entry:?} in {window:?} on {screen:?}"
+            );
+            assert!(entry.width() > 150.0);
+
+            let (output, _) = frame(vec![Event::Text("Circle 5".into())]);
+            let pos = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == "Run" => {
+                        let bounds = text.visual_bounding_rect();
+                        assert!(shape.clip_rect.contains_rect(bounds));
+                        Some(bounds.center())
+                    }
+                    _ => None,
+                })
+                .expect("visible Run button");
+            let click = |pressed| Event::PointerButton {
+                pos,
+                pressed,
+                button: PointerButton::Primary,
+                modifiers: Modifiers::NONE,
+            };
+            frame(vec![Event::PointerMoved(pos), click(true)]);
+            let (_, result) = frame(vec![click(false)]);
+            assert!(!result
+                .expect("Run should create a circle")
+                .selection
+                .is_empty());
+        }
+    }
+
     #[test]
     fn command_created_parameters_follow_the_shared_agent_schema() {
         let mut d = doc();

@@ -40,9 +40,14 @@ Revision 2 (bob) -> 3 (demo-agent) | dry run matched | signature verified
 Preview mesh | 384 -> 576 vertices | 704 -> 1088 triangles | geometry_changed
 ```
 
-**직접 편집하기** · [예제 파일](examples/demo-chain.json)을 내려받아 [웹 앱](https://domeido.asuscomm.com/mantis/)의
-**File → Open workspace / chain…**에서 엽니다. 3D 화면에 마우스를 놓고 **F**를 누르면 타워 전체가 보입니다.
-**Model → Design parameters**에서 `levels`를 18로 바꾸고 다시 **F**를 눌러 보세요.
+**직접 편집하기** · 소스에서 빌드한 앱의 빈 화면이나 **File** 메뉴에서 **Open tower example**을 선택하세요.
+타워는 별도 작업공간에 열립니다. [웹 앱](https://domeido.asuscomm.com/mantis/)이나 설치판에 이 버튼이 없다면
+[예제 파일](examples/demo-chain.json)을 내려받아 **File → Open workspace / chain…**으로 여세요.
+**Model → Design parameters**에서 `levels`를 18로 바꾸고 3D 화면에 마우스를 놓고 **F**를 누르면 전체가 보입니다.
+
+[작은 화면](docs/tower-mobile.png)에서는 **Design**에서 값을 바꾸고 **Fit**으로 모델을 화면에 맞추세요.
+**Graph**에서 노드 연결을 확인하고 **History**에서 변경을 커밋할 수 있습니다.
+**Project**에서 원래 작업공간으로 돌아갑니다.
 
 외부 에이전트를 연결할 때는 [데모 코드](crates/mantis-cli/tests/agent_history.rs)와
 [JSON 편집 절차](AGENT_PROTOCOL.md)를 참고하세요.
@@ -396,11 +401,15 @@ GUI와 CLI는 컴포넌트의 같은 파라미터 정의를 사용하므로 명�
 ### English quick start
 
 Open the [web app](https://domeido.asuscomm.com/mantis/) or install a
-[desktop preview](https://github.com/tomeido/mantis-cad/releases). Download
-[demo-chain.json](examples/demo-chain.json) and choose **File → Open workspace / chain…**.
-Hover over the 3D view and press **F** to fit the tower. Set `levels` to 18 in
-**Model → Design parameters** and fit the view again. Commit the edit and save a local
-`.mantis` workspace to compare the revisions.
+[desktop preview](https://github.com/tomeido/mantis-cad/releases). In a source build,
+choose **Open tower example** on the empty canvas or in **File** to open a separate workspace.
+If your version lacks this button, download [demo-chain.json](examples/demo-chain.json)
+and choose **File → Open workspace / chain…**. Set `levels` to 18 in
+**Model → Design parameters**. Hover over the 3D view and press **F** to fit the tower.
+
+On a [small screen](docs/tower-mobile.png), use **Design** to edit the sliders and **Fit** to frame the model.
+Use **Graph** to inspect the connections, **History** to commit the edit and **Project**
+to switch workspaces. Save a local `.mantis` workspace to compare the revisions.
 
 From a source checkout, run `cargo run --locked -p mantis-cli -- diff model.mantis`.
 The CLI validates the workspace and compares committed revisions. It leaves unsigned

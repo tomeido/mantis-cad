@@ -805,6 +805,7 @@ fn triangle_hit(origin: Vec3, direction: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Opt
 }
 
 pub enum ViewportEvent {
+    OpenTower,
     Select {
         node: Option<NodeId>,
         additive: bool,
@@ -1614,6 +1615,9 @@ pub struct ViewportPanel {
     layer_pick: bool,
     stripe_density: f32,
     last_aspect: f64,
+    fit_requested: bool,
+    fitted_camera: Option<Camera>,
+    pinching: bool,
     scene: Vec<SceneItem>,
     clipping: Clipping,
 }
@@ -1648,6 +1652,9 @@ impl ViewportPanel {
             layer_pick: false,
             stripe_density: 14.0,
             last_aspect: 1.0,
+            fit_requested: false,
+            fitted_camera: None,
+            pinching: false,
             scene: Vec::new(),
             clipping: Clipping::default(),
         }
@@ -2169,7 +2176,7 @@ impl ViewportPanel {
                 "Drag a rectangle to zoom."
             }
             ("extents", []) => {
-                self.camera.zoom_to_fit(&self.stats.bbox, self.last_aspect);
+                self.fit_visible_model();
                 "Framed the visible model."
             }
             ("selected", []) => {
@@ -2306,6 +2313,45 @@ impl ViewportPanel {
         window
     }
 
+    /// Wait for the rebuilt scene and the space left after this frame's panels.
+    pub(crate) fn request_fit(&mut self) {
+        self.fit_requested = true;
+    }
+
+    fn fit_visible_model(&mut self) {
+        self.camera.zoom_to_fit(&self.stats.bbox, self.last_aspect);
+        self.fitted_camera = Some(self.camera);
+    }
+
+    fn touch_navigation(&mut self, response: &egui::Response) -> bool {
+        let (touch, touching) = response.ctx.input(|i| (i.multi_touch(), i.any_touches()));
+        // The start position alone can fall under a floating panel or modal.
+        let gesture = touch.filter(|touch| {
+            response.is_pointer_button_down_on()
+                && response.interact_rect.contains(touch.start_pos)
+                && response.ctx.layer_id_at(touch.start_pos) == Some(response.layer_id)
+        });
+        // egui also emits a primary pointer for the first finger. Suppress its
+        // drag and release until the entire gesture ends, including the last tap.
+        let navigating = self.pinching || gesture.is_some();
+        self.pinching = navigating && touching;
+        if let Some(touch) = gesture {
+            let zoom = f64::from(touch.zoom_delta);
+            if zoom.is_finite() && zoom > 0.0 {
+                self.camera.distance = (self.camera.distance / zoom).clamp(0.05, 400.0);
+            }
+            let delta = touch.translation_delta;
+            if delta.is_finite() {
+                self.camera.pan(
+                    delta.x.into(),
+                    delta.y.into(),
+                    response.rect.height().into(),
+                );
+            }
+        }
+        navigating
+    }
+
     /// Draw the viewport into the given ui (fills the available rect).
     pub fn ui(
         &mut self,
@@ -2314,6 +2360,11 @@ impl ViewportPanel {
         selection: &BTreeSet<NodeId>,
         editable: bool,
     ) -> Option<ViewportEvent> {
+        let bounds = ui.available_rect_before_wrap();
+        if !bounds.is_finite() || !bounds.is_positive() {
+            return None;
+        }
+        let compact = crate::app::compact_layout(ui.ctx().screen_rect().size());
         let selection = &*object_locks::unlocked_selection(graph, selection);
         if ui.ctx().memory(|memory| memory.focused().is_none()) {
             ui.input_mut(|input| {
@@ -2333,7 +2384,16 @@ impl ViewportPanel {
         let mut named_selection = None;
         let mut layer_visibility = None;
         let mut surface_display = self.surface_display;
-        ui.horizontal_wrapped(|ui| {
+        let mut finish_drawing = false;
+        let toolbar = |ui: &mut egui::Ui| {
+            if compact {
+                let width = ui.available_width();
+                let spacing = ui.spacing_mut();
+                spacing.combo_width = ((width - 72.0) * 0.5).clamp(54.0, 152.0);
+                spacing.item_spacing.x = 6.0;
+                spacing.interact_size.y = 34.0;
+                spacing.button_padding = egui::vec2(7.0, 7.0);
+            }
             let view_label = if self.camera.orientation.is_some() {
                 "CPlane"
             } else if self.camera.plan.is_some() {
@@ -2345,20 +2405,28 @@ impl ViewportPanel {
                 .selected_text(view_label)
                 .show_ui(ui, |ui| {
                     for option in CameraView::ALL {
-                        let selected = self.camera.view_plane().is_none() && self.camera.view == option;
+                        let selected =
+                            self.camera.view_plane().is_none() && self.camera.view == option;
                         if ui.selectable_label(selected, option.label()).clicked() {
                             world_view = Some(option);
                         }
                     }
                     ui.menu_button("CPlane", |ui| {
-                        for option in CameraView::ALL.into_iter().filter(|view| !view.is_perspective()) {
+                        for option in CameraView::ALL
+                            .into_iter()
+                            .filter(|view| !view.is_perspective())
+                        {
                             if ui.button(option.label()).clicked() {
                                 relative_view = Some(option);
                                 ui.close_menu();
                             }
                         }
                     });
-                    if ui.selectable_label(self.camera.orientation.is_none() && self.camera.plan.is_some(), "Plan")
+                    if ui
+                        .selectable_label(
+                            self.camera.orientation.is_none() && self.camera.plan.is_some(),
+                            "Plan",
+                        )
                         .on_hover_text("Look straight down on the active construction plane")
                         .clicked()
                     {
@@ -2366,7 +2434,10 @@ impl ViewportPanel {
                     }
                     if !self.named_views.is_empty() {
                         ui.separator();
-                        for (name, matches) in self.named_views.menu_entries(self.camera, self.explicit_construction_plane()) {
+                        for (name, matches) in self
+                            .named_views
+                            .menu_entries(self.camera, self.explicit_construction_plane())
+                        {
                             if ui.selectable_label(matches, name).clicked() {
                                 named_view = Some(name.to_owned());
                             }
@@ -2376,100 +2447,187 @@ impl ViewportPanel {
                 .response
                 .on_hover_text("Viewport direction");
             let plane = self.construction_plane();
-            self.drawing.toolbar(ui, &self.scene, selection, editable, plane, &mut self.drawing_settings);
-            if self.ortho || self.drawing.tool.draws_segments() {
-                ui.toggle_value(&mut self.ortho, "Ortho")
-                    .on_hover_text(format!(
-                        "Constrain drawing and movement to {}° increments. F8 toggles. Hold Shift to reverse temporarily.",
-                        self.drawing_settings.ortho_angle
-                    ));
-            }
-            if self.drawing_settings.planar || self.drawing.tool != Tool::Select {
-                ui.toggle_value(&mut self.drawing_settings.planar, "Planar")
-                    .on_hover_text("Keep free picks at the previous point's construction-plane elevation");
-            }
-            ui.separator();
-            ui.selectable_value(&mut surface_display, SurfaceDisplay::Shaded, "Shaded");
-            ui.selectable_value(&mut surface_display, SurfaceDisplay::Wireframe, "Wireframe")
-                .on_hover_text("Show model wires and select meshes by their visible edges");
-            ui.selectable_value(&mut surface_display, SurfaceDisplay::Zebra, "Zebra")
-                .on_hover_text(ZEBRA_HELP);
-            if !self.named_construction_planes.is_empty() {
-                let current = self.construction_plane();
-                egui::ComboBox::from_id_salt("viewport_named_cplanes")
-                    .selected_text("CPlanes")
-                    .show_ui(ui, |ui| {
-                        for (name, matches) in self.named_construction_planes.menu_entries(current) {
+            self.drawing.tool_selector(
+                ui,
+                &self.scene,
+                selection,
+                editable,
+                plane,
+                self.drawing_settings,
+            );
+            let mut options = |ui: &mut egui::Ui| {
+                if compact {
+                    if self.drawing.tool.accepts_point_sequence()
+                        && ui.button("Finish drawing").clicked()
+                    {
+                        finish_drawing = true;
+                        ui.close_menu();
+                    }
+                    if self.drawing.tool != Tool::Select && ui.button("Cancel drawing").clicked() {
+                        self.drawing.cancel();
+                        ui.close_menu();
+                    }
+                    ui.checkbox(&mut self.drawing_settings.show_grid, "Grid");
+                }
+                self.drawing.tool_options(
+                    ui,
+                    &self.scene,
+                    plane,
+                    &mut self.drawing_settings,
+                    compact,
+                );
+                if self.ortho || self.drawing.tool.draws_segments() {
+                    ui.toggle_value(&mut self.ortho, "Ortho")
+                        .on_hover_text(format!(
+                            "Constrain drawing and movement to {}° increments. \
+                             F8 toggles. Hold Shift to reverse temporarily.",
+                            self.drawing_settings.ortho_angle
+                        ));
+                }
+                if self.drawing_settings.planar || self.drawing.tool != Tool::Select {
+                    ui.toggle_value(&mut self.drawing_settings.planar, "Planar")
+                        .on_hover_text(
+                            "Keep free picks at the previous point's construction-plane elevation",
+                        );
+                }
+                ui.separator();
+                ui.selectable_value(&mut surface_display, SurfaceDisplay::Shaded, "Shaded");
+                ui.selectable_value(&mut surface_display, SurfaceDisplay::Wireframe, "Wireframe")
+                    .on_hover_text("Show model wires and select meshes by their visible edges");
+                ui.selectable_value(&mut surface_display, SurfaceDisplay::Zebra, "Zebra")
+                    .on_hover_text(ZEBRA_HELP);
+                if !self.named_construction_planes.is_empty() {
+                    let current = self.construction_plane();
+                    let planes = |ui: &mut egui::Ui| {
+                        for (name, matches) in self.named_construction_planes.menu_entries(current)
+                        {
                             if ui.selectable_label(matches, name).clicked() {
                                 named_construction_plane = Some(name.to_owned());
                             }
                         }
-                    })
-                    .response
-                    .on_hover_text("Restore a named construction plane");
-            } else if self.explicit_construction_plane().is_some() {
-                ui.weak("Custom CPlane")
-                    .on_hover_text("CPlane reset restores the default grid for this view.");
-            }
-            if surface_display == SurfaceDisplay::Zebra {
-                ui.add(egui::Slider::new(&mut self.stripe_density, 4.0..=40.0).text("Density"));
-                ui.weak("Mesh preview").on_hover_text(ZEBRA_HELP);
-            }
-            if !self.named_selections.is_empty() {
-                named_selection = self.named_selections.menu(ui, &self.scene);
-            }
-            let layers = layers::entries(graph);
-            if !layers.is_empty() {
-                let current = self.active_layer(graph);
-                ui.menu_button("Layers", |ui| {
-                    if ui.selectable_label(current.is_none(), "Default").clicked() {
-                        self.current_layer = None;
-                        ui.close_menu();
+                    };
+                    if compact {
+                        ui.collapsing("CPlanes", planes);
+                    } else {
+                        egui::ComboBox::from_id_salt("viewport_named_cplanes")
+                            .selected_text("CPlanes")
+                            .show_ui(ui, planes)
+                            .response
+                            .on_hover_text("Restore a named construction plane");
                     }
-                    egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
-                        for (id, name) in layers {
-                            ui.push_id(id, |ui| {
-                                ui.horizontal(|ui| {
-                                    let mut visible = layers::visible(graph, id);
-                                    if ui.add_enabled(editable, egui::Checkbox::new(&mut visible, ""))
-                                        .on_hover_text("Toggle layer visibility").changed()
-                                    {
-                                        layer_visibility = Some((id, visible));
-                                    }
-                                    if let Some([r, g, b]) = layers::color(graph, id) {
-                                        let (rect, response) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
-                                        ui.painter().rect_filled(rect, 2.0, egui::Color32::from_rgb(r, g, b));
-                                        response.on_hover_text(format!("#{r:02X}{g:02X}{b:02X}"));
-                                    }
-                                    if ui.add_enabled_ui(visible, |ui| {
-                                        ui.selectable_label(current == Some(id), name)
-                                    }).inner.on_hover_text("Make this the current layer").clicked()
-                                    {
-                                        self.current_layer = Some(id);
-                                        ui.close_menu();
-                                    }
-                                });
-                            });
+                } else if self.explicit_construction_plane().is_some() {
+                    ui.weak("Custom CPlane")
+                        .on_hover_text("CPlane reset restores the default grid for this view.");
+                }
+                if surface_display == SurfaceDisplay::Zebra {
+                    ui.add(egui::Slider::new(&mut self.stripe_density, 4.0..=40.0).text("Density"));
+                    ui.weak("Mesh preview").on_hover_text(ZEBRA_HELP);
+                }
+                if !self.named_selections.is_empty() {
+                    named_selection = self.named_selections.menu(ui, &self.scene);
+                }
+                let layers = layers::entries(graph);
+                if !layers.is_empty() {
+                    let current = self.active_layer(graph);
+                    ui.menu_button("Layers", |ui| {
+                        if ui.selectable_label(current.is_none(), "Default").clicked() {
+                            self.current_layer = None;
+                            ui.close_menu();
                         }
+                        egui::ScrollArea::vertical()
+                            .max_height(240.0)
+                            .show(ui, |ui| {
+                                for (id, name) in layers {
+                                    ui.push_id(id, |ui| {
+                                        ui.horizontal(|ui| {
+                                            let mut visible = layers::visible(graph, id);
+                                            if ui
+                                                .add_enabled(
+                                                    editable,
+                                                    egui::Checkbox::new(&mut visible, ""),
+                                                )
+                                                .on_hover_text("Toggle layer visibility")
+                                                .changed()
+                                            {
+                                                layer_visibility = Some((id, visible));
+                                            }
+                                            if let Some([r, g, b]) = layers::color(graph, id) {
+                                                let (rect, response) = ui.allocate_exact_size(
+                                                    egui::vec2(12.0, 12.0),
+                                                    egui::Sense::hover(),
+                                                );
+                                                ui.painter().rect_filled(
+                                                    rect,
+                                                    2.0,
+                                                    egui::Color32::from_rgb(r, g, b),
+                                                );
+                                                response.on_hover_text(format!(
+                                                    "#{r:02X}{g:02X}{b:02X}"
+                                                ));
+                                            }
+                                            if ui
+                                                .add_enabled_ui(visible, |ui| {
+                                                    ui.selectable_label(current == Some(id), name)
+                                                })
+                                                .inner
+                                                .on_hover_text("Make this the current layer")
+                                                .clicked()
+                                            {
+                                                self.current_layer = Some(id);
+                                                ui.close_menu();
+                                            }
+                                        });
+                                    });
+                                }
+                            });
                     });
-                });
-            }
-            if self.drawing.tool == Tool::Select {
-                let selected = self.drawing_settings.show_move_handles;
-                if ui.add_enabled(editable, egui::SelectableLabel::new(selected, "Transform handles"))
-                    .on_hover_text("Drag an inner handle to move, the ring to rotate, or an outer square to scale along its axis.")
+                }
+                if self.drawing.tool == Tool::Select {
+                    let selected = self.drawing_settings.show_move_handles;
+                    let handles = egui::SelectableLabel::new(selected, "Transform handles");
+                    if ui
+                        .add_enabled(editable, handles)
+                        .on_hover_text(
+                            "Drag an inner handle to move, the ring to rotate, \
+                             or an outer square to scale along its axis.",
+                        )
+                        .clicked()
+                    {
+                        self.drawing_settings.show_move_handles = !selected;
+                    }
+                }
+                if ui
+                    .selectable_label(self.zoom_window.is_some(), "Zoom window")
+                    .on_hover_text("Drag a rectangle to frame part of the viewport")
                     .clicked()
                 {
-                    self.drawing_settings.show_move_handles = !selected;
+                    self.zoom_window = if self.zoom_window.is_some() {
+                        None
+                    } else {
+                        Some(ZoomWindow::Ready)
+                    };
+                    if compact {
+                        ui.close_menu();
+                    }
                 }
+            };
+            if compact {
+                ui.menu_button("View", |ui| {
+                    ui.spacing_mut().interact_size.y = 32.0;
+                    let height = (ui.ctx().screen_rect().height() - 100.0).clamp(80.0, 420.0);
+                    egui::ScrollArea::vertical()
+                        .max_height(height)
+                        .show(ui, options);
+                });
+            } else {
+                options(ui);
             }
-            if ui.selectable_label(self.zoom_window.is_some(), "Zoom window")
-                .on_hover_text("Drag a rectangle to frame part of the viewport")
-                .clicked()
-            {
-                self.zoom_window = if self.zoom_window.is_some() { None } else { Some(ZoomWindow::Ready) };
-            }
-        });
+        };
+        if compact {
+            ui.horizontal(toolbar);
+        } else {
+            ui.horizontal_wrapped(toolbar);
+        }
         if surface_display != self.surface_display {
             self.set_surface_display(graph, selection, surface_display);
         }
@@ -2486,10 +2644,20 @@ impl ViewportPanel {
             let _ = self.named_cplane_command(&["restore", &name]);
         }
         let mut plane = self.construction_plane();
-        let rect = ui.available_rect_before_wrap();
+        let rect = ui.available_rect_before_wrap().intersect(bounds);
+        if !rect.is_finite() || !rect.is_positive() || !ui.is_rect_visible(rect) {
+            return None;
+        }
+        // Follow viewport resizes after a full-model fit, but leave manual
+        // navigation alone and keep the camera steady during parameter edits.
+        if self.fitted_camera != Some(self.camera) {
+            self.fitted_camera = None;
+        }
         let aspect = f64::from(rect.width()) / f64::from(rect.height());
-        if aspect.is_finite() && aspect > 0.0 {
-            self.last_aspect = aspect;
+        let resized = self.last_aspect != aspect;
+        self.last_aspect = aspect;
+        if std::mem::take(&mut self.fit_requested) || (resized && self.fitted_camera.is_some()) {
+            self.fit_visible_model();
         }
         let mut response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
 
@@ -2543,7 +2711,15 @@ impl ViewportPanel {
         if self.zoom_window.is_some() || face_selection.is_some() || picking_layer {
             response = response.on_hover_cursor(egui::CursorIcon::Crosshair);
         }
-        let zoom_overlay = self.drag_zoom_window(ui, &response, rect);
+        let navigating = self.touch_navigation(&response);
+        let zoom_overlay = if navigating {
+            if self.zoom_window.is_some() {
+                self.zoom_window = Some(ZoomWindow::Ready);
+            }
+            None
+        } else {
+            self.drag_zoom_window(ui, &response, rect)
+        };
         let project = ViewportProjection::new(&self.camera, rect);
         let painter = ui.painter_at(rect);
         let pick_object = |pointer| {
@@ -2564,10 +2740,11 @@ impl ViewportPanel {
                 })
         };
         let drawing = self.drawing.tool != Tool::Select;
-        let (moving_control, control_edit) = self
-            .control_grips
-            .interact(ui, &response, &project, editable);
+        let (moving_control, control_edit) =
+            self.control_grips
+                .interact(ui, &response, &project, editable && !navigating);
         let transform_frame = (editable
+            && !navigating
             && !zooming
             && face_selection.is_none()
             && !picking_layer
@@ -2598,7 +2775,7 @@ impl ViewportPanel {
             Some(ViewportEvent::Draw(control_edit))
         } else if let Some(transform) = transform {
             Some(ViewportEvent::Draw(transform))
-        } else if enter && self.drawing.tool.accepts_point_sequence() {
+        } else if (enter || finish_drawing) && self.drawing.tool.accepts_point_sequence() {
             self.drawing.finish_sequence().map(ViewportEvent::Draw)
         } else if enter {
             self.drawing
@@ -2608,12 +2785,8 @@ impl ViewportPanel {
         } else {
             None
         };
-        if !zooming
-            && !transforming
-            && !moving_control
-            && event.is_none()
-            && response.clicked_by(egui::PointerButton::Primary)
-        {
+        let free_pointer = !navigating && !zooming && !transforming && !moving_control;
+        if free_pointer && event.is_none() && response.clicked_by(egui::PointerButton::Primary) {
             if let Some(pointer) = response.interact_pointer_pos() {
                 if let Some(selected) = face_selection {
                     let chosen =
@@ -2670,7 +2843,7 @@ impl ViewportPanel {
                 }
             }
         }
-        if !zooming && !transforming && !moving_control {
+        if free_pointer {
             if response.dragged_by(egui::PointerButton::Middle)
                 || (response.dragged_by(egui::PointerButton::Primary)
                     && (shift || !self.camera.view.is_perspective()))
@@ -2683,7 +2856,7 @@ impl ViewportPanel {
                 self.camera.orbit(d.x as f64, d.y as f64);
             }
         }
-        if !zooming && !transforming && !moving_control && response.hovered() {
+        if free_pointer && response.hovered() {
             let scroll = ui.input(|i| i.raw_scroll_delta.y);
             if scroll.abs() > 0.0 {
                 self.camera.dolly(-scroll as f64);
@@ -2693,14 +2866,12 @@ impl ViewportPanel {
             if (!drawing && face_selection.is_none() && !picking_layer && response.double_clicked())
                 || fit_key
             {
-                let bbox = self.stats.bbox;
-                self.camera.zoom_to_fit(&bbox, self.last_aspect);
+                self.fit_visible_model();
             }
         }
 
         // --- paint callback ----------------------------------------------
-        let aspect = (rect.width() / rect.height().max(1.0)) as f64;
-        let view_projection = self.camera.view_proj(aspect);
+        let view_projection = self.camera.view_proj(self.last_aspect);
         let mvp = mat4_to_f32(&view_projection);
         let grid_mvp = self.drawing_settings.show_grid.then(|| {
             let spacing = self.drawing_settings.grid_spacing;
@@ -2715,6 +2886,10 @@ impl ViewportPanel {
         let callback = egui::PaintCallback {
             rect,
             callback: Arc::new(egui_glow::CallbackFn::new(move |info, painter| {
+                let vp = info.viewport_in_pixels();
+                if vp.width_px <= 0 || vp.height_px <= 0 {
+                    return;
+                }
                 let gl = painter.gl();
                 let Ok(mut s) = shared.lock() else { return };
                 if s.renderer.is_none() {
@@ -2726,7 +2901,6 @@ impl ViewportPanel {
                     r.replace_scene(gl, &batches);
                 }
                 use glow::HasContext as _;
-                let vp = info.viewport_in_pixels();
                 unsafe {
                     gl.viewport(vp.left_px, vp.from_bottom_px, vp.width_px, vp.height_px);
                     gl.enable(glow::SCISSOR_TEST);
@@ -2748,7 +2922,43 @@ impl ViewportPanel {
         ui.painter().add(callback);
 
         // --- overlay text ---------------------------------------------------
-        if self.scene.is_empty() && self.clipping.is_empty() {
+        if graph.nodes.is_empty() {
+            if editable
+                && !drawing
+                && !zooming
+                && !picking_layer
+                && face_selection.is_none()
+                && !self.control_grips.enabled()
+                && rect.width() >= 180.0
+                && rect.height() >= 96.0
+            {
+                let size = egui::vec2(176.0, 44.0);
+                let button = egui::Rect::from_center_size(rect.center(), size);
+                if ui
+                    .put(
+                        button,
+                        egui::Button::new("Open tower example").min_size(size),
+                    )
+                    .clicked()
+                    && !navigating
+                {
+                    event = Some(ViewportEvent::OpenTower);
+                }
+                if rect.height() >= 150.0 && rect.width() >= 244.0 {
+                    painter.text(
+                        button.center_bottom() + egui::vec2(0.0, 10.0),
+                        egui::Align2::CENTER_TOP,
+                        if compact {
+                            "Or try Circle 5 in Commands"
+                        } else {
+                            "Or press Ctrl / Cmd + K and try Circle 5"
+                        },
+                        egui::FontId::proportional(13.0),
+                        egui::Color32::from_rgb(170, 180, 193),
+                    );
+                }
+            }
+        } else if self.scene.is_empty() && self.clipping.is_empty() && !compact {
             painter.text(rect.center(), egui::Align2::CENTER_CENTER,
                 "Start a model with Ctrl / Cmd + K\nTry: Box 10 20 30 or Circle 5\nOpen a .mantis file from File, or drop it here",
                 egui::FontId::proportional(14.0), egui::Color32::from_rgb(170, 180, 193));
@@ -2793,7 +3003,7 @@ impl ViewportPanel {
             rect.left_bottom() + egui::vec2(8.0, -6.0),
             egui::Align2::LEFT_BOTTOM,
             if self.zoom_window.is_some() {
-                "Drag a rectangle to zoom · Esc cancel"
+                if compact { "Drag a rectangle to zoom" } else { "Drag a rectangle to zoom · Esc cancel" }
             } else if self.construction_plane_face.is_some() {
                 CPLANE_FACE_HINT
             } else if self.layer_pick {
@@ -2803,16 +3013,28 @@ impl ViewportPanel {
             } else if self.drawing.tool != Tool::Select {
                 if response.hovered() && self.drawing.intersection_search_pending(drawing_settings) {
                     "Finding curve intersections · Esc cancel"
+                } else if compact {
+                    self.drawing.hint().split(" · ").next().unwrap_or_default()
                 } else {
                     self.drawing.hint()
+                }
+            } else if compact {
+                use egui::os::OperatingSystem;
+                let touch = ui.input(|i| i.has_touch_screen())
+                    || matches!(ui.ctx().os(), OperatingSystem::Android | OperatingSystem::IOS);
+                match (touch, self.camera.view.is_perspective()) {
+                    (true, true) => "Tap to select · Drag to orbit · Pinch to zoom",
+                    (true, false) => "Tap to select · Drag to pan · Pinch to zoom",
+                    (false, true) => "Click to select · Drag to orbit · Scroll to zoom",
+                    (false, false) => "Click to select · Drag to pan · Scroll to zoom",
                 }
             } else if self.camera.view.is_perspective() {
                 "click select · shift-click add/remove · drag orbit · shift/middle-drag pan · scroll zoom · F fit"
             } else {
                 "click select · shift-click add/remove · drag pan · scroll zoom · F fit"
             },
-            egui::FontId::proportional(11.0),
-            egui::Color32::from_rgb(110, 118, 130),
+            egui::FontId::proportional(12.0),
+            egui::Color32::from_rgb(184, 195, 210),
         );
         if let Some(window) = zoom_overlay {
             painter.rect_filled(
@@ -2826,7 +3048,7 @@ impl ViewportPanel {
                 egui::Stroke::new(1.25, egui::Color32::from_rgb(91, 179, 238)),
                 egui::StrokeKind::Inside,
             );
-        } else if !zooming && self.drawing.tool != Tool::Select {
+        } else if !navigating && !zooming && self.drawing.tool != Tool::Select {
             let project = ViewportProjection::new(&self.camera, rect);
             if let Some(candidate) = response.hover_pos().and_then(|pointer| {
                 self.drawing
@@ -3016,6 +3238,8 @@ impl ViewportPanel {
     }
 
     pub fn cancel_drawing(&mut self) {
+        self.fit_requested = false;
+        self.fitted_camera = None;
         self.zoom_window = None;
         self.construction_plane_face = None;
         self.layer_pick = false;
@@ -3431,6 +3655,150 @@ mod tests {
     use mantis_graph::{GraphOp, ParamValue};
 
     const EPS: f64 = 1e-9;
+
+    // Exercise egui's layout and gesture routing without executing the GL callback.
+    fn compact_frame(
+        panel: &mut ViewportPanel,
+        ctx: &egui::Context,
+        height: f32,
+        events: Vec<egui::Event>,
+    ) -> (Option<egui::Rect>, Option<ViewportEvent>) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(320.0, height),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut event = None;
+        let output = ctx.run(input, |ctx| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::default())
+                .show(ctx, |ui| {
+                    event = panel.ui(ui, &Graph::new(), &BTreeSet::new(), true);
+                });
+        });
+        let rect = output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Callback(callback) => Some(callback.rect),
+            _ => None,
+        });
+        (rect, event)
+    }
+
+    #[test]
+    fn compact_toolbar_leaves_one_row_and_only_refits_on_resize_until_navigation() {
+        let ctx = egui::Context::default();
+        let mut panel = ViewportPanel::new();
+        panel.stats.bbox = BBox::from_points(&[Vec3::ZERO, Vec3::new(7.0, 4.0, 2.0)]);
+        panel.request_fit();
+        assert!(compact_frame(&mut panel, &ctx, 12.0, vec![]).0.is_none());
+        assert!(panel.fit_requested);
+        let rect = compact_frame(&mut panel, &ctx, 320.0, vec![]).0.unwrap();
+        assert!(rect.top() <= 52.0 && rect.width() <= 320.0);
+        let mut expected = Camera::default();
+        expected.zoom_to_fit(
+            &panel.stats.bbox,
+            f64::from(rect.width()) / f64::from(rect.height()),
+        );
+        assert_eq!(panel.camera, expected);
+        // Slider edits alone must not recenter the user's view.
+        panel.stats.bbox.include(Vec3::new(11.0, 6.0, 4.0));
+        panel.drawing.tool = Tool::SetPoint;
+        let next = compact_frame(&mut panel, &ctx, 320.0, vec![]).0.unwrap();
+        assert_eq!(next, rect);
+        assert_eq!(panel.camera, expected);
+
+        // Hiding the Design sheet makes the viewport much taller.
+        let tall = compact_frame(&mut panel, &ctx, 640.0, vec![]).0.unwrap();
+        expected.zoom_to_fit(
+            &panel.stats.bbox,
+            f64::from(tall.width()) / f64::from(tall.height()),
+        );
+        assert_eq!(panel.camera, expected);
+        compact_frame(&mut panel, &ctx, 320.0, vec![]);
+        assert!(panel.camera.distance < expected.distance);
+
+        panel.camera.dolly(300.0);
+        let moved = panel.camera;
+        compact_frame(&mut panel, &ctx, 640.0, vec![]);
+        assert_eq!(panel.camera, moved);
+        assert!(panel.fitted_camera.is_none());
+
+        panel.request_fit();
+        compact_frame(&mut panel, &ctx, 640.0, vec![]);
+        assert_eq!(panel.camera, expected);
+        panel.request_fit();
+        panel.cancel_drawing();
+        compact_frame(&mut panel, &ctx, 320.0, vec![]);
+        assert_eq!(panel.camera, expected);
+    }
+
+    #[test]
+    fn compact_empty_model_tap_opens_tower_but_drawing_keeps_the_canvas() {
+        let ctx = egui::Context::default();
+        let mut panel = ViewportPanel::new();
+        let rect = compact_frame(&mut panel, &ctx, 640.0, vec![]).0.unwrap();
+        let tap = |pressed| egui::Event::PointerButton {
+            pos: rect.center(),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for open_tower in [true, false] {
+            compact_frame(&mut panel, &ctx, 640.0, vec![tap(true)]);
+            let (_, event) = compact_frame(&mut panel, &ctx, 640.0, vec![tap(false)]);
+            assert_eq!(matches!(event, Some(ViewportEvent::OpenTower)), open_tower);
+            panel.drawing.tool = Tool::Point;
+            compact_frame(&mut panel, &ctx, 640.0, vec![]);
+        }
+    }
+
+    #[test]
+    fn compact_pinch_zooms_without_orbiting_or_selecting_on_release() {
+        use egui::{Event, TouchPhase};
+        // Start on the model, then repeat the same gesture on the toolbar.
+        for (y, zoom) in [(160.0, 2.0), (12.0, 1.0)] {
+            let ctx = egui::Context::default();
+            let mut panel = ViewportPanel::new();
+            let before = panel.camera;
+            let pos = |x| egui::pos2(x, y);
+            let touch = |id, phase, x| Event::Touch {
+                device_id: egui::TouchDeviceId(0),
+                id: egui::TouchId(id),
+                phase,
+                pos: pos(x),
+                force: None,
+            };
+            let button = |pressed| Event::PointerButton {
+                pos: pos(110.0),
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let mut frame = |events| {
+                assert!(compact_frame(&mut panel, &ctx, 640.0, events).1.is_none());
+            };
+            frame(vec![]);
+            frame(vec![button(true), touch(1, TouchPhase::Start, 110.0)]);
+            frame(vec![touch(2, TouchPhase::Start, 210.0)]);
+            frame(vec![
+                Event::PointerMoved(pos(60.0)),
+                touch(1, TouchPhase::Move, 60.0),
+                touch(2, TouchPhase::Move, 260.0),
+            ]);
+            frame(vec![touch(2, TouchPhase::End, 260.0)]);
+            frame(vec![button(false), touch(1, TouchPhase::End, 60.0)]);
+            assert_eq!(
+                panel.camera,
+                Camera {
+                    distance: before.distance / zoom,
+                    ..before
+                }
+            );
+            assert!(!panel.pinching);
+        }
+    }
 
     #[test]
     fn grid_controls_change_individual_settings_and_round_trip() {
