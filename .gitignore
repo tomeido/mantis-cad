@@ -15,3 +15,6 @@ dist/
 .*.mantis-tmp-*
 .*.mantis-lock
 .trunk/
+/interop/rhino/dotnet/**/obj/
+/interop/rhino/dotnet/**/bin/
+/interop/rhino/**/__pycache__/

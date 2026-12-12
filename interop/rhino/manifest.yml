@@ -1,0 +1,15 @@
+name: MantisCAD-Review
+version: 0.1.0-beta.1
+authors:
+  - MantisCAD contributors
+description: |
+  Compare design options in Rhino and Grasshopper. Save selected geometry or evaluated outputs as signed revisions in one local .mantis file. Review the file in a browser, without uploading it.
+  Run MantisCADReview in Rhino or add MantisCAD Capture in Grasshopper. Requires Windows x64, Rhino 8.21 or newer in the Rhino 8 series, and the .NET 8 runtime.
+url: "https://github.com/tomeido/mantis-cad/blob/main/docs/RHINO_REVIEW.md"
+icon: mantis-cad.png
+keywords:
+  - review
+  - revisions
+  - comparison
+  - grasshopper
+  - mantiscad

@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>MantisCADCapture</AssemblyName>
+    <AssemblyTitle>MantisCAD-Review</AssemblyTitle>
+    <Product>MantisCAD-Review</Product>
+    <TargetExt>.gha</TargetExt>
+    <Description>Capture evaluated Grasshopper geometry in MantisCAD Review.</Description>
+    <UseWindowsForms>true</UseWindowsForms>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Grasshopper" Version="[$(RhinoSdkVersion)]" />
+    <PackageReference Include="RhinoCommon" Version="[$(RhinoSdkVersion)]" />
+    <ProjectReference Include="../Review/Review.csproj" />
+    <EmbeddedResource Include="../../../../packaging/mantis-cad.png" LogicalName="MantisCAD.png" />
+  </ItemGroup>
+</Project>
