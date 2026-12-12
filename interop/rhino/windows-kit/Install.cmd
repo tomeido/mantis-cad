@@ -12,7 +12,11 @@ echo.
     "$version = 'MantisCAD-Review (0.1.0-beta.1)';" ^
     "$yak = Join-Path $env:ProgramFiles 'Rhino 8\System\Yak.exe';" ^
     "if (!(Test-Path -LiteralPath $package -PathType Leaf)) { throw 'Missing package. Extract the entire ZIP to one folder.' }" ^
-    "if ((Get-FileHash -Algorithm SHA256 -LiteralPath $package).Hash -ne $expected) { throw 'SHA-256 mismatch. Download a fresh ZIP from the official release.' }" ^
+    "$sha = [Security.Cryptography.SHA256]::Create();" ^
+    "$stream = [IO.File]::OpenRead($package);" ^
+    "try { $digest = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '') }" ^
+    "finally { $stream.Dispose(); $sha.Dispose() }" ^
+    "if ($digest -ne $expected) { throw 'SHA-256 mismatch. Download a fresh ZIP from the official release.' }" ^
     "if (!(Test-Path -LiteralPath $yak -PathType Leaf)) { throw 'Rhino 8 Yak.exe not found. See README.txt for a custom installation.' }" ^
     "if (Get-Process -Name Rhino -ErrorAction SilentlyContinue) { throw 'Close Rhino and Grasshopper, then run Install.cmd again.' }" ^
     "function Get-ReviewVersion {" ^

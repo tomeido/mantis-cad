@@ -3,9 +3,8 @@ param([Parameter(Mandatory)][string]$ZipPath, [Parameter(Mandatory)][string]$Yak
 $ErrorActionPreference = 'Stop'
 $root = Join-Path $env:RUNNER_TEMP 'Review test 한글'
 $kit = Join-Path $root 'Extracted files'
-$rhino = Join-Path $root 'Program Files\Rhino 8\System'
+$rhino = Join-Path $env:ProgramFiles 'Rhino 8\System'
 $yak = Join-Path $rhino 'Yak.exe'
-$original = $env:ProgramFiles
 $installer = Join-Path $kit 'Install.cmd'
 function Test-Installer([int]$Code, [string]$Message) {
     $log = (& $installer --non-interactive | Out-String)
@@ -20,8 +19,8 @@ if ($LASTEXITCODE -or ($existing -match '^MantisCAD-Review ')) { throw 'Expected
 Expand-Archive -LiteralPath $ZipPath -DestinationPath $kit
 $package = (Get-Item "$kit\*.yak").FullName
 $bytes = [IO.File]::ReadAllBytes($package)
+if (Test-Path -LiteralPath $rhino) { throw 'Expected a runner without Rhino' }
 try {
-    $env:ProgramFiles = Join-Path $root 'Program Files'
     Test-Installer 1 'Rhino 8 Yak.exe not found'
     New-Item -ItemType Directory -Path $rhino -Force | Out-Null
     Copy-Item -LiteralPath $YakPath -Destination $yak
@@ -33,7 +32,7 @@ try {
     Test-Installer 0 'Verified local install of MantisCAD-Review (0.1.0-beta.1)'
     Test-Installer 0 'Already installed'
 } finally {
-    $env:ProgramFiles = $original
+    if (Test-Path -LiteralPath $yak) { Remove-Item -LiteralPath $yak }
 }
 $installed = & $YakPath list
 if ($LASTEXITCODE -or $installed -notcontains 'MantisCAD-Review (0.1.0-beta.1)') { throw 'Wrong package' }
