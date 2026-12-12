@@ -239,6 +239,20 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         Arc::new(FnComponent {
+            type_name: "clipping_plane",
+            label: "Clipping Plane",
+            category: "Vector",
+            inputs: || {
+                vec![PortSpec::item_default(
+                    "frame",
+                    ValueKind::Plane,
+                    Value::Plane(Plane::world_xy()),
+                )]
+            },
+            outputs: || vec![PortSpec::item("plane", ValueKind::Plane)],
+            eval: |inputs, _| Ok(vec![Value::Plane(util::plane(inputs, 0, "frame")?)]),
+        }),
+        Arc::new(FnComponent {
             type_name: "plane_axes",
             label: "Plane from Axes",
             category: "Vector",

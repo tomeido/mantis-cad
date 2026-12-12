@@ -3,6 +3,7 @@
 
 mod align;
 mod block_manager;
+mod clipping;
 mod create_unique_block;
 mod explode_block;
 mod replace_block;
@@ -226,6 +227,18 @@ const COMMANDS: &[CommandSpec] = &[
         component: "insert_curve_knot",
         example: "InsertKnot 0.35",
         help: "Add a curve control point at a normalized parameter between 0 and 1 while preserving its shape. Add Copy to show the original.",
+    },
+    CommandSpec {
+        name: "RemoveKnot",
+        component: "remove_curve_knot",
+        example: "RemoveKnot 0.5",
+        help: "Remove an interior curve knot at a normalized parameter. Set a model-unit tolerance and add Copy to show the original.",
+    },
+    CommandSpec {
+        name: "RemoveMultiKnot",
+        component: "remove_multiple_curve_knots",
+        example: "RemoveMultiKnot",
+        help: "Remove repeated interior knots within a total tolerance. Add Full to include fully multiple knots and Copy to show the original.",
     },
     CommandSpec {
         name: "SetControlPoint",
@@ -708,16 +721,28 @@ const COMMANDS: &[CommandSpec] = &[
         help: "Project selected geometry onto the active construction plane or specify world xy, xz, or yz.",
     },
     CommandSpec {
+        name: "ExtractOriginalCaptives",
+        component: "",
+        example: "ExtractOriginalCaptives",
+        help: "Copy the undeformed input geometry linked to selected CageEdit results or cage control points.",
+    },
+    CommandSpec {
         name: "ReleaseFromCage",
         component: "",
         example: "ReleaseFromCage",
         help: "Detach selected CageEdit results from their cage while keeping their current shape and their downstream connections.",
     },
     CommandSpec {
+        name: "Cage",
+        component: "cage_control",
+        example: "Cage 0 0 0 2 2 2",
+        help: "Create an independent eight-point cage from two opposite XYZ corners or the bounds of selected geometry.",
+    },
+    CommandSpec {
         name: "CageEdit",
         component: "cage_edit_geometry",
         example: "CageEdit 8 0 0 1",
-        help: "Create an editable eight-point box cage around selected curves or meshes. Optionally enter a corner number from 1 to 8 and an initial XYZ offset. Add Copy to keep the originals.",
+        help: "Create an eight-point box cage, use Reuse to share an existing cage, or use Point with a corner number and XYZ position. Add Local for falloff, Rigid to preserve shape, or Copy to keep originals.",
     },
     CommandSpec {
         name: "Stretch",
@@ -882,10 +907,16 @@ const COMMANDS: &[CommandSpec] = &[
         help: "selected mesh(es): signed volume; meaningful for closed meshes",
     },
     CommandSpec {
+        name: "VolumeCentroid",
+        component: "volume_centroid",
+        example: "VolumeCentroid",
+        help: "Place a live enclosed-volume centroid point. Use Cumulative for the combined center of selected closed meshes.",
+    },
+    CommandSpec {
         name: "BoundingBox",
         component: "bbox",
         example: "BoundingBox",
-        help: "selected geometry: minimum and maximum coordinates",
+        help: "Show minimum and maximum coordinates. Use Box or Output=Curves for enclosing geometry, or Output=None for a dimension report. Supports World, CPlane, and Cumulative=No.",
     },
     CommandSpec {
         name: "Series",
@@ -915,10 +946,16 @@ const VIEW_COMMANDS: &[CommandSpec] = &[
         help: "Show the control points of one selected curve. Drag a control point to edit the curve in the current view.",
     },
     CommandSpec {
+        name: "CagePointsOn",
+        component: "",
+        example: "CagePointsOn",
+        help: "Show the eight controls of one selected cage or CageEdit result. Drag a corner in the current view to update linked objects.",
+    },
+    CommandSpec {
         name: "PointsOff",
         component: "",
         example: "PointsOff",
-        help: "Hide the curve control points.",
+        help: "Hide the curve or cage control points.",
     },
     CommandSpec {
         name: "BlockManager",
@@ -929,6 +966,18 @@ const VIEW_COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "Gumball", component: "", example: "Gumball on",
         help: "Show or hide the viewport handles for moving, rotating, and scaling selected geometry.",
+    },
+    CommandSpec {
+        name: "ClippingPlane", component: "clipping_plane", example: "ClippingPlane -5 -5 5 5",
+        help: "Create a viewport clipping plane from two CPlane corners. Options include Offset n and Flip.",
+    },
+    CommandSpec {
+        name: "EnableClippingPlane", component: "", example: "EnableClippingPlane",
+        help: "Enable selected clipping planes in the modeling viewport.",
+    },
+    CommandSpec {
+        name: "DisableClippingPlane", component: "", example: "DisableClippingPlane",
+        help: "Disable selected clipping planes in the modeling viewport.",
     },
     CommandSpec {
         name: "SetDisplayMode", component: "", example: "SetDisplayMode Wireframe",
@@ -1043,6 +1092,8 @@ const VIEW_COMMANDS: &[CommandSpec] = &[
     CommandSpec { name: "SelPrev", component: "", example: "SelPrev", help: "Restore the previous selection. Use DeselectOthersBeforeSelect=No to add it to the current selection." },
     CommandSpec { name: "SelLast", component: "", example: "SelLast", help: "Select the last geometry changed in this workspace session. Use DeselectOthersBeforeSelect=No to add it to the current selection." },
     CommandSpec { name: "SelBadObjects", component: "", example: "SelBadObjects", help: "Select visible geometry with invalid defining data, collapsed curves, or mesh integrity problems." },
+    CommandSpec { name: "SelControls", component: "", example: "SelControls", help: "Select active cage control points in the graph. Select a cage result first to limit the selection to its control points." },
+    CommandSpec { name: "SelCaptives", component: "", example: "SelCaptives", help: "Select the visible objects linked to selected cage points, or all active cage results when nothing is selected." },
     CommandSpec { name: "SelParents", component: "", example: "SelParents", help: "Select the nearest visible source objects of the selection. Use All without a selection to find every source." },
     CommandSpec { name: "SelChildren", component: "", example: "SelChildren", help: "Select the nearest visible dependent objects of the selection. Use All without a selection to find every dependent." },
     CommandSpec { name: "SelObjectsWithHistory", component: "", example: "SelObjectsWithHistory", help: "Select visible objects driven by other geometry in the model." },
@@ -1341,6 +1392,14 @@ impl CommandPalette {
                             })
                     }
                 }),
+                Ok((spec, options)) if spec.name == "ClippingPlane" && options.is_empty() => {
+                    viewport
+                        .start_clipping_plane(doc.editable())
+                        .map(|message| CommandResult {
+                            selection: selection.clone(),
+                            message,
+                        })
+                }
                 Ok((spec, options))
                     if spec.name == "RevCloud"
                         && (revision_cloud_points_arguments(&options).is_some()
@@ -1507,12 +1566,16 @@ impl CommandPalette {
                         selection: selection.clone(),
                         message,
                     }),
-                Ok((spec, options)) if matches!(spec.name, "PointsOn" | "PointsOff") => viewport
-                    .control_points_command(spec.name, &options, selection)
-                    .map(|message| CommandResult {
-                        selection: selection.clone(),
-                        message,
-                    }),
+                Ok((spec, options))
+                    if matches!(spec.name, "PointsOn" | "CagePointsOn" | "PointsOff") =>
+                {
+                    viewport
+                        .control_points_command(doc, spec.name, &options, selection)
+                        .map(|message| CommandResult {
+                            selection: selection.clone(),
+                            message,
+                        })
+                }
                 Ok((spec, options)) if spec.name == "MaxViewport" => viewport
                     .maximize_command(&options)
                     .map(|message| CommandResult {
@@ -1577,6 +1640,19 @@ impl CommandPalette {
                     viewport
                         .change_object_visibility(doc, selection, spec.name, &options)
                         .map(|(selection, message)| CommandResult { selection, message })
+                }
+                Ok((spec, options)) if matches!(spec.name, "SelControls" | "SelCaptives") => {
+                    let controls = spec.name == "SelControls";
+                    select_cage_links(doc.display_graph(), selection, controls, &options).map(
+                        |mut result| {
+                            if !controls {
+                                result.selection = viewport.visible_selection(&result.selection);
+                                result.message =
+                                    format!("Selected {} cage result(s).", result.selection.len());
+                            }
+                            result
+                        },
+                    )
                 }
                 Ok((spec, options)) if spec.name == "SelPrev" => {
                     restore_selection(viewport, selection, previous_selection, spec.name, &options)
@@ -1964,6 +2040,9 @@ pub fn visible_dxf(
     let mut layer_styles = BTreeMap::new();
     let mut omitted = 0;
     for item in crate::viewport::collect_scene(graph, &doc.last_eval, visibility) {
+        if graph.nodes[&item.node].type_name == "cage_control" {
+            continue;
+        }
         let geometry = match item.geom {
             SceneGeom::Curve(curve) => DxfGeometry::Curve((*curve).clone()),
             SceneGeom::Point(point) => DxfGeometry::Point(point),
@@ -2434,6 +2513,60 @@ fn restore_selection(
     Ok(CommandResult { selection, message })
 }
 
+fn select_cage_links(
+    graph: &mantis_graph::Graph,
+    current: &BTreeSet<NodeId>,
+    select_controls: bool,
+    options: &[&str],
+) -> Result<CommandResult, String> {
+    let command = if select_controls {
+        "SelControls"
+    } else {
+        "SelCaptives"
+    };
+    if !options.is_empty() {
+        return Err(format!("{command} takes no arguments."));
+    }
+    let edges = graph
+        .edges
+        .iter()
+        .filter(|edge| cage_corner_input(graph, edge.to));
+    let cages: BTreeSet<_> = edges
+        .clone()
+        .filter(|edge| {
+            current.is_empty() || current.contains(&edge.to.0) || current.contains(&edge.from.0)
+        })
+        .map(|edge| edge.to.0)
+        .collect();
+    let controls: BTreeSet<_> = edges
+        .clone()
+        .filter(|edge| cages.contains(&edge.to.0))
+        .map(|edge| edge.from.0)
+        .collect();
+    let selection = if select_controls {
+        controls
+    } else {
+        edges
+            .filter(|edge| {
+                controls.contains(&edge.from.0)
+                    && graph.nodes.get(&edge.to.0).is_some_and(is_cage_result)
+            })
+            .map(|edge| edge.to.0)
+            .collect()
+    };
+    let selection =
+        crate::viewport::object_locks::unlocked_selection(graph, &selection).into_owned();
+    let kind = if select_controls {
+        "cage control point(s)"
+    } else {
+        "cage result(s)"
+    };
+    Ok(CommandResult {
+        message: format!("Selected {} {kind}.", selection.len()),
+        selection,
+    })
+}
+
 fn keep_current_selection(command: &str, options: &[&str]) -> Result<bool, String> {
     match options {
         [] => Ok(false),
@@ -2558,6 +2691,47 @@ impl Recipe {
             }
         }
         id
+    }
+    fn cage_corner(&mut self, index: usize, coordinates: [f64; 3]) -> NodeId {
+        let point = self.add("point_xyz");
+        let label = format!("Cage corner {}", mantis_kernel::cage::CAGE_CORNERS[index]);
+        self.param(point, "label", ParamValue::Text(label));
+        self.param(point, "__preview", ParamValue::Bool(false));
+        for (port, (value, label)) in coordinates
+            .into_iter()
+            .zip(["cage X", "cage Y", "cage Z"])
+            .enumerate()
+        {
+            self.number(point, port as u16, value, label);
+        }
+        point
+    }
+    fn cage_controls(
+        &mut self,
+        bounds: mantis_kernel::BBox,
+        offset: Option<(usize, mantis_kernel::Vec3)>,
+    ) -> Vec<(NodeId, u16)> {
+        let mut corners = mantis_kernel::cage::cage_corners(bounds);
+        if let Some((index, offset)) = offset {
+            corners[index] = corners[index] + offset;
+        }
+        let minimum = self.vector_node(
+            &[bounds.min.x, bounds.min.y, bounds.min.z],
+            "cage rest minimum",
+        );
+        let maximum = self.vector_node(
+            &[bounds.max.x, bounds.max.y, bounds.max.z],
+            "cage rest maximum",
+        );
+        let handles = corners
+            .into_iter()
+            .enumerate()
+            .map(|(index, point)| self.cage_corner(index, [point.x, point.y, point.z]));
+        [minimum, maximum]
+            .into_iter()
+            .chain(handles)
+            .map(|id| (id, 0))
+            .collect()
     }
     fn frame(&mut self, plane: Plane, labels: [&str; 3]) -> NodeId {
         let frame = self.add("plane_axes");
@@ -4607,31 +4781,533 @@ fn execute_make_2d(
     })
 }
 
+fn is_cage_result(node: &mantis_graph::Node) -> bool {
+    matches!(
+        node.type_name.as_str(),
+        "cage_edit_geometry" | "cage_edit_mesh"
+    )
+}
+
+fn cage_input_offset(node: &mantis_graph::Node) -> Option<u16> {
+    if is_cage_result(node) {
+        Some(1)
+    } else if node.type_name == "cage_control" {
+        Some(0)
+    } else {
+        None
+    }
+}
+
+fn cage_corner_input(graph: &mantis_graph::Graph, (id, port): (NodeId, u16)) -> bool {
+    graph
+        .nodes
+        .get(&id)
+        .and_then(cage_input_offset)
+        .is_some_and(|offset| (offset + 2..=offset + 9).contains(&port))
+}
+
+pub(crate) fn cage_corner_sources(
+    graph: &mantis_graph::Graph,
+    cage: NodeId,
+) -> Option<Vec<(NodeId, u16)>> {
+    let offset = graph.nodes.get(&cage).and_then(cage_input_offset)? + 2;
+    let mut corners = [None; 8];
+    for edge in &graph.edges {
+        if edge.to.0 == cage && (offset..offset + 8).contains(&edge.to.1) {
+            corners[usize::from(edge.to.1 - offset)] = Some(edge.from);
+        }
+    }
+    corners.into_iter().collect()
+}
+
+fn move_cage_point(
+    doc: &mut Document,
+    selection: &BTreeSet<NodeId>,
+    args: &[&str],
+) -> Result<CommandResult, String> {
+    let [_, corner, x, y, z] = args else {
+        return Err(
+            "Select a cage or CageEdit result and use CageEdit Point <corner 1 to 8> <x> <y> <z>."
+                .into(),
+        );
+    };
+    if selection.len() != 1 {
+        return Err("Select one cage or CageEdit result to move a cage point.".into());
+    }
+    let cage = *selection.first().unwrap();
+    let index = corner
+        .parse::<usize>()
+        .ok()
+        .filter(|index| (1..=8).contains(index))
+        .ok_or("CageEdit Point needs a corner from 1 to 8.")?
+        - 1;
+    let coordinates = [x, y, z].map(|value| value.parse::<f64>().ok().filter(|v| v.is_finite()));
+    let [Some(x), Some(y), Some(z)] = coordinates else {
+        return Err("CageEdit Point needs three finite coordinates.".into());
+    };
+    let coordinates = [x, y, z];
+    let corners = cage_corner_sources(&doc.graph, cage)
+        .ok_or("Select one active eight-point cage or CageEdit result.")?;
+    let source = corners[index];
+    let links = doc
+        .graph
+        .edges
+        .iter()
+        .filter(|edge| edge.from == source && cage_corner_input(&doc.graph, edge.to))
+        .map(|edge| edge.to)
+        .collect::<Vec<_>>();
+    let mut recipe = Recipe::default();
+    let source_node = &doc.graph.nodes[&source.0];
+    let sliders = (source.1 == 0 && source_node.type_name == "point_xyz")
+        .then(|| {
+            (0..3)
+                .map(|axis| {
+                    let edge = doc
+                        .graph
+                        .edges
+                        .iter()
+                        .find(|edge| edge.to == (source.0, axis))?;
+                    let node = doc.graph.nodes.get(&edge.from.0)?;
+                    let private = doc
+                        .graph
+                        .edges
+                        .iter()
+                        .filter(|wire| wire.from.0 == node.id)
+                        .count()
+                        == 1;
+                    (edge.from.1 == 0 && node.type_name == "number_slider" && private)
+                        .then_some(node)
+                })
+                .collect::<Option<Vec<_>>>()
+        })
+        .flatten();
+    if let Some(sliders) = sliders {
+        for (slider, value) in sliders.into_iter().zip(coordinates) {
+            let min = slider
+                .params
+                .get("min")
+                .and_then(ParamValue::as_number)
+                .unwrap_or(0.0);
+            let max = slider
+                .params
+                .get("max")
+                .and_then(ParamValue::as_number)
+                .unwrap_or(10.0);
+            if value < min {
+                recipe.param(slider.id, "min", ParamValue::Number(value));
+            }
+            if value > max {
+                recipe.param(slider.id, "max", ParamValue::Number(value));
+            }
+            recipe.param(slider.id, "value", ParamValue::Number(value));
+        }
+    } else {
+        let point = recipe.cage_corner(index, coordinates);
+        recipe.ops.extend(links.iter().map(|&to| GraphOp::Connect {
+            from: (point, 0),
+            to,
+        }));
+        recipe.layout(doc);
+    }
+    let (_, evaluated) = recipe.evaluate(doc, "CageEdit Point")?;
+    for (id, _) in links {
+        if let Some(error) = evaluated.errors.get(&id) {
+            return Err(format!("CageEdit Point: {error}"));
+        }
+    }
+    doc.end_gesture();
+    doc.apply_ops(recipe.ops)?;
+    Ok(CommandResult {
+        message: format!("Moved cage corner {}.", index + 1),
+        selection: selection.clone(),
+    })
+}
+
+fn create_cage(
+    doc: &mut Document,
+    selection: &BTreeSet<NodeId>,
+    args: &[&str],
+) -> Result<CommandResult, String> {
+    use mantis_kernel::{cage::cage_bounds, BBox, Vec3};
+
+    let bounds = if args.is_empty() && !selection.is_empty() {
+        doc.evaluate();
+        selection.iter().try_fold(BBox::EMPTY, |bounds, id| {
+            let value = doc
+                .last_eval
+                .outputs
+                .get(id)
+                .and_then(|values| values.first())
+                .ok_or("The selected cage boundary geometry must evaluate first.")?;
+            value
+                .geometry_bounds(None)
+                .map(|object| bounds.union(object))
+        })?
+    } else {
+        let coordinates = args
+            .iter()
+            .map(|value| value.parse::<f64>().ok().filter(|v| v.is_finite()))
+            .collect::<Option<Vec<_>>>();
+        let Some([x1, y1, z1, x2, y2, z2]) = coordinates.as_deref() else {
+            return Err(
+                "Select geometry and use Cage, or enter Cage followed by two opposite XYZ corners."
+                    .into(),
+            );
+        };
+        let points = [Vec3::new(*x1, *y1, *z1), Vec3::new(*x2, *y2, *z2)];
+        BBox::from_points(&points)
+    };
+    let mut recipe = Recipe::default();
+    let controls = recipe.cage_controls(cage_bounds(bounds)?, None);
+    let cage = recipe.add("cage_control");
+    recipe.ops.extend(
+        controls
+            .into_iter()
+            .enumerate()
+            .map(|(port, from)| GraphOp::Connect {
+                from,
+                to: (cage, port as u16),
+            }),
+    );
+    recipe.layout(doc);
+    recipe.evaluate(doc, "Cage")?;
+    doc.end_gesture();
+    doc.apply_ops(recipe.ops)?;
+    Ok(CommandResult {
+        selection: BTreeSet::from([cage]),
+        message: "Created an eight-point box cage.".into(),
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BoundingBoxOutput {
+    Mesh,
+    Curves,
+    Report,
+}
+
+fn execute_volume_centroid(
+    doc: &mut Document,
+    selection: &BTreeSet<NodeId>,
+    args: &[&str],
+    layer: Option<NodeId>,
+) -> Result<CommandResult, String> {
+    let cumulative = match args {
+        [] => false,
+        [option]
+            if option.eq_ignore_ascii_case("cumulative")
+                || option.eq_ignore_ascii_case("cumulative=yes") =>
+        {
+            true
+        }
+        [option] if option.eq_ignore_ascii_case("cumulative=no") => false,
+        _ => {
+            return Err("Use VolumeCentroid with optional Cumulative=Yes or Cumulative=No.".into())
+        }
+    };
+    let selected = ordered_selection(doc, selection);
+    if selected.is_empty() {
+        return Err("Select closed meshes to measure with VolumeCentroid.".into());
+    }
+    if selected.len() > 256 {
+        return Err("Select at most 256 nodes for one command.".into());
+    }
+    let mut recipe = Recipe::default();
+    let (sources, component) = if cumulative {
+        (vec![recipe.merge(&selected)], "combined_volume_centroid")
+    } else {
+        (selected, "volume_centroid")
+    };
+    let mut result = Vec::new();
+    for source in sources {
+        let id = recipe.add(component);
+        recipe.wire(source, id, 0);
+        if let Some(layer) = layer {
+            recipe.param(
+                id,
+                crate::viewport::layers::LAYER_MEMBERSHIP,
+                ParamValue::Text(layer.to_hex()),
+            );
+        }
+        result.push(id);
+    }
+    recipe.layout(doc);
+    let (_, evaluated) = recipe.evaluate(doc, "VolumeCentroid")?;
+    let mut coordinates = Vec::new();
+    for id in &result {
+        append_centroid_coordinates(&evaluated.outputs[id][0], &mut coordinates);
+    }
+    if coordinates.is_empty() {
+        return Err("VolumeCentroid found no closed meshes to measure.".into());
+    }
+    doc.end_gesture();
+    doc.apply_ops(recipe.ops)?;
+    Ok(CommandResult {
+        message: coordinates.join("\n"),
+        selection: result.into_iter().collect(),
+    })
+}
+
+fn append_centroid_coordinates(value: &Value, coordinates: &mut Vec<String>) {
+    match value {
+        Value::Vector(point) => coordinates.push(format!(
+            "Volume centroid · ({}, {}, {})",
+            point.x, point.y, point.z
+        )),
+        Value::List(items) => {
+            for item in items {
+                append_centroid_coordinates(item, coordinates);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn bounding_box_report(
+    doc: &mut Document,
+    selected: &[NodeId],
+    selection: &BTreeSet<NodeId>,
+    plane: Option<Plane>,
+    individual: bool,
+) -> Result<CommandResult, String> {
+    doc.evaluate();
+    let values = selected
+        .iter()
+        .map(|id| {
+            doc.last_eval
+                .outputs
+                .get(id)
+                .and_then(|outputs| outputs.first())
+                .ok_or("Selected geometry must evaluate before reporting bounds.")
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let frame_name = if plane.is_some() { "CPlane" } else { "World" };
+    let plane = plane.unwrap_or_else(Plane::world_xy);
+    let measurements = if individual {
+        values
+            .into_iter()
+            .map(|value| mantis_graph::bounds_in_plane([value], plane).map(|(bounds, _)| bounds))
+            .collect::<Result<Vec<_>, _>>()?
+    } else {
+        vec![mantis_graph::bounds_in_plane(values, plane)?.0]
+    };
+    let format_bounds = |bounds: mantis_kernel::BBox| {
+        let size = bounds.max - bounds.min;
+        let [x, y, z, min_x, min_y, min_z, max_x, max_y, max_z] = [
+            size.x,
+            size.y,
+            size.z,
+            bounds.min.x,
+            bounds.min.y,
+            bounds.min.z,
+            bounds.max.x,
+            bounds.max.y,
+            bounds.max.z,
+        ]
+        .map(|value| if value == 0.0 { 0.0 } else { value });
+        format!(
+            "{x} × {y} × {z} · Min ({min_x}, {min_y}, {min_z}) · Max ({max_x}, {max_y}, {max_z})",
+        )
+    };
+    let message =
+        if individual && measurements.len() > 1 {
+            let mut rows = vec![format!("{frame_name} bounding boxes")];
+            rows.extend(measurements.into_iter().enumerate().map(|(index, bounds)| {
+                format!("Object {} · {}", index + 1, format_bounds(bounds))
+            }));
+            rows.join("\n")
+        } else {
+            format!(
+                "{frame_name} bounding box · {}",
+                format_bounds(measurements[0])
+            )
+        };
+    Ok(CommandResult {
+        selection: selection.clone(),
+        message,
+    })
+}
+
+fn execute_bounding_box(
+    doc: &mut Document,
+    selection: &BTreeSet<NodeId>,
+    args: &[&str],
+    construction_plane: Option<Plane>,
+    layer: Option<NodeId>,
+) -> Result<CommandResult, String> {
+    let mut individual = false;
+    let mut plane = None;
+    let mut output = BoundingBoxOutput::Mesh;
+    for option in args {
+        match option.to_ascii_lowercase().as_str() {
+            "box" | "meshes" | "output=meshes" => output = BoundingBoxOutput::Mesh,
+            "curves" | "output=curves" => output = BoundingBoxOutput::Curves,
+            "none" | "output=none" => output = BoundingBoxOutput::Report,
+            "world" | "coordinatesystem=world" => plane = None,
+            "cplane" | "coordinatesystem=cplane" => plane = Some(construction_plane.unwrap_or_else(Plane::world_xy)),
+            "cumulative=yes" => individual = false,
+            "cumulative=no" | "individual" => individual = true,
+            _ => {
+                return Err(
+                    "Use BoundingBox Box, Output=Curves, or Output=None with optional World, CPlane, or Cumulative=No.".into(),
+                )
+            }
+        }
+    }
+    let selected = ordered_selection(doc, selection);
+    if selected.is_empty() {
+        return Err("Select geometry to enclose with BoundingBox.".into());
+    }
+    if selected.len() > 256 {
+        return Err("Select at most 256 nodes for one command.".into());
+    }
+    if output == BoundingBoxOutput::Report {
+        return bounding_box_report(doc, &selected, selection, plane, individual);
+    }
+    let mut recipe = Recipe::default();
+    let sources = if individual {
+        selected
+    } else {
+        vec![recipe.merge(&selected)]
+    };
+    let frame = plane
+        .filter(|plane| *plane != Plane::world_xy())
+        .map(|plane| {
+            recipe.frame(
+                plane,
+                [
+                    "bounding plane origin",
+                    "bounding plane X",
+                    "bounding plane Y",
+                ],
+            )
+        });
+    let curve_output = (output == BoundingBoxOutput::Curves).then(|| {
+        let toggle = recipe.add("bool_toggle");
+        recipe.param(toggle, "value", ParamValue::Bool(true));
+        recipe.param(
+            toggle,
+            "label",
+            ParamValue::Text("Bounding face curves".into()),
+        );
+        toggle
+    });
+    let mut result = BTreeSet::new();
+    for source in sources {
+        let id = recipe.add("bounding_box_geometry");
+        recipe.wire(source, id, 0);
+        if let Some(frame) = frame {
+            recipe.wire(frame, id, 1);
+        }
+        if let Some(toggle) = curve_output {
+            recipe.wire(toggle, id, 2);
+        }
+        if let Some(layer) = layer {
+            recipe.param(
+                id,
+                crate::viewport::layers::LAYER_MEMBERSHIP,
+                ParamValue::Text(layer.to_hex()),
+            );
+        }
+        result.insert(id);
+    }
+    recipe.layout(doc);
+    recipe.evaluate(doc, "BoundingBox")?;
+    doc.end_gesture();
+    doc.apply_ops(recipe.ops)?;
+    Ok(CommandResult {
+        message: format!("Created {} bounding object(s).", result.len()),
+        selection: result,
+    })
+}
+
+fn geometry_snapshot(value: &Value) -> Option<mantis_graph::geometry::GeometryData> {
+    use mantis_graph::geometry::{GeometryData, GeometryRecord};
+
+    if let Value::List(values) = value {
+        let items = values
+            .iter()
+            .map(geometry_snapshot)
+            .collect::<Option<Vec<_>>>()?;
+        return Some(GeometryData::Collection { items });
+    }
+    GeometryRecord::from_value(value, String::new()).map(|record| record.geometry)
+}
+
+fn extract_original_captives(
+    doc: &mut Document,
+    selection: &BTreeSet<NodeId>,
+    args: &[&str],
+) -> Result<CommandResult, String> {
+    use crate::viewport::layers::{membership, LAYER_MEMBERSHIP};
+    use mantis_graph::geometry::GeometryRecord;
+
+    if !args.is_empty() || selection.is_empty() {
+        return Err(
+            "Select CageEdit results or control points and enter ExtractOriginalCaptives.".into(),
+        );
+    }
+    let cages = select_cage_links(&doc.graph, selection, false, &[])?.selection;
+    let (linked_cages, sources): (BTreeSet<_>, BTreeSet<_>) = doc
+        .graph
+        .edges
+        .iter()
+        .filter(|edge| edge.to.1 == 0 && cages.contains(&edge.to.0))
+        .map(|edge| (edge.to.0, edge.from))
+        .unzip();
+    if cages.is_empty() || linked_cages != cages {
+        return Err("Each selected cage must have linked input geometry.".into());
+    }
+
+    doc.evaluate();
+    let mut recipe = Recipe::default();
+    for (source, port) in sources {
+        let node = &doc.graph.nodes[&source];
+        let geometry = doc
+            .last_eval
+            .outputs
+            .get(&source)
+            .and_then(|values| values.get(usize::from(port)))
+            .and_then(geometry_snapshot)
+            .ok_or("The original cage input did not produce extractable geometry.")?;
+        let name = node.params.get("label").and_then(ParamValue::as_text);
+        let record = GeometryRecord {
+            name: name.unwrap_or("Original cage geometry").to_owned(),
+            layer: String::new(),
+            geometry,
+            source: None,
+        };
+        let id = recipe.add("imported_geometry");
+        recipe.param(id, "label", ParamValue::Text(record.name.clone()));
+        recipe.param(id, "data", ParamValue::Text(record.to_json()?));
+        recipe.param(id, "preserve_normals", ParamValue::Bool(true));
+        if let Some(layer) = membership(&doc.graph, node) {
+            recipe.param(id, LAYER_MEMBERSHIP, ParamValue::Text(layer.to_hex()));
+        }
+    }
+    recipe.layout(doc);
+    recipe.evaluate(doc, "ExtractOriginalCaptives")?;
+    doc.end_gesture();
+    doc.apply_ops(recipe.ops)?;
+    let selection: BTreeSet<_> = recipe.added.into_iter().collect();
+    Ok(CommandResult {
+        message: format!("Extracted {} original cage input(s).", selection.len()),
+        selection,
+    })
+}
+
 fn release_from_cage(
     doc: &mut Document,
     selection: &BTreeSet<NodeId>,
     args: &[&str],
 ) -> Result<CommandResult, String> {
-    use mantis_graph::geometry::{GeometryData, GeometryRecord};
-
-    fn snapshot(value: &Value) -> Option<GeometryData> {
-        if let Value::List(values) = value {
-            let items = values.iter().map(snapshot).collect::<Option<Vec<_>>>()?;
-            return Some(GeometryData::Collection { items });
-        }
-        GeometryRecord::from_value(value, String::new()).map(|record| record.geometry)
-    }
+    use mantis_graph::geometry::GeometryRecord;
 
     if !args.is_empty() || selection.is_empty() {
         return Err("Select CageEdit results and enter ReleaseFromCage.".into());
     }
     for id in selection {
-        if !doc.graph.nodes.get(id).is_some_and(|node| {
-            matches!(
-                node.type_name.as_str(),
-                "cage_edit_geometry" | "cage_edit_mesh"
-            )
-        }) {
+        if !doc.graph.nodes.get(id).is_some_and(is_cage_result) {
             return Err("ReleaseFromCage needs CageEdit results.".into());
         }
     }
@@ -4648,7 +5324,8 @@ fn release_from_cage(
             .get(&id)
             .and_then(|values| values.first())
             .ok_or("CageEdit must evaluate before it can be released.")?;
-        let geometry = snapshot(value).ok_or("CageEdit did not produce releasable geometry.")?;
+        let geometry =
+            geometry_snapshot(value).ok_or("CageEdit did not produce releasable geometry.")?;
         let record = GeometryRecord {
             name: node
                 .params
@@ -4788,6 +5465,31 @@ fn execute_with_context(
     if spec.name == "ReleaseFromCage" {
         return release_from_cage(doc, selection, &args);
     }
+    if spec.name == "ExtractOriginalCaptives" {
+        return extract_original_captives(doc, selection, &args);
+    }
+    if spec.name == "ClippingPlane" {
+        return clipping::create(doc, &args, construction_plane, layer);
+    }
+    if matches!(spec.name, "EnableClippingPlane" | "DisableClippingPlane") {
+        return clipping::set_enabled(doc, selection, &args, spec.name == "EnableClippingPlane");
+    }
+    if spec.name == "Cage" {
+        return create_cage(doc, selection, &args);
+    }
+    if spec.name == "VolumeCentroid" {
+        return execute_volume_centroid(doc, selection, &args, layer);
+    }
+    if spec.name == "BoundingBox" && !args.is_empty() {
+        return execute_bounding_box(doc, selection, &args, construction_plane, layer);
+    }
+    if spec.name == "CageEdit"
+        && args
+            .first()
+            .is_some_and(|arg| arg.eq_ignore_ascii_case("point"))
+    {
+        return move_cage_point(doc, selection, &args);
+    }
     if spec.name == "ReplaceBlock" {
         return replace_block::execute(doc, selection, &args);
     }
@@ -4904,12 +5606,40 @@ fn execute_with_context(
             | "SetControlPoint"
             | "ReducePolyline"
             | "InsertKnot"
+            | "RemoveKnot"
+            | "RemoveMultiKnot"
             | "FitCrv"
     ) && args
         .last()
         .is_some_and(|value| value.eq_ignore_ascii_case("copy"));
     if keep_input_visible {
         args.pop();
+    }
+    let cage_rigid = spec.name == "CageEdit"
+        && args
+            .last()
+            .is_some_and(|value| value.eq_ignore_ascii_case("rigid"));
+    if cage_rigid {
+        args.pop();
+    }
+    let cage_falloff = match args.as_slice() {
+        [.., option, distance]
+            if spec.name == "CageEdit" && option.eq_ignore_ascii_case("local") =>
+        {
+            let distance = distance
+                .parse::<f64>()
+                .ok()
+                .filter(|value| value.is_finite() && *value > 0.0)
+                .ok_or("CageEdit Local needs a finite, positive falloff distance.")?;
+            args.truncate(args.len() - 2);
+            Some(distance)
+        }
+        _ => None,
+    };
+    let reuse_cage = spec.name == "CageEdit"
+        && matches!(args.as_slice(), [option] if option.eq_ignore_ascii_case("reuse"));
+    if reuse_cage {
+        args.clear();
     }
     let directional_scale = matches!(spec.name, "Scale1D" | "Scale2D");
     let scale_in_plane = directional_scale
@@ -4923,6 +5653,19 @@ fn execute_with_context(
         && args
             .first()
             .is_some_and(|value| value.eq_ignore_ascii_case("3point"));
+    let mut remove_fully_multiple = false;
+    if spec.name == "RemoveMultiKnot" {
+        match args.last().map(|arg| arg.to_ascii_lowercase()).as_deref() {
+            Some("full" | "removefullymultipleknots=yes") => {
+                remove_fully_multiple = true;
+                args.pop();
+            }
+            Some("removefullymultipleknots=no") => {
+                args.pop();
+            }
+            _ => {}
+        }
+    }
     let arity = |allowed: &[usize]| -> Result<(), String> {
         if allowed.contains(&args.len()) {
             Ok(())
@@ -5402,6 +6145,8 @@ fn execute_with_context(
         "Unweld" | "ReduceMesh" => arity(&[1])?,
         "Smooth" => arity(&[0, 1, 2])?,
         "ReducePolyline" | "InsertKnot" => arity(&[1])?,
+        "RemoveKnot" => arity(&[1, 2])?,
+        "RemoveMultiKnot" => arity(&[0, 1])?,
         "OffsetMesh" => arity(&[1, 2, 3])?,
         "PlanarSrf" => arity(&[0, 1])?,
         "Cap" | "FillMeshHoles" => arity(&[0, 1])?,
@@ -5566,6 +6311,23 @@ fn execute_with_context(
             return Err("Select at most 256 nodes for one command.".into());
         }
     }
+    let cage_reference = if reuse_cage {
+        let (references, captives): (Vec<_>, Vec<_>) = selected
+            .into_iter()
+            .partition(|id| cage_input_offset(&doc.graph.nodes[id]).is_some());
+        match references.as_slice() {
+                [reference] if !captives.is_empty() => {
+                    selected = captives;
+                    Some(*reference)
+                }
+                _ => return Err(
+                    "Select one cage or CageEdit result and at least one new object for CageEdit Reuse."
+                        .into(),
+                ),
+            }
+    } else {
+        None
+    };
     if spec.name == "CloseCrv" {
         doc.evaluate();
         selected.retain(|id| {
@@ -5761,11 +6523,20 @@ fn execute_with_context(
             .get(&node)
             .and_then(|ports| ports.first())
     };
-    let cage = if cage_edit {
-        use mantis_kernel::{
-            cage::{cage_bounds, cage_corners, CAGE_CORNERS},
-            BBox, Vec3,
-        };
+    let cage_inputs = if let Some(reference) = cage_reference {
+        let mut inputs = [None; 10];
+        let offset = cage_input_offset(&doc.graph.nodes[&reference]).unwrap();
+        for edge in &doc.graph.edges {
+            if edge.to.0 == reference && (offset..offset + 10).contains(&edge.to.1) {
+                inputs[usize::from(edge.to.1 - offset)] = Some(edge.from);
+            }
+        }
+        inputs
+            .into_iter()
+            .collect::<Option<Vec<_>>>()
+            .ok_or("CageEdit Reuse needs a linked rest box and all eight cage control points.")?
+    } else if cage_edit {
+        use mantis_kernel::{cage::cage_bounds, BBox, Vec3};
         let bounds = selected.iter().try_fold(BBox::EMPTY, |bounds, &node| {
             let geometry = first_output(node).ok_or("Select curves or meshes for CageEdit.")?;
             geometry
@@ -5773,34 +6544,36 @@ fn execute_with_context(
                 .map(|object| bounds.union(object))
         })?;
         let bounds = cage_bounds(bounds)?;
-        let mut points = cage_corners(bounds);
-        if let [corner, x, y, z] = nums.as_slice() {
-            let index = *corner as usize - 1;
-            points[index] = points[index] + Vec3::new(*x, *y, *z);
-        }
-        let min = [bounds.min.x, bounds.min.y, bounds.min.z];
-        let max = [bounds.max.x, bounds.max.y, bounds.max.z];
-        let minimum = recipe.vector_node(&min, "cage rest minimum");
-        let maximum = recipe.vector_node(&max, "cage rest maximum");
-        let handles: [NodeId; 8] = std::array::from_fn(|index| {
-            let point = recipe.add("point_xyz");
-            let corner = format!("Cage corner {}", CAGE_CORNERS[index]);
-            recipe.param(point, "label", ParamValue::Text(corner));
-            recipe.param(point, "__preview", ParamValue::Bool(false));
-            let Vec3 { x, y, z } = points[index];
-            for (port, (value, label)) in [x, y, z]
-                .into_iter()
-                .zip(["cage X", "cage Y", "cage Z"])
-                .enumerate()
-            {
-                recipe.number(point, port as u16, value, label);
-            }
-            point
-        });
-        Some((minimum, maximum, handles))
+        let offset = match nums.as_slice() {
+            [corner, x, y, z] => Some((*corner as usize - 1, Vec3::new(*x, *y, *z))),
+            _ => None,
+        };
+        recipe.cage_controls(bounds, offset)
     } else {
-        None
+        Vec::new()
     };
+    let cage_rigid_toggle = cage_rigid.then(|| {
+        let id = recipe.add("bool_toggle");
+        recipe.param(id, "value", ParamValue::Bool(true));
+        recipe.param(id, "label", ParamValue::Text("Rigid cage motion".into()));
+        id
+    });
+    let cage_falloff_slider = cage_falloff.map(|distance| {
+        let id = recipe.add("number_slider");
+        recipe.param(id, "value", ParamValue::Number(distance));
+        recipe.param(id, "min", ParamValue::Number(0.0));
+        recipe.param(
+            id,
+            "max",
+            ParamValue::Number((distance * 2.0).clamp(10.0, f64::MAX)),
+        );
+        recipe.param(
+            id,
+            "label",
+            ParamValue::Text("Cage falloff distance".into()),
+        );
+        id
+    });
     let mesh_join = joining
         && selected.iter().all(|&node| match first_output(node) {
             Some(Value::Mesh(_)) => true,
@@ -5918,6 +6691,8 @@ fn execute_with_context(
             | "CloseCrv"
             | "ReducePolyline"
             | "InsertKnot"
+            | "RemoveKnot"
+            | "RemoveMultiKnot"
             | "FitCrv"
             | "Mirror"
             | "Flip"
@@ -6323,8 +7098,26 @@ fn execute_with_context(
             "ReducePolyline" => {
                 recipe.number(id, 1, nums[0], "reduction tolerance");
             }
-            "InsertKnot" => {
+            "InsertKnot" | "RemoveKnot" => {
                 recipe.number(id, 1, nums[0], "knot parameter");
+                if let Some(&tolerance) = nums.get(1) {
+                    recipe.number(id, 2, tolerance, "removal tolerance");
+                }
+            }
+            "RemoveMultiKnot" => {
+                if let Some(&tolerance) = nums.first() {
+                    recipe.number(id, 1, tolerance, "removal tolerance");
+                }
+                if remove_fully_multiple {
+                    let toggle = recipe.add("bool_toggle");
+                    recipe.param(toggle, "value", ParamValue::Bool(true));
+                    recipe.param(
+                        toggle,
+                        "label",
+                        ParamValue::Text("Remove fully multiple knots".into()),
+                    );
+                    recipe.wire(toggle, id, 2);
+                }
             }
             "SetControlPoint" => {
                 recipe.number(id, 1, nums[0], "control point index");
@@ -6550,11 +7343,17 @@ fn execute_with_context(
                 recipe.number(id, 4, nums[9].to_radians(), "angle radians");
             }
             "CageEdit" => {
-                let (minimum, maximum, handles) = cage.as_ref().unwrap();
-                recipe.wire(*minimum, id, 1);
-                recipe.wire(*maximum, id, 2);
-                for (i, &handle) in handles.iter().enumerate() {
-                    recipe.wire(handle, id, i as u16 + 3);
+                for (index, &from) in cage_inputs.iter().enumerate() {
+                    recipe.ops.push(GraphOp::Connect {
+                        from,
+                        to: (id, index as u16 + 1),
+                    });
+                }
+                if let Some(toggle) = cage_rigid_toggle {
+                    recipe.wire(toggle, id, 11);
+                }
+                if let Some(slider) = cage_falloff_slider {
+                    recipe.wire(slider, id, 12);
                 }
             }
             "Stretch" => {
@@ -6797,6 +7596,8 @@ fn execute_with_context(
         "CloseCrv",
         "ReducePolyline",
         "InsertKnot",
+        "RemoveKnot",
+        "RemoveMultiKnot",
         "FitCrv",
         "Mirror",
         "ProjectToCPlane",
@@ -7829,6 +8630,31 @@ mod tests {
         assert!(mesh.positions[280].distance(Vec3::new(2.0, 2.0, 4.0)) < 1e-12);
         d.undo_pending().unwrap();
         assert_eq!(d.graph, original);
+    }
+
+    #[test]
+    fn remove_knot_relinks_the_curve_as_one_undoable_operation() {
+        let mut d = doc();
+        let base = run(&mut d, &BTreeSet::new(), "Line 0 0 0 4 0 0");
+        let refined = run(&mut d, &base, "InsertKnot 0.25");
+        let before = d.graph.clone();
+        let id = *refined.first().unwrap();
+        assert!(execute(&mut d, &refined, "RemoveKnot 0.9").is_err());
+        assert_eq!(d.graph, before);
+        let restored = run(&mut d, &refined, "RemoveKnot 0.25");
+        let output = first(&mut d, &restored).as_curve().unwrap();
+        assert_eq!(output.control_vertices().unwrap().len(), 2);
+        assert_eq!(output.point_at(0.25), Vec3::X);
+        assert!(!d.graph.nodes[&id].preview());
+        assert!(d
+            .graph
+            .edges
+            .iter()
+            .any(|edge| { edge.from == (id, 0) && edge.to == (*restored.first().unwrap(), 0) }));
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, before);
+        d.redo_pending().unwrap();
+        assert_eq!(first(&mut d, &restored).as_curve().unwrap(), output);
     }
 
     #[test]
@@ -10759,6 +11585,504 @@ BLOCK_RECORD
     }
 
     #[test]
+    fn cage_selection_finds_shared_controls_and_all_their_captives() {
+        let mut d = doc();
+        let first = run(&mut d, &BTreeSet::new(), "Box 2 2 2");
+        let second = run(&mut d, &first, "Copy 4 0 0");
+        let original = first.union(&second).copied().collect();
+        let caged = run(&mut d, &original, "CageEdit");
+        assert_eq!(caged.len(), 2);
+        let before = d.graph.clone();
+        let one = BTreeSet::from([*caged.first().unwrap()]);
+        let selected = select_cage_links(&d.graph, &one, true, &[])
+            .unwrap()
+            .selection;
+        assert_eq!(selected.len(), 8);
+        let one_control = BTreeSet::from([*selected.first().unwrap()]);
+        assert_eq!(
+            select_cage_links(&d.graph, &one_control, false, &[])
+                .unwrap()
+                .selection,
+            caged
+        );
+        assert_eq!(d.graph, before);
+    }
+
+    #[test]
+    fn cage_edit_rigid_keeps_line_length_and_copy_keeps_its_source_visible() {
+        let mut d = doc();
+        let input = run(&mut d, &BTreeSet::new(), "Line 0 0 0 2 2 2");
+        let caged = run(&mut d, &input, "CageEdit 8 0 0 1 Rigid Copy");
+        let original = *input.first().unwrap();
+        let result = *caged.first().unwrap();
+        assert_ne!(
+            d.graph.nodes[&original].params.get("__preview"),
+            Some(&ParamValue::Bool(false))
+        );
+        d.evaluate();
+        let Value::Curve(curve) = &d.last_eval.outputs[&result][0] else {
+            panic!("Expected a rigidly moved line");
+        };
+        let mantis_kernel::Curve::Line { a, b } = **curve else {
+            panic!("Rigid CageEdit must preserve the line type");
+        };
+        assert!((a.distance(b) - 12.0_f64.sqrt()).abs() < 1e-9);
+        assert!(
+            a.lerp(b, 0.5)
+                .distance(mantis_kernel::Vec3::new(1.0, 1.0, 1.125))
+                < 1e-9
+        );
+    }
+
+    #[test]
+    fn cage_edit_reuses_live_controls_for_new_geometry() {
+        let mut d = doc();
+        let line = run(&mut d, &BTreeSet::new(), "Line 0 0 0 2 2 2");
+        let caged = run(&mut d, &line, "CageEdit 8 0 0 1");
+        let first = *caged.first().unwrap();
+        let other = run(&mut d, &BTreeSet::new(), "Line 0 2 0 2 2 2");
+        let before = d.graph.clone();
+        assert!(execute(&mut d, &other, "CageEdit Reuse").is_err());
+        assert_eq!(d.graph, before);
+
+        let selected = caged.union(&other).copied().collect();
+        let added = run(&mut d, &selected, "CageEdit Reuse");
+        let second = *added.first().unwrap();
+        let cage_inputs = |id| {
+            d.graph
+                .edges
+                .iter()
+                .filter(|edge| edge.to.0 == id && (1..=10).contains(&edge.to.1))
+                .map(|edge| (edge.to.1, edge.from))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let first_inputs = cage_inputs(first);
+        assert_eq!(first_inputs.len(), 10);
+        assert_eq!(cage_inputs(second), first_inputs);
+        assert!(d.graph.nodes[&first].preview());
+        assert!(!d.graph.nodes[other.first().unwrap()].preview());
+        d.evaluate();
+        for id in [first, second] {
+            let bounds = d.last_eval.outputs[&id][0].geometry_bounds(None).unwrap();
+            assert!((bounds.max.z - 3.0).abs() < 1e-9);
+        }
+        let last_corner = first_inputs[&10].0;
+        let slider = d
+            .graph
+            .edges
+            .iter()
+            .find(|edge| edge.to == (last_corner, 2))
+            .unwrap()
+            .from
+            .0;
+        d.apply_ops(vec![GraphOp::SetParam {
+            id: slider,
+            key: "value".into(),
+            value: ParamValue::Number(3.5),
+        }])
+        .unwrap();
+        d.evaluate();
+        for id in [first, second] {
+            let bounds = d.last_eval.outputs[&id][0].geometry_bounds(None).unwrap();
+            assert!((bounds.max.z - 3.5).abs() < 1e-9);
+        }
+        d.undo_pending().unwrap();
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, before);
+    }
+
+    #[test]
+    fn cage_edit_local_fades_reused_control_motion_beyond_the_rest_box() {
+        let mut d = doc();
+        let source = run(&mut d, &BTreeSet::new(), "Line 0 0 0 2 2 2");
+        let caged = run(&mut d, &source, "CageEdit 8 0 0 1");
+        let other = run(&mut d, &BTreeSet::new(), "Line -2 1 1 4 1 1");
+        let selected = caged.union(&other).copied().collect();
+        let before = d.graph.clone();
+        assert!(execute(&mut d, &selected, "CageEdit Reuse Local -1").is_err());
+        assert_eq!(d.graph, before);
+
+        let added = run(&mut d, &selected, "CageEdit Reuse Local 1");
+        let result = *added.first().unwrap();
+        d.evaluate();
+        let Value::Curve(curve) = &d.last_eval.outputs[&result][0] else {
+            panic!("Expected an evaluated local cage deformation");
+        };
+        let mantis_kernel::Curve::Polyline { points, .. } = &**curve else {
+            panic!("Expected a curve across the falloff region to become a polyline");
+        };
+        for (x, z) in [(-2.0, 1.0), (2.0, 1.25), (2.5, 1.15625), (4.0, 1.0)] {
+            let expected = mantis_kernel::Vec3::new(x, 1.0, z);
+            assert!(points.iter().any(|point| point.distance(expected) < 1e-9));
+        }
+    }
+
+    #[test]
+    fn cage_points_command_shows_corners_and_moves_shared_cage_geometry_in_one_edit() {
+        use crate::viewport::ViewportPanel;
+
+        let mut d = doc();
+        let line = run(&mut d, &BTreeSet::new(), "Line 0 0 0 2 2 2");
+        let first = run(&mut d, &line, "CageEdit 8 0 0 1");
+        let other = run(&mut d, &BTreeSet::new(), "Line 0 2 0 2 2 2");
+        let selected = first.union(&other).copied().collect();
+        let second = run(&mut d, &selected, "CageEdit Reuse");
+        d.evaluate();
+        let mut viewport = ViewportPanel::new();
+        viewport.rebuild_scene(&d, &first);
+        assert_eq!(
+            viewport
+                .control_points_command(&d, "CagePointsOn", &[], &first)
+                .unwrap(),
+            "Showing 8 cage control points."
+        );
+
+        let before = d.graph.clone();
+        assert_eq!(run(&mut d, &first, "CageEdit Point 8 2 2 3.5"), first);
+        assert_eq!(d.graph.edges, before.edges);
+        assert_eq!(d.graph.nodes.len(), before.nodes.len());
+        d.evaluate();
+        for id in first.union(&second) {
+            let bounds = d.last_eval.outputs[id][0].geometry_bounds(None).unwrap();
+            assert!((bounds.max.z - 3.5).abs() < 1e-9);
+        }
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, before);
+    }
+
+    #[test]
+    fn moving_a_cage_point_preserves_an_independent_use_of_its_coordinate() {
+        let mut d = doc();
+        let line = run(&mut d, &BTreeSet::new(), "Line 0 0 0 2 2 2");
+        let caged = run(&mut d, &line, "CageEdit 8 0 0 1");
+        let cage = *caged.first().unwrap();
+        let original = cage_corner_sources(&d.graph, cage).unwrap()[7];
+        let z = d
+            .graph
+            .edges
+            .iter()
+            .find(|edge| edge.to == (original.0, 2))
+            .unwrap()
+            .from;
+        let independent = new_node_id();
+        d.apply_ops(vec![
+            GraphOp::AddNode {
+                id: independent,
+                type_name: "point_xyz".into(),
+                pos: (0.0, 0.0),
+            },
+            GraphOp::Connect {
+                from: z,
+                to: (independent, 2),
+            },
+        ])
+        .unwrap();
+        d.evaluate();
+        let before = d.last_eval.outputs[&independent][0].clone();
+
+        run(&mut d, &caged, "CageEdit Point 8 0 2 3.5");
+        let replaced = cage_corner_sources(&d.graph, cage).unwrap()[7];
+        assert_ne!(replaced, original);
+        d.evaluate();
+        assert_eq!(d.last_eval.outputs[&independent][0], before);
+        assert_eq!(
+            d.last_eval.outputs[&replaced.0][0],
+            Value::Vector(mantis_kernel::Vec3::new(0.0, 2.0, 3.5))
+        );
+
+        run(&mut d, &caged, "CageEdit Point 8 1 2 3.5");
+        assert_eq!(cage_corner_sources(&d.graph, cage).unwrap()[7], replaced);
+    }
+
+    #[test]
+    fn standalone_cage_attaches_new_geometry_and_keeps_its_guides_out_of_dxf() {
+        use crate::viewport::{ObjectVisibility, ViewportPanel};
+        use mantis_kernel::dxf::{self, DxfGeometry};
+
+        let mut d = doc();
+        let cage = run(&mut d, &BTreeSet::new(), "Cage 0 0 0 2 2 2");
+        let cage_id = *cage.first().unwrap();
+        d.evaluate();
+        assert!(
+            matches!(&d.last_eval.outputs[&cage_id][0], Value::List(edges) if edges.len() == 12)
+        );
+        let mut viewport = ViewportPanel::new();
+        viewport.rebuild_scene(&d, &cage);
+        assert_eq!(
+            viewport
+                .control_points_command(&d, "CagePointsOn", &[], &cage)
+                .unwrap(),
+            "Showing 8 cage control points."
+        );
+        let visibility = ObjectVisibility::default();
+        assert!(visible_dxf(&mut d, &visibility).is_err());
+        run(&mut d, &cage, "CageEdit Point 8 2 2 3");
+
+        let line = run(&mut d, &BTreeSet::new(), "Line 0 0 0 2 2 2");
+        let selected = cage.union(&line).copied().collect();
+        let result = run(&mut d, &selected, "CageEdit Reuse");
+        let result_id = *result.first().unwrap();
+        assert_eq!(
+            cage_corner_sources(&d.graph, cage_id),
+            cage_corner_sources(&d.graph, result_id)
+        );
+        assert_eq!(
+            select_cage_links(&d.graph, &cage, false, &[])
+                .unwrap()
+                .selection,
+            result
+        );
+        let (drawing, _) = visible_dxf(&mut d, &visibility).unwrap();
+        let drawing = dxf::read_ascii(drawing.as_bytes()).unwrap();
+        let [entity] = drawing.entities.as_slice() else {
+            panic!("Only the captive curve should be exported");
+        };
+        let DxfGeometry::Curve(mantis_kernel::Curve::Nurbs(curve)) = &entity.geometry else {
+            panic!("Expected the exact deformed spline");
+        };
+        assert!((curve.point_at(1.0).z - 3.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn bounding_box_creates_cumulative_and_individual_world_boxes() {
+        let mut d = doc();
+        let first = run(&mut d, &BTreeSet::new(), "Box 2 2 2");
+        let second = run(&mut d, &first, "Copy 5 0 0");
+        let selection = first.union(&second).copied().collect();
+        let cumulative = run(&mut d, &selection, "BoundingBox Box");
+        let individual = run(&mut d, &selection, "BoundingBox World Cumulative=No");
+        d.evaluate();
+        assert_eq!(cumulative.len(), 1);
+        assert_eq!(individual.len(), 2);
+        let combined = d.last_eval.outputs[cumulative.first().unwrap()][0]
+            .as_mesh()
+            .unwrap();
+        assert_eq!(combined.positions.len(), 24);
+        assert_eq!(combined.bbox().max, mantis_kernel::Vec3::new(7.0, 2.0, 2.0));
+        assert!((combined.volume() - 28.0).abs() < 1e-9);
+        for id in individual {
+            let mesh = d.last_eval.outputs[&id][0].as_mesh().unwrap();
+            assert!((mesh.volume() - 8.0).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn bounding_box_on_an_inclined_construction_plane_is_a_closed_rectangle() {
+        use mantis_kernel::Vec3;
+
+        let mut d = doc();
+        let profile = run(&mut d, &BTreeSet::new(), "Rectangle 2 4");
+        let tilted = run(&mut d, &profile, "Rotate3D 0 0 0 1 0 0 45");
+        let plane =
+            Plane::world_xy().rotated_about(Vec3::ZERO, Vec3::X, std::f64::consts::FRAC_PI_4);
+        let result = execute_viewport_command(&mut d, &tilted, "BoundingBox CPlane", plane, None)
+            .unwrap()
+            .selection;
+        d.evaluate();
+        let outline = d.last_eval.outputs[result.first().unwrap()][0]
+            .as_curve()
+            .unwrap();
+        let mantis_kernel::Curve::Polyline { points, closed } = &*outline else {
+            panic!("Expected planar bounds as a closed rectangle");
+        };
+        assert!(*closed);
+        assert_eq!(points.len(), 4);
+        assert!((outline.length() - 12.0).abs() < 1e-9);
+        assert!(points
+            .iter()
+            .all(|point| point.dot(plane.normal()).abs() < 1e-9));
+    }
+
+    #[test]
+    fn bounding_box_curve_output_exports_six_closed_rectangles_for_a_solid() {
+        use crate::viewport::ObjectVisibility;
+        use mantis_kernel::dxf::{self, DxfGeometry};
+
+        let mut d = doc();
+        let object = run(&mut d, &BTreeSet::new(), "Box 2 3 4");
+        let bounds = run(&mut d, &object, "BoundingBox Output=Curves");
+        assert_eq!(bounds.len(), 1);
+        let (file, omitted) = visible_dxf(&mut d, &ObjectVisibility::default()).unwrap();
+        assert_eq!(omitted, 1);
+        let drawing = dxf::read_ascii(file.as_bytes()).unwrap();
+        let mut perimeters = Vec::new();
+        for entity in &drawing.entities {
+            let DxfGeometry::Curve(curve) = &entity.geometry else {
+                panic!("Expected a bounding face curve");
+            };
+            assert!(curve.is_closed());
+            perimeters.push(curve.length());
+        }
+        perimeters.sort_by(f64::total_cmp);
+        assert_eq!(perimeters, [10.0, 10.0, 12.0, 12.0, 14.0, 14.0]);
+    }
+
+    #[test]
+    fn bounding_box_report_measures_in_the_requested_frame_without_editing_the_model() {
+        use mantis_kernel::Vec3;
+
+        let mut d = doc();
+        let first = run(&mut d, &BTreeSet::new(), "Box 2 3 4");
+        let second = run(&mut d, &first, "Copy 5 0 0");
+        let selected = first.union(&second).copied().collect();
+        let before = d.graph.clone();
+        let group = execute(&mut d, &selected, "BoundingBox Output=None").unwrap();
+        assert_eq!(group.selection, selected);
+        assert_eq!(
+            group.message,
+            "World bounding box · 7 × 3 × 4 · Min (0, 0, 0) · Max (7, 3, 4)"
+        );
+        let individual =
+            execute(&mut d, &selected, "BoundingBox Output=None Cumulative=No").unwrap();
+        assert!(individual
+            .message
+            .contains("Object 1 · 2 × 3 × 4 · Min (0, 0, 0) · Max (2, 3, 4)"));
+        assert!(individual
+            .message
+            .contains("Object 2 · 2 × 3 × 4 · Min (5, 0, 0) · Max (7, 3, 4)"));
+        let plane = Plane {
+            origin: Vec3::new(10.0, 20.0, 0.0),
+            x_axis: Vec3::Y,
+            y_axis: -Vec3::X,
+        };
+        let report = execute_viewport_command(
+            &mut d,
+            &first,
+            "BoundingBox CPlane Output=None",
+            plane,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            report.message,
+            "CPlane bounding box · 3 × 2 × 4 · Min (-20, 8, 0) · Max (-17, 10, 4)"
+        );
+        assert_eq!(d.graph, before);
+    }
+
+    #[test]
+    fn clipping_plane_tracks_its_construction_frame_and_undoes_changes() {
+        use crate::viewport::clipping;
+        use mantis_kernel::Vec3;
+
+        let mut d = doc();
+        let solids = run(&mut d, &BTreeSet::new(), "Box 6 4 4");
+        let mesh = first(&mut d, &solids);
+        let plane = Plane {
+            origin: Vec3::new(10.0, 20.0, 30.0),
+            x_axis: Vec3::Y,
+            y_axis: Vec3::Z,
+        };
+        let clip = execute_viewport_command(
+            &mut d,
+            &solids,
+            "ClippingPlane 3 4 -2 -5 Offset 2 Flip",
+            plane,
+            None,
+        )
+        .unwrap()
+        .selection;
+        let id = *clip.first().unwrap();
+        let frame = first(&mut d, &clip).as_plane().unwrap();
+        assert_eq!(frame.origin, Vec3::new(12.0, 18.0, 25.0));
+        assert_eq!(frame.normal(), Vec3::X);
+        let node = &d.graph.nodes[&id];
+        assert_eq!(node.params[clipping::WIDTH], ParamValue::Number(5.0));
+        assert_eq!(node.params[clipping::HEIGHT], ParamValue::Number(9.0));
+        assert_eq!(node.params[clipping::FLIPPED], ParamValue::Bool(true));
+        assert!(clipping::enabled(node));
+        run(&mut d, &clip, "DisableClippingPlane");
+        assert!(!clipping::enabled(&d.graph.nodes[&id]));
+        d.undo_pending().unwrap();
+        assert!(clipping::enabled(&d.graph.nodes[&id]));
+        d.redo_pending().unwrap();
+        run(&mut d, &clip, "EnableClippingPlane");
+        assert!(clipping::enabled(&d.graph.nodes[&id]));
+        assert_eq!(first(&mut d, &solids), mesh);
+    }
+
+    #[test]
+    fn volume_centroid_places_a_live_point_when_a_closed_mesh_changes() {
+        use mantis_kernel::Vec3;
+
+        let mut d = doc();
+        let sources = run(&mut d, &BTreeSet::new(), "Box 2 3 4");
+        let source = *sources.first().unwrap();
+        let points = run(&mut d, &sources, "VolumeCentroid");
+        let point = *points.first().unwrap();
+        d.evaluate();
+        assert_eq!(
+            d.last_eval.outputs[&point][0],
+            Value::Vector(Vec3::new(1.0, 1.5, 2.0))
+        );
+        assert!(d.graph.nodes[&source].preview());
+        let slider = d
+            .graph
+            .edges
+            .iter()
+            .find(|edge| edge.to == (source, 1))
+            .unwrap()
+            .from
+            .0;
+        d.apply_ops(vec![GraphOp::SetParam {
+            id: slider,
+            key: "value".into(),
+            value: ParamValue::Number(4.0),
+        }])
+        .unwrap();
+        d.evaluate();
+        assert_eq!(
+            d.last_eval.outputs[&point][0],
+            Value::Vector(Vec3::new(2.0, 1.5, 2.0))
+        );
+    }
+
+    #[test]
+    fn cumulative_volume_centroid_reports_one_point_and_tracks_both_meshes() {
+        use mantis_kernel::Vec3;
+
+        let mut d = doc();
+        let a = run(&mut d, &BTreeSet::new(), "Box 1 1 1");
+        let large = run(&mut d, &BTreeSet::new(), "Box 2 1 1");
+        let b = run(&mut d, &large, "Move 3 0 0");
+        let sources = a.union(&b).copied().collect();
+        let result = execute(&mut d, &sources, "VolumeCentroid Cumulative=Yes").unwrap();
+        let points = result.selection;
+        assert_eq!(points.len(), 1);
+        assert!(result.message.starts_with("Volume centroid · (2.8333"));
+        let expected = Vec3::new(17.0 / 6.0, 0.5, 0.5);
+        assert!(
+            first(&mut d, &points)
+                .as_vector()
+                .unwrap()
+                .distance(expected)
+                < 1e-12
+        );
+        let source = *large.first().unwrap();
+        let slider = d
+            .graph
+            .edges
+            .iter()
+            .find(|edge| edge.to == (source, 1))
+            .unwrap()
+            .from
+            .0;
+        d.apply_ops(vec![GraphOp::SetParam {
+            id: slider,
+            key: "value".into(),
+            value: ParamValue::Number(1.0),
+        }])
+        .unwrap();
+        assert_eq!(
+            first(&mut d, &points),
+            Value::Vector(Vec3::new(2.0, 0.5, 0.5))
+        );
+        let individual = execute(&mut d, &sources, "VolumeCentroid Cumulative=No").unwrap();
+        assert_eq!(individual.selection.len(), 2);
+        assert_eq!(individual.message.lines().count(), 2);
+    }
+
+    #[test]
     fn release_from_cage_detaches_inputs_and_keeps_dependents_and_history() {
         let mut d = doc();
         let line = run(&mut d, &BTreeSet::new(), "Line 0 0 0 2 2 2");
@@ -10788,6 +12112,57 @@ BLOCK_RECORD
     }
 
     #[test]
+    fn extract_original_captives_copies_undeformed_geometry_and_keeps_cage_history() {
+        use crate::viewport::{layers, ViewportPanel};
+
+        let mut d = doc();
+        let mut viewport = ViewportPanel::new();
+        viewport
+            .layer_command(&mut d, &BTreeSet::new(), &["add", "Fixture"])
+            .unwrap();
+        viewport
+            .layer_command(&mut d, &BTreeSet::new(), &["current", "Fixture"])
+            .unwrap();
+        let layer = viewport.active_layer(&d.graph).unwrap();
+        let line = execute_in_layer(&mut d, &BTreeSet::new(), "Line 0 0 0 2 2 2", Some(layer))
+            .unwrap()
+            .selection;
+        let source = *line.first().unwrap();
+        let caged = run(&mut d, &line, "CageEdit 8 0 0 1");
+        let cage = *caged.first().unwrap();
+        let controls = select_cage_links(&d.graph, &caged, true, &[])
+            .unwrap()
+            .selection;
+        let control = BTreeSet::from([*controls.first().unwrap()]);
+        d.evaluate();
+        let original = d.last_eval.outputs[&source][0].clone();
+        let deformed = d.last_eval.outputs[&cage][0].clone();
+        assert_ne!(original, deformed);
+        let before = d.graph.clone();
+
+        assert!(execute(&mut d, &BTreeSet::new(), "ExtractOriginalCaptives").is_err());
+        assert_eq!(d.graph, before);
+        let copies = run(&mut d, &control, "ExtractOriginalCaptives");
+        assert_eq!(copies.len(), 1);
+        let copy = *copies.first().unwrap();
+        assert_eq!(d.graph.nodes[&copy].type_name, "imported_geometry");
+        assert_eq!(
+            layers::membership(&d.graph, &d.graph.nodes[&copy]),
+            Some(layer)
+        );
+        assert_eq!(d.graph.edges, before.edges);
+        d.evaluate();
+        assert_eq!(d.last_eval.outputs[&copy][0], original);
+        assert_eq!(d.last_eval.outputs[&cage][0], deformed);
+        d.undo_pending().unwrap();
+        assert_eq!(d.graph, before);
+        d.redo_pending().unwrap();
+        d.evaluate();
+        assert_eq!(d.last_eval.outputs[&copy][0], original);
+        assert_eq!(d.last_eval.outputs[&cage][0], deformed);
+    }
+
+    #[test]
     fn all_examples_evaluate_on_appropriate_selection() {
         for spec in COMMANDS {
             let mut d = doc();
@@ -10804,6 +12179,9 @@ BLOCK_RECORD
                             run(&mut d, &BTreeSet::new(), &format!("Point {u} {v} 0"))
                         })
                         .collect()
+                }
+                "EnableClippingPlane" | "DisableClippingPlane" => {
+                    run(&mut d, &BTreeSet::new(), "ClippingPlane -5 -5 5 5")
                 }
                 "SetPt" | "Align" => run(&mut d, &BTreeSet::new(), "Point 2 3 4"),
                 "DimCurveLength" => run(&mut d, &BTreeSet::new(), "Line 0 0 0 3 4 0"),
@@ -10834,6 +12212,12 @@ BLOCK_RECORD
                     &BTreeSet::new(),
                     "Polyline 0 0 0 1 0.02 0 2 0 0 2 2 0",
                 ),
+                "RemoveKnot" => run(&mut d, &BTreeSet::new(), "Polyline 0 0 0 2 0 0 4 0 0"),
+                "RemoveMultiKnot" => {
+                    let cubic = run(&mut d, &BTreeSet::new(), "Curve 0 0 0 1 3 0 4 2 0 5 0 0");
+                    let inserted = run(&mut d, &cubic, "InsertKnot 0.5");
+                    run(&mut d, &inserted, "InsertKnot 0.5")
+                }
                 "InsertKnot" | "SetControlPoint" => {
                     run(&mut d, &BTreeSet::new(), "Line 0 0 0 4 0 0")
                 }
@@ -10876,8 +12260,10 @@ BLOCK_RECORD
                 | "CageEdit"
                 | "Smooth" => run(&mut d, &BTreeSet::new(), "Box 10 10 10"),
                 "ReduceMesh" => run(&mut d, &BTreeSet::new(), "Sphere 5"),
-                "Area" | "DimArea" | "DimVolume" | "Volume" | "Section" | "Contour"
-                | "ExtractWireframe" | "Make2D" => run(&mut d, &BTreeSet::new(), "Box 1 2 3"),
+                "Area" | "DimArea" | "DimVolume" | "Volume" | "VolumeCentroid" | "Section"
+                | "Contour" | "ExtractWireframe" | "Make2D" => {
+                    run(&mut d, &BTreeSet::new(), "Box 1 2 3")
+                }
                 "Revolve" => run(&mut d, &BTreeSet::new(), "Line 5 0 0 5 0 10"),
                 "DupBorder" | "OffsetMesh" => {
                     let profile = run(&mut d, &BTreeSet::new(), "Rectangle 4 3");
@@ -10903,7 +12289,7 @@ BLOCK_RECORD
                     let source = run(&mut d, &BTreeSet::new(), "Line 0 0 0 2 0 0");
                     path.union(&source).copied().collect()
                 }
-                "ReleaseFromCage" => {
+                "ReleaseFromCage" | "ExtractOriginalCaptives" => {
                     let mesh = run(&mut d, &BTreeSet::new(), "Box 2 2 2");
                     run(&mut d, &mesh, "CageEdit 8 0 0 1")
                 }

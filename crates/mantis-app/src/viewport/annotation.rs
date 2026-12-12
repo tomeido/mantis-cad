@@ -1,3 +1,4 @@
+use super::clipping::Clipping;
 use super::{clip_segment_depth, screen_segment_hit, SceneGeom, SceneItem, ViewportProjection};
 use mantis_graph::{
     AlignedDimension, AngularDimension, LeaderAnnotation, NodeId, PlanarText, RadialDimension,
@@ -311,11 +312,20 @@ fn paint_arrow(painter: &egui::Painter, tip: egui::Pos2, other: egui::Pos2, colo
     ));
 }
 
+fn annotation_on_visible_side(item: &SceneItem, clipping: &Clipping) -> bool {
+    clipping.planes.is_empty()
+        || match item.geom {
+            SceneGeom::Mesh(_) | SceneGeom::Curve(_) | SceneGeom::Point(_) => false,
+            _ => clipping.allows(item.geom.bounds().center()),
+        }
+}
+
 pub(super) fn pick(
     items: &[SceneItem],
     projection: &ViewportProjection,
     painter: &egui::Painter,
     pointer: egui::Pos2,
+    clipping: &Clipping,
 ) -> Option<NodeId> {
     if !projection.rect.contains(pointer) {
         return None;
@@ -323,7 +333,7 @@ pub(super) fn pick(
     items
         .iter()
         .rev()
-        .filter(|item| !item.locked)
+        .filter(|item| !item.locked && annotation_on_visible_side(item, clipping))
         .find_map(|item| {
             if label(item, projection, painter).is_some_and(|(bounds, _)| bounds.contains(pointer))
             {
@@ -351,8 +361,12 @@ pub(super) fn paint(
     projection: &ViewportProjection,
     painter: &egui::Painter,
     selection: &BTreeSet<NodeId>,
+    clipping: &Clipping,
 ) {
-    for item in items {
+    for item in items
+        .iter()
+        .filter(|item| annotation_on_visible_side(item, clipping))
+    {
         let border = if !item.locked && selection.contains(&item.node) {
             egui::Color32::from_rgb(232, 150, 60)
         } else if matches!(
@@ -436,7 +450,13 @@ mod tests {
             let edge = egui::pos2(bounds.right() - 1.0, bounds.center().y);
             assert!(edge.distance(bounds.center()) > 7.0);
             assert_eq!(
-                pick(std::slice::from_ref(&item), &initial, &painter, edge),
+                pick(
+                    std::slice::from_ref(&item),
+                    &initial,
+                    &painter,
+                    edge,
+                    &Clipping::default()
+                ),
                 Some(item.node)
             );
             camera.dolly(300.0);
@@ -447,7 +467,13 @@ mod tests {
             );
             item.locked = true;
             assert_eq!(
-                pick(std::slice::from_ref(&item), &zoomed, &painter, edge),
+                pick(
+                    std::slice::from_ref(&item),
+                    &zoomed,
+                    &painter,
+                    edge,
+                    &Clipping::default()
+                ),
                 None
             );
         });
@@ -545,13 +571,25 @@ mod tests {
             for point in [Vec3::Y, Vec3::new(2.0, 2.0, 0.0)] {
                 let screen = projection.point(point).unwrap();
                 assert_eq!(
-                    pick(std::slice::from_ref(&item), &projection, &painter, screen),
+                    pick(
+                        std::slice::from_ref(&item),
+                        &projection,
+                        &painter,
+                        screen,
+                        &Clipping::default()
+                    ),
                     Some(item.node)
                 );
             }
             let screen = projection.point(Vec3::new(2.0, 1.0, 0.0)).unwrap();
             assert_eq!(
-                pick(std::slice::from_ref(&item), &projection, &painter, screen),
+                pick(
+                    std::slice::from_ref(&item),
+                    &projection,
+                    &painter,
+                    screen,
+                    &Clipping::default()
+                ),
                 None
             );
         });

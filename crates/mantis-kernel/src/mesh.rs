@@ -171,6 +171,98 @@ impl Mesh {
         acc + anchor.map_or(0.0, |origin| (origin - reference).dot(area_vector) / 6.0)
     }
 
+    /// Find the enclosed-volume centroid of a closed, consistently wound mesh.
+    pub fn volume_centroid(&self) -> Result<Vec3, String> {
+        self.volume_centroid_in_local_frame()
+            .map(|(point, _, _)| point)
+    }
+
+    /// Find the centroid of several closed meshes, weighted by their volumes.
+    pub fn combined_volume_centroid<'a>(
+        meshes: impl IntoIterator<Item = &'a Self>,
+    ) -> Result<Vec3, String> {
+        let properties = meshes
+            .into_iter()
+            .map(Self::volume_centroid_in_local_frame)
+            .collect::<Result<Vec<_>, _>>()?;
+        let scale = properties
+            .iter()
+            .map(|(_, _, extent)| *extent)
+            .reduce(f64::max)
+            .ok_or("VolumeCentroid needs at least one closed mesh.")?;
+        // Use a common linear scale so cubing model dimensions stays in range.
+        let weighted_points = properties
+            .into_iter()
+            .map(|(point, volume, extent)| (point, volume * (extent / scale).powi(3)));
+        let mut center = Vec3::ZERO;
+        let mut accumulated = 0.0;
+        for (point, weight) in weighted_points {
+            if weight == 0.0 {
+                continue;
+            }
+            let total = accumulated + weight;
+            center = center * (accumulated / total) + point * (weight / total);
+            accumulated = total;
+        }
+        if !center.is_finite() {
+            return Err("The volume centroid exceeds the supported coordinate range.".into());
+        }
+        Ok(center)
+    }
+
+    fn volume_centroid_in_local_frame(&self) -> Result<(Vec3, f64, f64), String> {
+        let bounds = self.bbox();
+        let size = bounds.max - bounds.min;
+        let scale = size.x.max(size.y).max(size.z);
+        if bounds.is_empty() || !scale.is_finite() || scale <= 0.0 {
+            return Err("VolumeCentroid needs a closed mesh with finite bounds.".into());
+        }
+        let reference = bounds.min.lerp(bounds.max, 0.5);
+        let normalized = Mesh {
+            positions: self
+                .positions
+                .iter()
+                .map(|point| (*point - reference) / scale)
+                .collect(),
+            indices: self.indices.clone(),
+            normals: Vec::new(),
+        };
+        let topology = crate::solid::check_mesh_topology(&normalized, 1e-9)?;
+        if topology.boundary_edges != 0 || topology.has_integrity_issues() {
+            return Err("VolumeCentroid needs a closed, consistently wound mesh.".into());
+        }
+
+        // Sum signed tetrahedron volumes and first moments in a local unit
+        // frame to limit cancellation and preserve detail far from the origin.
+        let mut sums = [0.0; 4];
+        let mut roundoff = [0.0; 4];
+        let mut absolute = 0.0;
+        for face in &normalized.indices {
+            let [a, b, c] = face.map(|index| normalized.positions[index as usize]);
+            let volume = a.dot(b.cross(c));
+            let moment = (a + b + c) * (volume * 0.25);
+            absolute += volume.abs();
+            for (term, (sum, error)) in [volume, moment.x, moment.y, moment.z]
+                .into_iter()
+                .zip(sums.iter_mut().zip(roundoff.iter_mut()))
+            {
+                let adjusted = term - *error;
+                let next = *sum + adjusted;
+                *error = (next - *sum) - adjusted;
+                *sum = next;
+            }
+        }
+        let [volume, x, y, z] = sums;
+        if volume.abs() <= absolute * 64.0 * f64::EPSILON {
+            return Err("VolumeCentroid needs a nonzero enclosed volume.".into());
+        }
+        let point = reference + (Vec3::new(x, y, z) / volume) * scale;
+        if !point.is_finite() {
+            return Err("The volume centroid exceeds the supported coordinate range.".into());
+        }
+        Ok((point, volume.abs(), scale))
+    }
+
     /// Wavefront OBJ export with 1-based position indices. Include `vn`
     /// records and `v//vn` references only for a complete per-vertex array.
     /// Floats use Rust's default `Display` formatting, which is exact and
@@ -417,6 +509,53 @@ impl Mesh {
 mod tests {
     use super::*;
     use std::f64::consts::PI;
+
+    #[test]
+    fn volume_centroid_weights_closed_parts_and_stays_stable_far_from_the_origin() {
+        let mut mesh = Mesh::box_mesh(&Plane::world_xy(), 1.0, 1.0, 1.0);
+        mesh.append(&Mesh::box_mesh(
+            &Plane::world_xy_at(Vec3::new(3.0, 0.0, 0.0)),
+            2.0,
+            1.0,
+            1.0,
+        ));
+        let expected = Vec3::new(17.0 / 6.0, 0.5, 0.5);
+        assert!(mesh.volume_centroid().unwrap().distance(expected) < 1e-12);
+
+        let shift = Vec3::new(1e11, -1e11, 1e11);
+        let moved = mesh.transformed(&Mat4::translation(shift));
+        assert!(moved.volume_centroid().unwrap().distance(expected + shift) < 1e-4);
+        for face in &mut mesh.indices {
+            face.swap(1, 2);
+        }
+        assert!(mesh.volume_centroid().unwrap().distance(expected) < 1e-12);
+        mesh.indices.pop();
+        assert!(mesh.volume_centroid().is_err());
+    }
+
+    #[test]
+    fn combined_volume_centroid_weights_each_mesh_regardless_of_winding() {
+        let a = Mesh::box_mesh(&Plane::world_xy(), 1.0, 1.0, 1.0);
+        let mut b = Mesh::box_mesh(&Plane::world_xy_at(Vec3::new(3.0, 0.0, 0.0)), 2.0, 1.0, 1.0);
+        for face in &mut b.indices {
+            face.swap(1, 2);
+        }
+        let expected = Vec3::new(17.0 / 6.0, 0.5, 0.5);
+        for meshes in [[&a, &b], [&b, &a]] {
+            let center = Mesh::combined_volume_centroid(meshes).unwrap();
+            assert!(center.distance(expected) < 1e-12);
+        }
+        let size = 1e110;
+        let huge = [a, b].map(|mut mesh| {
+            for position in &mut mesh.positions {
+                *position = *position * size;
+            }
+            mesh
+        });
+        let center = Mesh::combined_volume_centroid(&huge).unwrap() / size;
+        assert!(center.distance(expected) < 1e-12);
+        assert!(Mesh::combined_volume_centroid([]).is_err());
+    }
 
     fn assert_normals_unit(m: &Mesh) {
         assert_eq!(m.normals.len(), m.positions.len());

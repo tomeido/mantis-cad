@@ -249,9 +249,8 @@ fn evaluate_stretch(inputs: &[Value]) -> Result<Vec<Value>, String> {
     Ok(vec![result])
 }
 
-fn cage_inputs(kind: ValueKind, name: &'static str) -> Vec<PortSpec> {
+fn cage_control_inputs() -> Vec<PortSpec> {
     let mut ports = vec![
-        PortSpec::item(name, kind),
         PortSpec::item("rest minimum", ValueKind::Vector),
         PortSpec::item("rest maximum", ValueKind::Vector),
     ];
@@ -261,26 +260,54 @@ fn cage_inputs(kind: ValueKind, name: &'static str) -> Vec<PortSpec> {
     ports
 }
 
-fn evaluate_cage(inputs: &[Value]) -> Result<Vec<Value>, String> {
-    let geometry = util::any(inputs, 0, "geometry")?;
-    let min = util::vector(inputs, 1, "rest minimum")?;
-    let max = util::vector(inputs, 2, "rest maximum")?;
+fn cage_inputs(kind: ValueKind, name: &'static str) -> Vec<PortSpec> {
+    let mut ports = vec![PortSpec::item(name, kind)];
+    ports.extend(cage_control_inputs());
+    ports.push(PortSpec::item_default(
+        "rigid",
+        ValueKind::Bool,
+        Value::Bool(false),
+    ));
+    ports.push(PortSpec::item_default(
+        "falloff distance",
+        ValueKind::Number,
+        Value::Number(0.0),
+    ));
+    ports
+}
+
+fn cage_control_values(inputs: &[Value]) -> Result<(mantis_kernel::BBox, [Vec3; 8]), String> {
+    let min = util::vector(inputs, 0, "rest minimum")?;
+    let max = util::vector(inputs, 1, "rest maximum")?;
     let mut controls = [Vec3::ZERO; 8];
     for ((i, point), name) in controls
         .iter_mut()
         .enumerate()
         .zip(mantis_kernel::cage::CAGE_CORNERS)
     {
-        *point = util::vector(inputs, i + 3, name)?;
+        *point = util::vector(inputs, i + 2, name)?;
     }
-    let bounds = mantis_kernel::BBox { min, max };
+    Ok((mantis_kernel::BBox { min, max }, controls))
+}
+
+fn evaluate_cage(inputs: &[Value]) -> Result<Vec<Value>, String> {
+    let geometry = util::any(inputs, 0, "geometry")?;
+    let (bounds, controls) = cage_control_values(&inputs[1..])?;
+    let cage = mantis_kernel::cage::Cage::new(bounds, controls)?.with_falloff(util::finite(
+        inputs,
+        12,
+        "falloff distance",
+    )?)?;
+    if util::boolean(inputs, 11, "rigid")? && matches!(geometry, Value::Curve(_) | Value::Mesh(_)) {
+        let object = geometry.geometry_bounds(None)?;
+        let transform = cage.rigid_transform(object)?;
+        let result = transform_geo(geometry, &transform, "Rigid CageEdit")?;
+        util::finite_geometry(&result)?;
+        return Ok(vec![result]);
+    }
     let result = match geometry {
-        Value::Mesh(mesh) => Value::Mesh(Arc::new(mantis_kernel::cage::deform_with_cage(
-            mesh, bounds, controls,
-        )?)),
-        Value::Curve(curve) => Value::Curve(Arc::new(mantis_kernel::cage::deform_curve_with_cage(
-            curve, bounds, controls,
-        )?)),
+        Value::Mesh(mesh) => Value::Mesh(Arc::new(cage.deform_mesh(mesh)?)),
+        Value::Curve(curve) => Value::Curve(Arc::new(cage.deform_curve(curve)?)),
         _ => return Err("CageEdit needs a curve or mesh.".into()),
     };
     Ok(vec![result])
@@ -553,6 +580,24 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             inputs: || flow_inputs(ValueKind::Any, "geometry"),
             outputs: geo_out,
             eval: |inputs, _| evaluate_flow(inputs),
+        }),
+        Arc::new(FnComponent {
+            type_name: "cage_control",
+            label: "Cage",
+            category: "Transform",
+            inputs: cage_control_inputs,
+            outputs: || vec![PortSpec::list("cage edges", ValueKind::Curve)],
+            eval: |inputs, _| {
+                let (bounds, controls) = cage_control_values(inputs)?;
+                mantis_kernel::cage::Cage::new(bounds, controls)?;
+                let edges = mantis_kernel::cage::CAGE_EDGES.map(|(a, b)| {
+                    Value::Curve(Arc::new(mantis_kernel::Curve::Line {
+                        a: controls[a],
+                        b: controls[b],
+                    }))
+                });
+                Ok(vec![Value::List(edges.into())])
+            },
         }),
         Arc::new(FnComponent {
             type_name: "cage_edit_mesh",

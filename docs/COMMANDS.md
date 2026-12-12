@@ -64,6 +64,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 메시 법선 | `RebuildMeshNormals`, `UnifyMeshNormals` | 꼭짓점 법선을 다시 계산하거나 연결된 면의 방향을 정리 |
 | 방향 반전 | `Flip` | 곡선 방향 또는 메시 면과 꼭짓점 법선을 반전 |
 | 곡선 재구성 | `Rebuild 12 3` | 제어점 12개와 차수 3의 NURBS 곡선으로 근사 |
+| 곡선 매듭 제거 | `RemoveKnot 0.5`, `RemoveKnot 0.5 0.01 Copy` | 정규화된 위치에서 매듭 하나를 제거하고, 지정한 모델 단위 공차로 형상 변화를 제한 |
 | 곡선 재근사 | `FitCrv 0.01 3` | 표본 편차가 0.01 이내인 차수 3의 NURBS 곡선 생성, `copy`로 원본 표시 |
 | 원·호 | `Circle 5`, `Arc 5 0 180` | 원점의 XY 평면, 반지름·각도 |
 | 세 점으로 원·호 만들기 | `Circle3Pt`, `Arc3Pt` | 임의 평면의 세 점을 지나는 원 또는 호 생성 |
@@ -105,6 +106,7 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 곡선·메시 비틀기 | `Twist 0 0 0 0 0 10 90` | 두 점을 지나는 축을 따라 곡선이나 메시를 변형 |
 | 곡선·메시 단면 좁히기·넓히기 | `Taper 0 0 0 0 0 10 2 1` | 두 점을 지나는 축을 따라 곡선과 메시 단면의 크기를 조절 |
 | 메시·곡선 굽히기 | `Bend 0 0 0 0 0 10 1 0 0 45` | 척추선의 길이를 유지하면서 선택한 메시나 곡선을 원호를 따라 굽힘 |
+| 변형 전 케이지 형상 추출 | `ExtractOriginalCaptives` | 원래 위치에서 변형 전 형상을 독립 객체로 복사 |
 | 케이지 연결 해제 | `ReleaseFromCage` | 현재 형상과 후속 그래프 연결을 유지한 채 케이지에서 분리 |
 | 상자 케이지로 곡선·메시 변형 | `CageEdit 8 0 0 1` | 객체의 경계 상자를 기준으로 편집 가능한 여덟 제어점 생성 |
 | 곡선·메시의 일부 늘이기 | `Stretch 0 0 1 0 0 3 2` | 두 축 점 사이만 늘이고 바깥 구간의 형태를 유지 |
@@ -147,11 +149,35 @@ Rhino 설치나 라이선스가 필요하지 않습니다.
 | 곡선 끝 맞추기 | `Match tangent end start` | 열린 두 곡선의 끝점을 위치·접선·곡률 기준으로 연결 |
 | 끝점·방향 | `EndPoints`, `Reverse` | 선택한 곡선 |
 | 제어점 추출 | `ExtractPt` | 선택한 곡선의 제어점이나 메시 꼭짓점을 점으로 생성. 객체 내부의 같은 좌표는 한 번만 출력 |
+| 뷰포트 절단면 | `ClippingPlane`, `DisableClippingPlane`, `EnableClippingPlane` | 작업 평면 위의 두 모서리로 절단면을 놓고 뷰포트에서 단면을 확인 |
 | 곡선 제어점 이동 | `SetControlPoint 2 4 1 0` | 선택한 곡선의 두 번째 제어점을 XYZ 좌표 (4, 1, 0)으로 이동. `Copy`를 붙이면 원본도 표시 |
 | 뷰포트 곡선 제어점 | `PointsOn`, `PointsOff` | 선택한 곡선의 제어점을 표시하거나 숨김. 제어점을 끌면 현재 뷰에서 깊이를 유지하며 이동하고, 한 번에 실행 취소 가능 |
 | 제어 폴리곤 추출 | `ExtractControlPolygon` | 선택한 곡선의 제어점을 순서대로 이은 폴리라인을 생성. 곡선이 닫혀 있으면 결과도 닫힘 |
 | 측정 | `Length`, `Area`, `AreaCentroid`, `Volume`, `BoundingBox` | 닫힌 평면 곡선이나 메시의 면적·면적 중심, 곡선 길이와 메시 체적 |
+| 체적 중심 | `VolumeCentroid`, `VolumeCentroid Cumulative` | 닫힌 메시별 체적 중심 또는 체적으로 가중한 전체 중심에 점을 만들고 좌표를 표시 |
+| 감싸는 형상 만들기 | `BoundingBox Box`, `BoundingBox CPlane Cumulative=No` | 월드나 작업 평면을 기준으로 선택 형상을 감싸는 메시 상자, 사각형, 선 또는 점 생성 |
 | 수열·범위·난수 | `Series 0 1 10`, `Range 0 1 10`, `Random 0 10 10 1` | 시작·간격/끝·개수/분할수, 난수는 마지막 인자가 seed |
+
+명령창에서 `ClippingPlane`을 실행한 뒤 작업 평면 위의 두 모서리를 클릭합니다.
+`ClippingPlane -5 -5 5 5 Offset 2`처럼 좌표를 입력할 수도 있습니다. `Offset`은
+작업 평면의 법선 방향 거리이고, `Flip`은 보이는 방향을 뒤집습니다. 선택한 절단면을
+`DisableClippingPlane`과 `EnableClippingPlane`으로 끄고 켤 수 있습니다.
+STL과 DXF 내보내기는 전체 모델 형상을 사용합니다.
+[Rhino ClippingPlane 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/clippingplane.htm)
+
+`BoundingBox Box`는 선택 전체를 감싸는 형상을 월드 좌표계에 만듭니다. `CPlane`은
+현재 작업 평면을 사용하고, `Cumulative=No`는 객체마다 감싸는 형상을 만듭니다.
+`BoundingBox Output=Curves`는 3차원 경계 상자의 여섯 면을 닫힌 사각형 곡선으로 만듭니다.
+평면 형상의 경계는 닫힌 사각형 하나로 생성됩니다.
+`BoundingBox Output=None`은 선택한 좌표계의 세 치수와 최소·최대 모서리 좌표를
+명령 기록에 표시합니다.
+[Rhino BoundingBox 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/boundingbox.htm)
+
+`VolumeCentroid`는 닫힌 메시별 체적 중심에 점을 만들고 좌표를 표시합니다.
+`VolumeCentroid Cumulative`는 선택한 메시의 체적을 각각 더해 가중 중심을 구합니다.
+원본 메시를 편집하면 연결된 중심점도 갱신됩니다. 정확한 B-rep의 체적 중심은
+CAD 작업의 **Measure B-reps**에서 확인합니다.
+[Rhino VolumeCentroid 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/volumecentroid.htm)
 
 형상 작업은 **3D 형상 또는 노드 에디터의 출력 노드를 선택한 후** 실행합니다.
 3D에서는 클릭으로 선택하고 **Shift+클릭**으로 선택을 추가·해제합니다.
@@ -598,6 +624,16 @@ MantisCAD에서 만든 블록을 `.3dm`으로 내보내면 Rhino의 블록 정�
 폴리라인으로 생성합니다. 안쪽 코너는 인접 오프셋 구간의 교차점에서 자릅니다.
 서로 떨어진 구간에 생기는 자체 교차는 후속 `Trim`·`Split` 연산에서 다룰 수 있습니다.
 
+NURBS와 폴리라인의 내부 매듭은 `RemoveKnot`으로 제거합니다. 첫 번째 인자는 0과 1
+사이의 정규화된 매듭 위치입니다. 공차의 기본값은 모델 단위로 0.000001이며,
+`Copy`를 붙이면 원본도 표시합니다.
+[Rhino RemoveKnot 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/removeknot.htm)
+
+`RemoveMultiKnot`은 같은 위치에 반복된 내부 매듭을 전체 형상 공차 안에서 줄입니다.
+기본 동작은 곡선 차수만큼 반복된 매듭을 보존합니다. `RemoveMultiKnot 0.01 Full`은
+완전 중복 매듭도 제거 대상으로 포함합니다.
+[Rhino RemoveMultiKnot 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/insertcontrolpoint.htm#RemoveMultiKnot)
+
 `Rebuild 12 3`은 선택한 곡선을 제어점 12개와 차수 3의 균일 NURBS 곡선으로
 근사합니다. 닫힌 곡선은 주기 스플라인으로 만들고 열린 곡선은 양 끝점을 유지합니다.
 `Rebuild 12 3 1`은 열린 곡선의 양 끝 접선 방향도 유지합니다. 차수는 1–11이며
@@ -731,6 +767,10 @@ Loft의 단면 순서는 노드 위치의 위→아래, 같은 높이에서는 �
 각 형상의 중심만 옮기고, 마지막에 `Copy`를 추가하면 원본을 함께 표시합니다.
 [Rhino Stretch 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/stretch.htm)
 
+`Cage 0 0 0 2 2 2`는 두 대각 꼭짓점을 기준으로 독립적인 상자 케이지를 만듭니다.
+객체를 선택한 상태에서 `Cage`만 입력하면 선택 범위를 사용합니다. 상자 모서리는
+뷰포트에서 제어용으로 표시되며, DXF와 CAD 내보내기에는 모델 형상만 포함됩니다.
+
 `CageEdit`는 선택한 곡선과 메시의 월드 경계 상자에 여덟 개 제어점을 연결합니다.
 그래프에 추가된 제어점의 X, Y, Z 슬라이더를 움직이면 형상이 함께 변형됩니다.
 제어점 이동이 선형이면 곡선 형식을 유지하고, 비선형으로 변형되는 직선은 정확한
@@ -739,7 +779,31 @@ Loft의 단면 순서는 노드 위치의 위→아래, 같은 높이에서는 �
 시작합니다. 제어점 순서는 `000, 100, 010, 110, 001, 101, 011, 111`이며,
 각 숫자는 해당 축의 낮은 쪽 또는 높은 쪽을 뜻합니다. 마지막에 `Copy`를
 추가하면 원본을 함께 표시합니다.
+`CageEdit 8 0 0 1 Rigid`는 각 객체의 경계 상자 중심을 옮기고 그 지점의 케이지
+방향에 맞춰 회전합니다. 곡선 길이와 메시의 형상은 유지됩니다. 원본도 함께
+표시하려면 `Rigid Copy`를 명령 끝에 입력합니다.
+독립 케이지 또는 기존 케이지 결과 한 개와 새 곡선이나 메시를 함께 선택하고 `CageEdit Reuse`를
+실행하면 같은 제어점에 새 객체를 연결합니다. 이후 제어점을 옮기면 연결된 모든
+객체가 갱신됩니다. `Reuse` 뒤에 `Rigid`나 `Copy`를 추가할 수 있습니다.
+`CageEdit Reuse Local 2`는 상자 안에 변형을 전부 적용하고, 바깥에서는 상자로부터
+거리가 2가 될 때까지 변형량을 부드럽게 줄입니다. `Local 2 Rigid`는 각 객체 중심에서
+변형량을 계산하면서 객체의 길이와 모양을 유지합니다. 감쇠 구간을 통과하는 곡선은
+편집 가능한 폴리라인으로 저장됩니다.
+케이지나 케이지 결과를 선택하고 `CagePointsOn`을 실행하면 뷰포트에 제어점과 상자 모서리가
+표시됩니다. 제어점을 드래그하면 현재 뷰의 깊이를 유지하면서 연결된 형상이 갱신됩니다.
+`CageEdit Point 8 2 2 3.5`로 여덟 번째 점의 XYZ 위치를 직접 입력할 수 있습니다.
+제어점을 숨기려면 `PointsOff`를 실행합니다.
 [Rhino CageEdit 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/cageedit.htm)
+
+케이지 결과를 선택하고 `SelControls`를 실행하면 연결된 제어점이 그래프에서
+선택됩니다. 제어점을 선택하고 `SelCaptives`를 실행하면 같은 케이지에 연결된
+형상을 선택합니다. 선택을 비운 상태에서도 활성 케이지의 제어점 또는 결과를
+찾을 수 있습니다.
+
+케이지 결과나 제어점을 선택하고 `ExtractOriginalCaptives`를 실행하면 연결된
+입력의 변형 전 형상을 원래 위치와 레이어에 독립 객체로 복사합니다. 케이지와
+변형 결과의 연결은 유지됩니다.
+[Rhino ExtractOriginalCaptives 공식 도움말](https://docs.mcneel.com/rhino/8/help/en-us/commands/cageedit.htm#ExtractOriginalCaptives)
 
 케이지 결과를 선택하고 `ReleaseFromCage`를 실행하면 현재 형상을 독립
 객체로 저장합니다. 같은 객체를 참조하는 후속 그래프 연결과 레이어를 유지합니다.

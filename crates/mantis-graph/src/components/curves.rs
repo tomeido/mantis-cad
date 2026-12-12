@@ -91,6 +91,48 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
             },
         }),
         Arc::new(FnComponent {
+            type_name: "remove_curve_knot",
+            label: "Remove Curve Knot",
+            category: "Curve",
+            inputs: || {
+                vec![
+                    PortSpec::item("curve", ValueKind::Curve),
+                    PortSpec::item("parameter", ValueKind::Number),
+                    PortSpec::item_default("tolerance", ValueKind::Number, Value::Number(1e-6)),
+                ]
+            },
+            outputs: || vec![PortSpec::item("curve", ValueKind::Curve)],
+            eval: |inputs, _| {
+                let curve = util::curve(inputs, 0, "curve")?;
+                let parameter = util::finite(inputs, 1, "parameter")?;
+                let tolerance = util::finite(inputs, 2, "tolerance")?;
+                Ok(vec![Value::Curve(Arc::new(
+                    curve.remove_knot(parameter, tolerance)?,
+                ))])
+            },
+        }),
+        Arc::new(FnComponent {
+            type_name: "remove_multiple_curve_knots",
+            label: "Remove Multiple Curve Knots",
+            category: "Curve",
+            inputs: || {
+                vec![
+                    PortSpec::item("curve", ValueKind::Curve),
+                    PortSpec::item_default("tolerance", ValueKind::Number, Value::Number(1e-6)),
+                    PortSpec::item_default("fully multiple", ValueKind::Bool, Value::Bool(false)),
+                ]
+            },
+            outputs: || vec![PortSpec::item("curve", ValueKind::Curve)],
+            eval: |inputs, _| {
+                let curve = util::curve(inputs, 0, "curve")?;
+                let tolerance = util::finite(inputs, 1, "tolerance")?;
+                let fully_multiple = util::boolean(inputs, 2, "fully multiple")?;
+                Ok(vec![Value::Curve(Arc::new(
+                    curve.remove_multiple_knots(tolerance, fully_multiple)?,
+                ))])
+            },
+        }),
+        Arc::new(FnComponent {
             type_name: "reduce_polyline",
             label: "Reduce Polyline",
             category: "Curve",

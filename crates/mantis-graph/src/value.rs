@@ -465,3 +465,45 @@ impl ParamValue {
         }
     }
 }
+/// Find the bounds in the chosen coordinate plane and return its normalized frame.
+pub fn bounds_in_plane<'a>(
+    geometry: impl IntoIterator<Item = &'a Value>,
+    plane: Plane,
+) -> Result<(BBox, Plane), String> {
+    let x = plane.x_axis.normalized();
+    let normal = x.cross(plane.y_axis).normalized();
+    if !plane.origin.is_finite() || !normal.is_finite() || normal == Vec3::ZERO {
+        return Err("BoundingBox needs a finite coordinate plane.".into());
+    }
+    let y = normal.cross(x);
+    let to_local = Mat4([
+        [x.x, y.x, normal.x, 0.0],
+        [x.y, y.y, normal.y, 0.0],
+        [x.z, y.z, normal.z, 0.0],
+        [
+            -plane.origin.dot(x),
+            -plane.origin.dot(y),
+            -plane.origin.dot(normal),
+            1.0,
+        ],
+    ]);
+    let coordinates = (plane != Plane::world_xy()).then_some(&to_local);
+    let bounds = geometry
+        .into_iter()
+        .try_fold(BBox::EMPTY, |bounds, value| {
+            value
+                .geometry_bounds(coordinates)
+                .map(|object| bounds.union(object))
+        })?;
+    if bounds.is_empty() || !(bounds.max - bounds.min).length().is_finite() {
+        return Err("BoundingBox needs geometry with finite bounds.".into());
+    }
+    Ok((
+        bounds,
+        Plane {
+            origin: plane.origin,
+            x_axis: x,
+            y_axis: y,
+        },
+    ))
+}
