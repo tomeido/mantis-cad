@@ -143,7 +143,9 @@ pub fn zoom_at(
     cursor: egui::Pos2,
     factor: f32,
 ) -> (egui::Vec2, f32) {
-    let new_zoom = (zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+    // A fitted graph may start below the manual zoom limit. Let it zoom in
+    // smoothly without jumping to MIN_ZOOM on the first pinch.
+    let new_zoom = (zoom * factor).clamp(zoom.min(MIN_ZOOM), MAX_ZOOM);
     let world = ((cursor - origin) - pan) / zoom;
     let new_pan = (cursor - origin) - world * new_zoom;
     (new_pan, new_zoom)
@@ -231,6 +233,8 @@ pub struct NodeEditor {
     pub pan: egui::Vec2,
     pub zoom: f32,
     pub selection: BTreeSet<NodeId>,
+    fit_requested: bool,
+    pinching: bool,
     canvas_drag: Option<CanvasDrag>,
     wire_drag: Option<WireDrag>,
     add_menu: Option<AddMenu>,
@@ -248,9 +252,41 @@ impl NodeEditor {
             pan: egui::vec2(60.0, 40.0),
             zoom: 1.0,
             selection: BTreeSet::new(),
+            fit_requested: false,
+            pinching: false,
             canvas_drag: None,
             wire_drag: None,
             add_menu: None,
+        }
+    }
+
+    /// The graph pane may be hidden when a workspace opens. Wait for its
+    /// actual canvas size before centering the displayed graph.
+    pub(crate) fn request_fit(&mut self) {
+        self.fit_requested = true;
+    }
+
+    fn fit_graph(&mut self, doc: &Document, rect: egui::Rect, footer_height: f32) {
+        let mut target = rect.shrink(12.0);
+        target.max.y -= footer_height;
+        if !target.is_positive() || !target.is_finite() {
+            return;
+        }
+        self.fit_requested = false;
+        let world = ViewXf {
+            origin: egui::Pos2::ZERO,
+            pan: egui::Vec2::ZERO,
+            zoom: 1.0,
+        };
+        // Include the full node bodies, including sliders and variable port counts.
+        let bounds = build_layouts(doc, &world)
+            .into_iter()
+            .fold(egui::Rect::NOTHING, |bounds, node| bounds.union(node.rect));
+        if bounds.is_positive() && bounds.size().is_finite() && bounds.center().is_finite() {
+            self.zoom = (target.width() / bounds.width())
+                .min(target.height() / bounds.height())
+                .min(1.0);
+            self.pan = (target.center() - rect.min) - bounds.center().to_vec2() * self.zoom;
         }
     }
 
@@ -260,6 +296,7 @@ impl NodeEditor {
             .iter()
             .find_map(|id| doc.display_graph().nodes.get(id))
         {
+            self.fit_requested = false;
             self.zoom = 0.85;
             self.pan = egui::vec2(40.0 - node.pos.0 * self.zoom, 30.0 - node.pos.1 * self.zoom);
         }
@@ -463,31 +500,84 @@ impl NodeEditor {
         });
     }
 
+    fn pinch(&mut self, ui: &egui::Ui, rect: egui::Rect, doc: &mut Document) {
+        let Some(touch) = ui.input(|i| i.multi_touch()) else {
+            return;
+        };
+        if !rect.contains(touch.start_pos)
+            || ui.ctx().layer_id_at(touch.start_pos) != Some(ui.layer_id())
+            || self.add_menu.is_some()
+            || self.wire_drag.is_some()
+        {
+            return;
+        }
+        if !self.pinching {
+            self.pinching = true;
+            self.cancel_canvas_drag();
+            doc.end_gesture();
+        }
+        if touch.zoom_delta.is_finite()
+            && touch.zoom_delta > 0.0
+            && touch.translation_delta.is_finite()
+            && touch.center_pos.is_finite()
+        {
+            (self.pan, self.zoom) = zoom_at(
+                self.pan + touch.translation_delta,
+                self.zoom,
+                rect.min,
+                touch.center_pos,
+                touch.zoom_delta,
+            );
+        }
+    }
+
     /// Draw + interact. Any op errors are pushed into `errors` (toasted by
     /// the app). Editing is disabled while `doc` is time traveling.
     pub fn ui(&mut self, ui: &mut egui::Ui, doc: &mut Document, errors: &mut Vec<String>) {
         let rect = ui.available_rect_before_wrap();
-        if rect.width() < 20.0 || rect.height() < 20.0 {
+        if !rect.is_finite() || rect.width() < 20.0 || rect.height() < 20.0 {
             self.cancel_canvas_drag();
             return;
         }
         let canvas = ui.allocate_rect(rect, egui::Sense::click_and_drag());
         let painter = ui.painter_at(rect);
         let editable = doc.editable();
+        let compact = crate::app::compact_layout(ui.ctx().screen_rect().size());
+        let touch_screen = compact && ui.input(|i| i.has_touch_screen());
+        let hint_text = if touch_screen {
+            "Drag canvas to pan · Pinch to zoom · Hold to add"
+        } else if compact {
+            "Drag to select · Space-drag to pan · Scroll to zoom"
+        } else {
+            "drag select · Shift add · middle/Space-drag pan · right-click add · drag ports to wire · Del remove · Ctrl/Cmd+Z undo · scroll zoom"
+        };
+        let hint = painter.layout(
+            hint_text.into(),
+            egui::FontId::proportional(10.5),
+            TEXT_DIM,
+            rect.width() - 16.0,
+        );
+        if self.fit_requested {
+            self.fit_graph(doc, rect, hint.size().y);
+        }
 
         if !ui.input(|i| i.focused) {
             self.cancel_canvas_drag();
+        } else if compact {
+            self.pinch(ui, rect, doc);
         }
         // Let egui's canvas response own the gesture so nodes, ports and
         // inline widgets keep their own drags. Lock the mode until release.
         if canvas.drag_started_by(egui::PointerButton::Primary)
+            && !self.pinching
             && self.wire_drag.is_none()
             && ui.input(|i| i.focused)
         {
             if let Some(origin) = ui.input(|i| i.pointer.press_origin()) {
                 self.canvas_drag = Some(
-                    if ui.input(|i| i.key_down(egui::Key::Space))
-                        && !ui.ctx().wants_keyboard_input()
+                    if (compact && ui.input(|i| i.any_touches()))
+                        || (ui.input(|i| i.key_down(egui::Key::Space))
+                            && !ui.ctx().wants_keyboard_input())
                     {
                         CanvasDrag::Pan
                     } else {
@@ -542,11 +632,11 @@ impl NodeEditor {
         self.draw_grid(&painter, rect, &xf);
 
         // ---- canvas click / context menu -----------------------------------
-        if canvas.clicked() {
+        if canvas.clicked() && !self.pinching {
             self.selection.clear();
             self.add_menu = None;
         }
-        if canvas.secondary_clicked() && editable {
+        if canvas.secondary_clicked() && editable && !self.pinching {
             if let Some(p) = canvas.interact_pointer_pos() {
                 let w = xf.to_world(p);
                 self.add_menu = Some(AddMenu {
@@ -589,6 +679,9 @@ impl NodeEditor {
                 ui, &painter, doc, l, &layouts, &index, &edges, shift, editable, errors,
             );
         }
+        // egui also emits pointer events for the first finger. Keep the
+        // last finger's release from acting as a click or a node edit.
+        self.pinching &= ui.input(|i| i.any_touches());
 
         // ---- ghost wire / wire release ---------------------------------------
         self.wire_drag_ui(
@@ -625,22 +718,19 @@ impl NodeEditor {
             painter.text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
-                "right-click to add a component",
+                if touch_screen {
+                    "Hold to add a component"
+                } else {
+                    "right-click to add a component"
+                },
                 egui::FontId::proportional(14.0),
                 TEXT_DIM,
             );
         }
-        let hint_color = egui::Color32::from_rgb(0x6e, 0x76, 0x82);
-        let hint = painter.layout(
-            "drag select · Shift add · middle/Space-drag pan · right-click add · drag ports to wire · Del remove · Ctrl/Cmd+Z undo · scroll zoom".into(),
-            egui::FontId::proportional(10.5),
-            hint_color,
-            rect.width() - 16.0,
-        );
         painter.galley(
             rect.left_bottom() + egui::vec2(8.0, -6.0 - hint.size().y),
             hint,
-            hint_color,
+            TEXT_DIM,
         );
     }
 
@@ -742,6 +832,7 @@ impl NodeEditor {
         errors: &mut Vec<String>,
     ) {
         let z = self.zoom;
+        let editable = editable && !self.pinching;
         let sel = self.selection.contains(&l.id);
         let base_id = ui.id().with(("node", l.id.0));
         let mut resp = ui.interact(l.rect, base_id, egui::Sense::click_and_drag());
@@ -750,7 +841,7 @@ impl NodeEditor {
         }
 
         // -- selection & node dragging --
-        if resp.clicked() {
+        if resp.clicked() && !self.pinching {
             if shift {
                 if !self.selection.remove(&l.id) {
                     self.selection.insert(l.id);
@@ -825,14 +916,22 @@ impl NodeEditor {
             egui::Stroke::new(ow, oc),
             egui::StrokeKind::Outside,
         );
-        if z >= 0.4 {
-            painter.text(
-                egui::pos2(strip.max.x + 5.0 * z, title_rect.center().y),
-                egui::Align2::LEFT_CENTER,
-                &l.label,
-                egui::FontId::proportional((12.0 * z).clamp(8.0, 18.0)),
+        let eye_x = title_rect.max.x - (if l.error.is_some() { 26.0 } else { 12.0 }) * z;
+        let eye_c = egui::pos2(eye_x, title_rect.center().y);
+        let eye_rect = egui::Rect::from_center_size(eye_c, egui::vec2(13.0, 13.0) * z.max(0.7));
+        if title_rect.width() >= 44.0 {
+            // At fit zoom the header may be shorter than one line. Allow text
+            // into the body, keeping the preview toggle and adjacent nodes clear.
+            let left = strip.right() + (5.0 * z).max(2.0);
+            let mut job = egui::text::LayoutJob::simple_singleline(
+                l.label.clone(),
+                egui::FontId::proportional((12.0 * z).clamp(9.0, 18.0)),
                 TEXT,
             );
+            job.wrap = egui::text::TextWrapping::truncate_at_width(eye_rect.left() - left - 1.0);
+            let label = painter.layout_job(job);
+            let top = (title_rect.center().y - label.size().y * 0.5).max(title_rect.top());
+            painter.galley(egui::pos2(left, top), label, TEXT);
         }
         if l.error.is_some() {
             painter.text(
@@ -845,9 +944,6 @@ impl NodeEditor {
         }
 
         // -- preview toggle (small dot in the title bar) --
-        let eye_x = title_rect.max.x - (if l.error.is_some() { 26.0 } else { 12.0 }) * z;
-        let eye_c = egui::pos2(eye_x, title_rect.center().y);
-        let eye_rect = egui::Rect::from_center_size(eye_c, egui::vec2(13.0, 13.0) * z.max(0.7));
         let er = ui
             .interact(eye_rect, base_id.with("eye"), egui::Sense::click())
             .on_hover_text(if l.preview {
