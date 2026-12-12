@@ -1,6 +1,8 @@
-# MantisCAD Review · 공개 베타 준비
+# MantisCAD Review · 공개 베타
 
 **공개 테스트 안내와 채널별 문안** · `MantisCAD-Review` v0.1.0-beta.1은 [GitHub 배포 페이지](https://github.com/tomeido/mantis-cad/releases/tag/rhino-v0.1.0-beta.1)에서 제공하는 베타입니다. Windows x64의 Rhino 8.21 이상(Rhino 8 계열)과 .NET 8을 대상으로 합니다. Grasshopper 예제는 Grasshopper 1용입니다. GitHub 공개 테스트와 Rhino 패키지 관리자 정식 등록은 별개입니다. 아래 문안은 채널별 게시 예시입니다.
+
+[공개 소개 페이지](https://domeido.asuscomm.com/mantis/rhino.html) · [테스터 모집과 피드백](https://github.com/tomeido/mantis-cad/issues/357) · [GrasshopperDocs 등록 신청](https://github.com/grasshopper3d/GrasshopperDocsSite/issues/24)
 
 ## McNeel Forum · Pilot invitation
 
