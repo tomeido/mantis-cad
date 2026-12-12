@@ -164,8 +164,8 @@ impl Mesh {
         acc + anchor.map_or(0.0, |origin| (origin - reference).dot(area_vector) / 6.0)
     }
 
-    /// Wavefront OBJ export: one `v` line per position, one `vn` line per
-    /// normal, one `f a//a b//b c//c` line per triangle (1-based indices).
+    /// Wavefront OBJ export with 1-based position indices. Include `vn`
+    /// records and `v//vn` references only for a complete per-vertex array.
     /// Floats use Rust's default `Display` formatting, which is exact and
     /// deterministic (shortest representation that round-trips).
     pub fn to_obj(&self) -> String {
@@ -173,12 +173,19 @@ impl Mesh {
         for p in &self.positions {
             s.push_str(&format!("v {} {} {}\n", p.x, p.y, p.z));
         }
-        for nrm in &self.normals {
-            s.push_str(&format!("vn {} {} {}\n", nrm.x, nrm.y, nrm.z));
+        let has_normals = self.normals.len() == self.positions.len();
+        if has_normals {
+            for nrm in &self.normals {
+                s.push_str(&format!("vn {} {} {}\n", nrm.x, nrm.y, nrm.z));
+            }
         }
         for t in &self.indices {
             let (a, b, c) = (t[0] + 1, t[1] + 1, t[2] + 1);
-            s.push_str(&format!("f {}//{} {}//{} {}//{}\n", a, a, b, b, c, c));
+            if has_normals {
+                s.push_str(&format!("f {a}//{a} {b}//{b} {c}//{c}\n"));
+            } else {
+                s.push_str(&format!("f {a} {b} {c}\n"));
+            }
         }
         s
     }
@@ -645,6 +652,22 @@ mod tests {
         assert!(obj.contains("f 1//1 2//2 3//3"));
         // Deterministic: same mesh -> same string.
         assert_eq!(obj, m.to_obj());
+    }
+
+    #[test]
+    fn obj_uses_position_only_faces_without_a_complete_normal_array() {
+        let mut mesh = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z],
+            indices: vec![[0, 1, 2], [2, 1, 3]],
+            ..Mesh::default()
+        };
+        for count in [0, 3, 5] {
+            mesh.normals = vec![Vec3::Z; count];
+            assert_eq!(
+                mesh.to_obj(),
+                "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nf 1 2 3\nf 3 2 4\n"
+            );
+        }
     }
 
     #[test]
