@@ -4,7 +4,7 @@
 //! the outward normal); all primitives are geometrically closed (watertight)
 //! and wound so that `volume()` is positive.
 
-use crate::math::{BBox, Mat4, Plane, Vec3, EPS};
+use crate::math::{BBox, Mat4, Plane, Vec3};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -35,7 +35,7 @@ impl Mesh {
             let (a, b, c) = (self.positions[ia], self.positions[ib], self.positions[ic]);
             // Cross product magnitude = 2 * area -> already area-weighted.
             let cr = (b - a).cross(c - a);
-            if cr.length_sq() < EPS * EPS {
+            if !cr.is_finite() || cr == Vec3::ZERO {
                 continue;
             }
             acc[ia] = acc[ia] + cr;
@@ -45,11 +45,18 @@ impl Mesh {
         self.normals = acc
             .into_iter()
             .map(|v| {
-                let u = v.normalized();
-                if u == Vec3::ZERO {
+                // Area vectors scale quadratically with model units. A fixed
+                // length tolerance would discard valid normals on small faces.
+                let length_sq = v.length_sq();
+                if length_sq.is_normal() {
+                    v / length_sq.sqrt()
+                } else if v == Vec3::ZERO || !v.is_finite() {
                     Vec3::Z
                 } else {
-                    u
+                    // Squaring underflowed or overflowed. Rescale only after
+                    // summation to preserve the relative weights of the faces.
+                    let scale = v.x.abs().max(v.y.abs()).max(v.z.abs());
+                    (v / scale).normalized()
                 }
             })
             .collect();
@@ -611,6 +618,48 @@ mod tests {
         for i in 4..8 {
             assert!(m.normals[i].distance(Vec3::Z) < 1e-12);
         }
+    }
+
+    #[test]
+    fn recompute_normals_preserves_area_weighting_across_scales() {
+        // Two triangles share an edge. Their area vectors point along +X
+        // and +Y, with the second triangle twice as large as the first.
+        let expected = (Vec3::X + Vec3::Y * 2.0).normalized();
+        for scale in [1.0, 1e-6, 1e-100, 1e100] {
+            let mut mesh = Mesh {
+                positions: vec![
+                    Vec3::ZERO,
+                    Vec3::Y * scale,
+                    Vec3::Z * scale,
+                    Vec3::X * (2.0 * scale),
+                ],
+                indices: vec![[0, 1, 2], [0, 2, 3]],
+                ..Mesh::default()
+            };
+            mesh.recompute_normals();
+            assert_eq!(mesh.normals.len(), 4);
+            for (actual, direction) in
+                mesh.normals
+                    .iter()
+                    .zip([expected, Vec3::X, expected, Vec3::Y])
+            {
+                assert!(
+                    actual.distance(direction) < 1e-12,
+                    "scale {scale:e}: {actual:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn recompute_normals_falls_back_for_cancelling_and_unused_vertices() {
+        let mut mesh = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::Y, Vec3::Z, Vec3::X],
+            indices: vec![[0, 1, 2], [0, 2, 1]],
+            ..Mesh::default()
+        };
+        mesh.recompute_normals();
+        assert_eq!(mesh.normals, [Vec3::Z; 4]);
     }
 
     #[test]
