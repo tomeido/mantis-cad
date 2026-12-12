@@ -4,6 +4,7 @@
     <meta charset="utf-8" />
     <title>MantisCAD</title>
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link data-trunk rel="css" href="review.css" />
     <link data-trunk rel="rust" href="Cargo.toml" data-bin="mantis-app" data-wasm-opt="z"
           data-wasm-opt-params="--enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals" />
     <style nonce="{{__MANTIS_CSP_NONCE__}}">
@@ -37,5 +38,6 @@
   <body>
     <div id="loading">Loading MantisCAD…</div>
     <canvas id="mantis_canvas"></canvas>
+    <script data-trunk src="review.js"></script>
   </body>
 </html>

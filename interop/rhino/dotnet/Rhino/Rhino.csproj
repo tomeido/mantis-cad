@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>MantisCADReview</AssemblyName>
+    <AssemblyTitle>MantisCAD-Review</AssemblyTitle>
+    <Product>MantisCAD-Review</Product>
+    <TargetExt>.rhp</TargetExt>
+    <Description>Compare signed MantisCAD design revisions in Rhino.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="RhinoCommon" Version="[$(RhinoSdkVersion)]" />
+    <ProjectReference Include="../Review/Review.csproj" />
+    <EmbeddedResource Include="../../../../packaging/mantis-cad.ico" LogicalName="MantisCAD.ico" />
+  </ItemGroup>
+</Project>

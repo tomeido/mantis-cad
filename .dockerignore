@@ -20,3 +20,5 @@ mantis-chain.json
 mantis-data
 **/.DS_Store
 docs
+interop/rhino/dotnet/**/obj
+interop/rhino/dotnet/**/bin

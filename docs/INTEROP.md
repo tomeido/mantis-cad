@@ -1,5 +1,9 @@
 # Rhino·Grasshopper 호환과 고급 연산
 
+Rhino 안에서 두 설계안을 비교하려면 [MantisCAD Review 설치 안내](RHINO_REVIEW.md)를 참고하세요.
+Windows용 Rhino 8.21 이상에서 패널과 Grasshopper 캡처 컴포넌트를 함께 설치합니다.
+아래 호환팩은 MantisCAD에서 CAD 파일을 읽고 쓰는 별도 도구입니다.
+
 MantisCAD에서는 **CAD…** 창에서 Rhino `.3dm`, Grasshopper `.ghx`·`.gh`,
 STEP `.step`·`.stp` 파일을 가져오고 내보낼 수 있습니다. 지원 범위는 아래와
 같으며 Rhino·Grasshopper 전체를 대체하는 호환성은 아닙니다.

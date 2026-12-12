@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>MantisCAD.Review</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="RhinoCommon" Version="[$(RhinoSdkVersion)]" />
+  </ItemGroup>
+</Project>
