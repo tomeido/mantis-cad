@@ -160,6 +160,32 @@ impl Component for FnComponent {
                     "Identify this panel as a model group definition",
                 ),
             ],
+            "clipping_plane" => vec![
+                ParamSpec::new(
+                    "__clipping_width",
+                    ParamKind::Number,
+                    Some(ParamValue::Number(10.0)),
+                    "Width of the viewport guide",
+                ),
+                ParamSpec::new(
+                    "__clipping_height",
+                    ParamKind::Number,
+                    Some(ParamValue::Number(10.0)),
+                    "Height of the viewport guide",
+                ),
+                ParamSpec::new(
+                    "__clipping_enabled",
+                    ParamKind::Bool,
+                    Some(ParamValue::Bool(true)),
+                    "Clip geometry in the modeling viewport",
+                ),
+                ParamSpec::new(
+                    "__clipping_flipped",
+                    ParamKind::Bool,
+                    Some(ParamValue::Bool(false)),
+                    "Reverse the visible side of the clipping plane",
+                ),
+            ],
             "annotation_dot" | "annotation_dot_text" => vec![ParamSpec::new(
                 "text",
                 ParamKind::Text,

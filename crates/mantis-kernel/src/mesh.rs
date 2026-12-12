@@ -4,7 +4,7 @@
 //! the outward normal); all primitives are geometrically closed (watertight)
 //! and wound so that `volume()` is positive.
 
-use crate::math::{BBox, Mat4, Plane, Vec3, EPS};
+use crate::math::{BBox, Mat4, Plane, Vec3};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -35,7 +35,7 @@ impl Mesh {
             let (a, b, c) = (self.positions[ia], self.positions[ib], self.positions[ic]);
             // Cross product magnitude = 2 * area -> already area-weighted.
             let cr = (b - a).cross(c - a);
-            if cr.length_sq() < EPS * EPS {
+            if !cr.is_finite() || cr == Vec3::ZERO {
                 continue;
             }
             acc[ia] = acc[ia] + cr;
@@ -45,11 +45,18 @@ impl Mesh {
         self.normals = acc
             .into_iter()
             .map(|v| {
-                let u = v.normalized();
-                if u == Vec3::ZERO {
+                // Area vectors scale quadratically with model units. A fixed
+                // length tolerance would discard valid normals on small faces.
+                let length_sq = v.length_sq();
+                if length_sq.is_normal() {
+                    v / length_sq.sqrt()
+                } else if v == Vec3::ZERO || !v.is_finite() {
                     Vec3::Z
                 } else {
-                    u
+                    // Squaring underflowed or overflowed. Rescale only after
+                    // summation to preserve the relative weights of the faces.
+                    let scale = v.x.abs().max(v.y.abs()).max(v.z.abs());
+                    (v / scale).normalized()
                 }
             })
             .collect();
@@ -164,8 +171,100 @@ impl Mesh {
         acc + anchor.map_or(0.0, |origin| (origin - reference).dot(area_vector) / 6.0)
     }
 
-    /// Wavefront OBJ export: one `v` line per position, one `vn` line per
-    /// normal, one `f a//a b//b c//c` line per triangle (1-based indices).
+    /// Find the enclosed-volume centroid of a closed, consistently wound mesh.
+    pub fn volume_centroid(&self) -> Result<Vec3, String> {
+        self.volume_centroid_in_local_frame()
+            .map(|(point, _, _)| point)
+    }
+
+    /// Find the centroid of several closed meshes, weighted by their volumes.
+    pub fn combined_volume_centroid<'a>(
+        meshes: impl IntoIterator<Item = &'a Self>,
+    ) -> Result<Vec3, String> {
+        let properties = meshes
+            .into_iter()
+            .map(Self::volume_centroid_in_local_frame)
+            .collect::<Result<Vec<_>, _>>()?;
+        let scale = properties
+            .iter()
+            .map(|(_, _, extent)| *extent)
+            .reduce(f64::max)
+            .ok_or("VolumeCentroid needs at least one closed mesh.")?;
+        // Use a common linear scale so cubing model dimensions stays in range.
+        let weighted_points = properties
+            .into_iter()
+            .map(|(point, volume, extent)| (point, volume * (extent / scale).powi(3)));
+        let mut center = Vec3::ZERO;
+        let mut accumulated = 0.0;
+        for (point, weight) in weighted_points {
+            if weight == 0.0 {
+                continue;
+            }
+            let total = accumulated + weight;
+            center = center * (accumulated / total) + point * (weight / total);
+            accumulated = total;
+        }
+        if !center.is_finite() {
+            return Err("The volume centroid exceeds the supported coordinate range.".into());
+        }
+        Ok(center)
+    }
+
+    fn volume_centroid_in_local_frame(&self) -> Result<(Vec3, f64, f64), String> {
+        let bounds = self.bbox();
+        let size = bounds.max - bounds.min;
+        let scale = size.x.max(size.y).max(size.z);
+        if bounds.is_empty() || !scale.is_finite() || scale <= 0.0 {
+            return Err("VolumeCentroid needs a closed mesh with finite bounds.".into());
+        }
+        let reference = bounds.min.lerp(bounds.max, 0.5);
+        let normalized = Mesh {
+            positions: self
+                .positions
+                .iter()
+                .map(|point| (*point - reference) / scale)
+                .collect(),
+            indices: self.indices.clone(),
+            normals: Vec::new(),
+        };
+        let topology = crate::solid::check_mesh_topology(&normalized, 1e-9)?;
+        if topology.boundary_edges != 0 || topology.has_integrity_issues() {
+            return Err("VolumeCentroid needs a closed, consistently wound mesh.".into());
+        }
+
+        // Sum signed tetrahedron volumes and first moments in a local unit
+        // frame to limit cancellation and preserve detail far from the origin.
+        let mut sums = [0.0; 4];
+        let mut roundoff = [0.0; 4];
+        let mut absolute = 0.0;
+        for face in &normalized.indices {
+            let [a, b, c] = face.map(|index| normalized.positions[index as usize]);
+            let volume = a.dot(b.cross(c));
+            let moment = (a + b + c) * (volume * 0.25);
+            absolute += volume.abs();
+            for (term, (sum, error)) in [volume, moment.x, moment.y, moment.z]
+                .into_iter()
+                .zip(sums.iter_mut().zip(roundoff.iter_mut()))
+            {
+                let adjusted = term - *error;
+                let next = *sum + adjusted;
+                *error = (next - *sum) - adjusted;
+                *sum = next;
+            }
+        }
+        let [volume, x, y, z] = sums;
+        if volume.abs() <= absolute * 64.0 * f64::EPSILON {
+            return Err("VolumeCentroid needs a nonzero enclosed volume.".into());
+        }
+        let point = reference + (Vec3::new(x, y, z) / volume) * scale;
+        if !point.is_finite() {
+            return Err("The volume centroid exceeds the supported coordinate range.".into());
+        }
+        Ok((point, volume.abs(), scale))
+    }
+
+    /// Wavefront OBJ export with 1-based position indices. Include `vn`
+    /// records and `v//vn` references only for a complete per-vertex array.
     /// Floats use Rust's default `Display` formatting, which is exact and
     /// deterministic (shortest representation that round-trips).
     pub fn to_obj(&self) -> String {
@@ -173,12 +272,19 @@ impl Mesh {
         for p in &self.positions {
             s.push_str(&format!("v {} {} {}\n", p.x, p.y, p.z));
         }
-        for nrm in &self.normals {
-            s.push_str(&format!("vn {} {} {}\n", nrm.x, nrm.y, nrm.z));
+        let has_normals = self.normals.len() == self.positions.len();
+        if has_normals {
+            for nrm in &self.normals {
+                s.push_str(&format!("vn {} {} {}\n", nrm.x, nrm.y, nrm.z));
+            }
         }
         for t in &self.indices {
             let (a, b, c) = (t[0] + 1, t[1] + 1, t[2] + 1);
-            s.push_str(&format!("f {}//{} {}//{} {}//{}\n", a, a, b, b, c, c));
+            if has_normals {
+                s.push_str(&format!("f {a}//{a} {b}//{b} {c}//{c}\n"));
+            } else {
+                s.push_str(&format!("f {a} {b} {c}\n"));
+            }
         }
         s
     }
@@ -404,6 +510,53 @@ mod tests {
     use super::*;
     use std::f64::consts::PI;
 
+    #[test]
+    fn volume_centroid_weights_closed_parts_and_stays_stable_far_from_the_origin() {
+        let mut mesh = Mesh::box_mesh(&Plane::world_xy(), 1.0, 1.0, 1.0);
+        mesh.append(&Mesh::box_mesh(
+            &Plane::world_xy_at(Vec3::new(3.0, 0.0, 0.0)),
+            2.0,
+            1.0,
+            1.0,
+        ));
+        let expected = Vec3::new(17.0 / 6.0, 0.5, 0.5);
+        assert!(mesh.volume_centroid().unwrap().distance(expected) < 1e-12);
+
+        let shift = Vec3::new(1e11, -1e11, 1e11);
+        let moved = mesh.transformed(&Mat4::translation(shift));
+        assert!(moved.volume_centroid().unwrap().distance(expected + shift) < 1e-4);
+        for face in &mut mesh.indices {
+            face.swap(1, 2);
+        }
+        assert!(mesh.volume_centroid().unwrap().distance(expected) < 1e-12);
+        mesh.indices.pop();
+        assert!(mesh.volume_centroid().is_err());
+    }
+
+    #[test]
+    fn combined_volume_centroid_weights_each_mesh_regardless_of_winding() {
+        let a = Mesh::box_mesh(&Plane::world_xy(), 1.0, 1.0, 1.0);
+        let mut b = Mesh::box_mesh(&Plane::world_xy_at(Vec3::new(3.0, 0.0, 0.0)), 2.0, 1.0, 1.0);
+        for face in &mut b.indices {
+            face.swap(1, 2);
+        }
+        let expected = Vec3::new(17.0 / 6.0, 0.5, 0.5);
+        for meshes in [[&a, &b], [&b, &a]] {
+            let center = Mesh::combined_volume_centroid(meshes).unwrap();
+            assert!(center.distance(expected) < 1e-12);
+        }
+        let size = 1e110;
+        let huge = [a, b].map(|mut mesh| {
+            for position in &mut mesh.positions {
+                *position = *position * size;
+            }
+            mesh
+        });
+        let center = Mesh::combined_volume_centroid(&huge).unwrap() / size;
+        assert!(center.distance(expected) < 1e-12);
+        assert!(Mesh::combined_volume_centroid([]).is_err());
+    }
+
     fn assert_normals_unit(m: &Mesh) {
         assert_eq!(m.normals.len(), m.positions.len());
         for n in &m.normals {
@@ -614,6 +767,48 @@ mod tests {
     }
 
     #[test]
+    fn recompute_normals_preserves_area_weighting_across_scales() {
+        // Two triangles share an edge. Their area vectors point along +X
+        // and +Y, with the second triangle twice as large as the first.
+        let expected = (Vec3::X + Vec3::Y * 2.0).normalized();
+        for scale in [1.0, 1e-6, 1e-100, 1e100] {
+            let mut mesh = Mesh {
+                positions: vec![
+                    Vec3::ZERO,
+                    Vec3::Y * scale,
+                    Vec3::Z * scale,
+                    Vec3::X * (2.0 * scale),
+                ],
+                indices: vec![[0, 1, 2], [0, 2, 3]],
+                ..Mesh::default()
+            };
+            mesh.recompute_normals();
+            assert_eq!(mesh.normals.len(), 4);
+            for (actual, direction) in
+                mesh.normals
+                    .iter()
+                    .zip([expected, Vec3::X, expected, Vec3::Y])
+            {
+                assert!(
+                    actual.distance(direction) < 1e-12,
+                    "scale {scale:e}: {actual:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn recompute_normals_falls_back_for_cancelling_and_unused_vertices() {
+        let mut mesh = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::Y, Vec3::Z, Vec3::X],
+            indices: vec![[0, 1, 2], [0, 2, 1]],
+            ..Mesh::default()
+        };
+        mesh.recompute_normals();
+        assert_eq!(mesh.normals, [Vec3::Z; 4]);
+    }
+
+    #[test]
     fn recompute_normals_skips_degenerate() {
         let mut m = Mesh {
             positions: vec![Vec3::ZERO, Vec3::X, Vec3::X * 2.0, Vec3::Y],
@@ -645,6 +840,22 @@ mod tests {
         assert!(obj.contains("f 1//1 2//2 3//3"));
         // Deterministic: same mesh -> same string.
         assert_eq!(obj, m.to_obj());
+    }
+
+    #[test]
+    fn obj_uses_position_only_faces_without_a_complete_normal_array() {
+        let mut mesh = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z],
+            indices: vec![[0, 1, 2], [2, 1, 3]],
+            ..Mesh::default()
+        };
+        for count in [0, 3, 5] {
+            mesh.normals = vec![Vec3::Z; count];
+            assert_eq!(
+                mesh.to_obj(),
+                "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nf 1 2 3\nf 3 2 4\n"
+            );
+        }
     }
 
     #[test]

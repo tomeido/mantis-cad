@@ -23,6 +23,10 @@ use mantis_graph::NodeId;
 use mantis_protocol::ProjectSummaryV1;
 use std::collections::BTreeSet;
 
+mod compact;
+pub(crate) use compact::compact_layout;
+use compact::CompactPane;
+
 // Legacy eframe keys. They are read once to seed the new durable catalog and
 // retained as a compatibility fallback for users upgrading from 0.1.
 const K_NAME: &str = "mantis.identity.name";
@@ -98,9 +102,12 @@ impl SelectionHistory {
 
 pub struct MantisApp {
     doc: Document,
+    #[cfg(target_arch = "wasm32")]
+    checked_canvas: Option<(egui::Vec2, f32)>,
     editor: NodeEditor,
     commands: CommandPalette,
     design_panel: DesignPanel,
+    compact_pane: CompactPane,
     show_model: bool,
     #[cfg(not(target_arch = "wasm32"))]
     cad_io: crate::cad_io::CadIo,
@@ -238,9 +245,12 @@ impl MantisApp {
         sync.auto_pull = background_check;
         MantisApp {
             doc,
+            #[cfg(target_arch = "wasm32")]
+            checked_canvas: None,
             editor: NodeEditor::new(),
             commands: CommandPalette::default(),
             design_panel: DesignPanel::default(),
+            compact_pane: CompactPane::default(),
             show_model: true,
             #[cfg(not(target_arch = "wasm32"))]
             cad_io: crate::cad_io::CadIo::default(),
@@ -608,6 +618,9 @@ impl MantisApp {
             snapshot.view.viewed_block,
         )?;
         self.catalog.active_id = id.to_string();
+        self.compact_pane = CompactPane::View;
+        self.design_panel = DesignPanel::default();
+        self.editor = NodeEditor::new();
         self.doc = doc;
         self.workspace_name = snapshot.name;
         self.show_chain = snapshot.view.show_chain;
@@ -767,11 +780,17 @@ impl MantisApp {
         if self.toasts.is_empty() {
             return;
         }
+        let bottom = if compact_layout(ctx.screen_rect().size()) {
+            60.0
+        } else {
+            12.0
+        };
         egui::Area::new(egui::Id::new("mantis_toasts"))
-            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-12.0, -12.0))
+            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-12.0, -bottom))
             .order(egui::Order::Foreground)
             .interactable(false)
             .show(ctx, |ui| {
+                ui.set_max_width((ctx.screen_rect().width() - 24.0).clamp(80.0, 480.0));
                 for toast in &self.toasts {
                     let (background, foreground) = if toast.error {
                         (
@@ -1305,6 +1324,378 @@ impl MantisApp {
         }
     }
 
+    fn workspace_controls(&mut self, ui: &mut egui::Ui, errors: &mut Vec<String>) {
+        let compact = compact_layout(ui.ctx().screen_rect().size());
+        if !compact {
+            ui.label("workspace:");
+            if self.storage_disabled {
+                ui.colored_label(egui::Color32::LIGHT_RED, "storage unavailable");
+            }
+        }
+        let active = self.catalog.active_id.clone();
+        let mut selected = None;
+        egui::ComboBox::from_id_salt("workspace_picker")
+            .truncate()
+            .selected_text(nonempty_name(&self.workspace_name))
+            .show_ui(ui, |ui| {
+                for workspace in &self.catalog.workspaces {
+                    if ui
+                        .selectable_label(workspace.id == active, &workspace.name)
+                        .clicked()
+                    {
+                        selected = Some(workspace.id.clone());
+                    }
+                }
+            });
+        if let Some(id) = selected {
+            if let Err(error) = self.switch_workspace(&id) {
+                errors.push(error);
+            }
+        }
+        ui.add(
+            egui::TextEdit::singleline(&mut self.workspace_name)
+                .desired_width(110.0)
+                .hint_text("workspace name"),
+        );
+        ui.end_row();
+        if ui
+            .button(if compact { "New" } else { "＋" })
+            .on_hover_text("new workspace")
+            .clicked()
+        {
+            self.new_workspace_name = "Untitled".into();
+            self.show_new_workspace = true;
+        }
+        if ui.button("duplicate").clicked() {
+            if let Err(error) = self.duplicate_workspace() {
+                errors.push(error);
+            }
+        }
+    }
+
+    fn file_menu(&mut self, ui: &mut egui::Ui, errors: &mut Vec<String>) {
+        ui.menu_button("File", |ui| {
+            if compact_layout(ui.ctx().screen_rect().size()) {
+                ui.spacing_mut().interact_size.y =
+                    ((ui.ctx().screen_rect().height() - 104.0) / 8.0).clamp(22.0, 40.0);
+            }
+            if ui.button("Open tower example").clicked() {
+                if let Err(error) = self.open_tower_example() {
+                    errors.push(error);
+                }
+                ui.close_menu();
+            }
+            if ui.button("Open workspace / chain…    Ctrl/Cmd+O").clicked() {
+                if let Err(error) = self
+                    .workspace_files
+                    .open(ui.ctx(), LocalFileKind::Workspace)
+                {
+                    errors.push(error);
+                }
+                ui.close_menu();
+            }
+            for format in GeometryImportFormat::ALL {
+                let button = egui::Button::new(format!("Import {}…", format.file_label()));
+                if ui.add_enabled(self.doc.editable(), button).clicked() {
+                    let kind = LocalFileKind::Geometry {
+                        format,
+                        workspace_id: self.catalog.active_id.clone(),
+                    };
+                    if let Err(error) = self.workspace_files.open(ui.ctx(), kind) {
+                        errors.push(error);
+                    }
+                    ui.close_menu();
+                }
+            }
+            if ui.button("Save .mantis as…    Ctrl/Cmd+S").clicked() {
+                self.save_workspace_file(errors);
+                ui.close_menu();
+            }
+            if ui.button("Export DXF drawing…").clicked() {
+                if let Err(error) = self.export_dxf() {
+                    errors.push(error);
+                }
+                ui.close_menu();
+            }
+            ui.separator();
+            if ui.button("Copy / paste workspace JSON…").clicked() {
+                self.transfer_dialog.open = true;
+                self.transfer_dialog.error.clear();
+                ui.close_menu();
+            }
+        });
+    }
+
+    fn delete_button(&mut self, ui: &mut egui::Ui) {
+        if ui.button("delete").clicked() {
+            self.delete_workspace = Some(self.catalog.active_id.clone());
+        }
+    }
+
+    fn identity_controls(&mut self, ui: &mut egui::Ui) {
+        ui.label("you:");
+        ui.add(egui::TextEdit::singleline(&mut self.doc.identity.name).desired_width(80.0))
+            .on_hover_text("author name recorded on commits");
+        if ui.button("key…").clicked() {
+            self.key_dialog.open = true;
+            self.key_dialog.error.clear();
+        }
+        if !self.catalog.settings.key_backup_confirmed {
+            ui.end_row();
+            ui.colored_label(ui.visuals().warn_fg_color, "key backup not confirmed")
+                .on_hover_text(concat!(
+                    "Losing this device key loses signing access. ",
+                    "Create an encrypted backup, copy or save it, then confirm it here."
+                ));
+        }
+    }
+
+    fn sync_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let busy = self.sync.busy();
+        let attach_label = if self.remote_attached {
+            "detach"
+        } else {
+            "attach"
+        };
+        if ui
+            .add_enabled(!busy, egui::Button::new(attach_label))
+            .clicked()
+        {
+            self.remote_attached = !self.remote_attached;
+            self.remote_connection_confirmed = true;
+            self.sync.last_info = None;
+            self.remote_ahead = false;
+        }
+        ui.label("server:");
+        if ui
+            .add_enabled(
+                self.remote_attached && !self.sync.busy(),
+                egui::TextEdit::singleline(&mut self.sync.url)
+                    .desired_width(170.0)
+                    .hint_text("same origin"),
+            )
+            .changed()
+        {
+            self.sync.last_info = None;
+            self.remote_connection_confirmed = false;
+            self.sync.server_api_version = 0;
+            self.sync.server_app_version.clear();
+            self.sync.server_git_sha.clear();
+            self.remote_ahead = false;
+        }
+        ui.end_row();
+        ui.label("project:");
+        if ui
+            .add_enabled(
+                self.remote_attached && !self.sync.busy(),
+                egui::TextEdit::singleline(&mut self.sync.project_id).desired_width(100.0),
+            )
+            .changed()
+        {
+            self.sync.last_info = None;
+            self.remote_connection_confirmed = false;
+            self.remote_ahead = false;
+        }
+        ui.end_row();
+        if ui
+            .add_enabled(self.remote_attached && !busy, egui::Button::new("Check"))
+            .on_hover_text("read remote head without changing this workspace")
+            .clicked()
+        {
+            self.quiet_flow = false;
+            self.remote_connection_confirmed = true;
+            self.sync.start_check(ctx);
+        }
+        if ui
+            .add_enabled(!busy, egui::Button::new("Browse…"))
+            .on_hover_text("list public projects on this server")
+            .clicked()
+        {
+            self.quiet_flow = false;
+            self.remote_connection_confirmed = true;
+            self.sync.start_projects(ctx);
+        }
+        if ui
+            .add_enabled(self.remote_attached && !busy, egui::Button::new("⬇ Pull"))
+            .on_hover_text("explicitly fetch and replay remote blocks")
+            .clicked()
+        {
+            self.quiet_flow = false;
+            self.remote_connection_confirmed = true;
+            self.sync.start_pull(ctx);
+        }
+        let writable = self
+            .sync
+            .last_info
+            .as_ref()
+            .map(|info| info.access != AccessState::ReadOnly)
+            .unwrap_or(true);
+        if ui
+            .add_enabled(
+                self.remote_attached && !busy && writable,
+                egui::Button::new("⬆ Push"),
+            )
+            .on_hover_text("explicitly publish committed blocks")
+            .clicked()
+        {
+            self.quiet_flow = false;
+            self.push_progress = None;
+            self.remote_connection_confirmed = true;
+            self.sync.start_push(ctx);
+        }
+        ui.end_row();
+        ui.checkbox(&mut self.sync.auto_pull, "background check")
+            .on_hover_text("only checks whether remote is ahead; never Pulls automatically");
+        if self.remote_attached && !self.remote_connection_confirmed {
+            ui.colored_label(
+                egui::Color32::from_rgb(0xe8, 0xc0, 0x6a),
+                "unconfirmed remote",
+            )
+            .on_hover_text(concat!(
+                "Imported server addresses never connect automatically. ",
+                "Use Check, Pull, Push, or attach explicitly to confirm this origin."
+            ));
+        }
+        if self.remote_ahead {
+            ui.colored_label(
+                egui::Color32::from_rgb(0xe8, 0xc0, 0x6a),
+                "remote ahead/diverged",
+            );
+        } else if let Some(info) = &self.sync.last_info {
+            ui.weak(info.access.label());
+        }
+        if !self.sync.server_app_version.is_empty() {
+            let revision: String = self.sync.server_git_sha.chars().take(12).collect();
+            ui.weak(format!("server {}", self.sync.server_app_version))
+                .on_hover_text(format!(
+                    "API v{}\nrevision {}",
+                    self.sync.server_api_version,
+                    if revision.is_empty() {
+                        "unknown"
+                    } else {
+                        &revision
+                    }
+                ));
+        }
+        if busy {
+            ui.spinner();
+        }
+    }
+
+    fn commit_controls(&mut self, ui: &mut egui::Ui, errors: &mut Vec<String>) {
+        let narrow = ui.available_width() < 380.0;
+        if !narrow {
+            ui.label("commit:");
+        }
+        let width = (ui.available_width() - 110.0).clamp(70.0, 220.0);
+        ui.add(
+            egui::TextEdit::singleline(&mut self.commit_msg)
+                .hint_text("message…")
+                .desired_width(width),
+        );
+        let can_commit = self.doc.editable() && !self.doc.pending.is_empty();
+        if ui
+            .add_enabled(
+                can_commit,
+                egui::Button::new(format!("Commit ({})", self.doc.pending.len())),
+            )
+            .clicked()
+        {
+            match self.doc.commit(&self.commit_msg, now_ms()) {
+                Ok(count) => {
+                    self.toast(format!("committed {count} op(s)"), false);
+                    self.commit_msg.clear();
+                }
+                Err(error) => errors.push(error),
+            }
+        }
+    }
+
+    fn undo_controls(&mut self, ui: &mut egui::Ui, errors: &mut Vec<String>) {
+        if ui
+            .add_enabled(self.doc.can_undo(), egui::Button::new("Undo"))
+            .on_hover_text(format!(
+                "Undo one uncommitted edit (Ctrl/Cmd+Z)\n{} step(s) available",
+                self.doc.undo_depth()
+            ))
+            .clicked()
+        {
+            self.undo_pending(errors);
+        }
+        if ui
+            .add_enabled(self.doc.can_redo(), egui::Button::new("Redo"))
+            .on_hover_text(format!(
+                "Redo one uncommitted edit\n{} step(s) available",
+                self.doc.redo_depth()
+            ))
+            .clicked()
+        {
+            self.redo_pending(errors);
+        }
+    }
+
+    fn recovery_button(&mut self, ui: &mut egui::Ui) {
+        if !self.doc.recovery_ops.is_empty()
+            && ui
+                .button(format!("Recovery ({})", self.doc.recovery_ops.len()))
+                .clicked()
+        {
+            self.show_recovery = true;
+        }
+    }
+
+    fn command_button(&mut self, ui: &mut egui::Ui) {
+        if ui
+            .button("Commands…")
+            .on_hover_text("Rhino-style commands · Ctrl/Cmd+K")
+            .clicked()
+        {
+            self.commands.show();
+        }
+    }
+
+    fn mesh_controls(&mut self, ui: &mut egui::Ui) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if ui
+            .button("CAD…")
+            .on_hover_text("Rhino / Grasshopper / STEP files and exact B-rep operations")
+            .clicked()
+        {
+            self.cad_io.open = true;
+        }
+        if ui
+            .button("OBJ…")
+            .on_hover_text("Export visible meshes for other CAD and 3D apps")
+            .clicked()
+        {
+            self.export_obj_open = true;
+            self.export_obj_status.clear();
+        }
+        if ui
+            .button("STL…")
+            .on_hover_text("Export visible meshes for 3D printing and other CAD apps")
+            .clicked()
+        {
+            self.export_stl_open = true;
+            self.export_stl_status.clear();
+        }
+    }
+
+    fn history_banner(&mut self, ui: &mut egui::Ui, errors: &mut Vec<String>) {
+        if self.doc.is_time_traveling() {
+            ui.colored_label(
+                egui::Color32::from_rgb(0xe8, 0xc0, 0x6a),
+                format!("Block #{} · Read only", self.doc.viewed_block()),
+            );
+            if ui.button("back to head").clicked() {
+                if let Err(error) = self.doc.set_view(None) {
+                    errors.push(error);
+                }
+            }
+            ui.separator();
+        }
+    }
+
     fn top_bar(&mut self, ctx: &egui::Context, errors: &mut Vec<String>) {
         egui::TopBottomPanel::top("mantis_top").show(ctx, |ui| {
             ui.add_space(2.0);
@@ -1316,97 +1707,17 @@ impl MantisApp {
                         .color(egui::Color32::from_rgb(0x7d, 0x9f, 0xc4)),
                 );
                 ui.separator();
-                ui.label("workspace:");
-                if self.storage_disabled {
-                    ui.colored_label(egui::Color32::LIGHT_RED, "storage unavailable");
-                }
-                let active = self.catalog.active_id.clone();
-                let mut selected = None;
-                egui::ComboBox::from_id_salt("workspace_picker")
-                    .selected_text(nonempty_name(&self.workspace_name))
-                    .show_ui(ui, |ui| {
-                        for workspace in &self.catalog.workspaces {
-                            if ui
-                                .selectable_label(workspace.id == active, &workspace.name)
-                                .clicked()
-                            {
-                                selected = Some(workspace.id.clone());
-                            }
-                        }
-                    });
-                if let Some(id) = selected {
-                    if let Err(error) = self.switch_workspace(&id) {
-                        errors.push(error);
-                    }
-                }
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.workspace_name)
-                        .desired_width(110.0)
-                        .hint_text("workspace name"),
-                );
-                if ui.button("＋").on_hover_text("new workspace").clicked() {
-                    self.new_workspace_name = "Untitled".into();
-                    self.show_new_workspace = true;
-                }
-                if ui.button("duplicate").clicked() {
-                    if let Err(error) = self.duplicate_workspace() {
-                        errors.push(error);
-                    }
-                }
-                ui.menu_button("File", |ui| {
-                    if ui.button("Open workspace / chain…    Ctrl/Cmd+O").clicked() {
-                        if let Err(error) = self.workspace_files.open(ctx, LocalFileKind::Workspace) { errors.push(error); }
-                        ui.close_menu();
-                    }
-                    for format in GeometryImportFormat::ALL {
-                        let button = egui::Button::new(format!("Import {}…", format.file_label()));
-                        if ui.add_enabled(self.doc.editable(), button).clicked() {
-                            let kind = LocalFileKind::Geometry { format, workspace_id: self.catalog.active_id.clone() };
-                            if let Err(error) = self.workspace_files.open(ctx, kind) { errors.push(error); }
-                            ui.close_menu();
-                        }
-                    }
-                    if ui.button("Save .mantis as…    Ctrl/Cmd+S").clicked() {
-                        self.save_workspace_file(errors);
-                        ui.close_menu();
-                    }
-                    if ui.button("Export DXF drawing…").clicked() {
-                        if let Err(error) = self.export_dxf() { errors.push(error); }
-                        ui.close_menu();
-                    }
-                    ui.separator();
-                    if ui.button("Copy / paste workspace JSON…").clicked() {
-                        self.transfer_dialog.open = true;
-                        self.transfer_dialog.error.clear();
-                        ui.close_menu();
-                    }
-                });
-                if ui.button("delete").clicked() {
-                    self.delete_workspace = Some(active);
-                }
+                self.workspace_controls(ui, errors);
+                self.file_menu(ui, errors);
+                self.delete_button(ui);
                 ui.separator();
-                ui.label("you:");
-                ui.add(egui::TextEdit::singleline(&mut self.doc.identity.name).desired_width(80.0))
-                    .on_hover_text("author name recorded on commits");
-                if ui.button("key…").clicked() {
-                    self.key_dialog.open = true;
-                    self.key_dialog.error.clear();
-                }
-                if !self.catalog.settings.key_backup_confirmed {
-                    ui.colored_label(
-                        egui::Color32::from_rgb(0xe8, 0xc0, 0x6a),
-                        "key backup not confirmed",
-                    )
-                    .on_hover_text(
-                        "Losing this device key loses signing access. Create an encrypted backup, copy or save it, then confirm it here.",
-                    );
-                }
+                self.identity_controls(ui);
                 if !self.viewport.maximized {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let label = if self.show_chain {
-                            "chain ▸"
+                            "Hide chain"
                         } else {
-                            "◂ chain"
+                            "Show chain"
                         };
                         if ui.button(label).clicked() {
                             self.show_chain = !self.show_chain;
@@ -1414,226 +1725,128 @@ impl MantisApp {
                     });
                 }
             });
+            ui.horizontal(|ui| self.sync_controls(ui, ctx));
             ui.horizontal(|ui| {
-                let busy = self.sync.busy();
-                let attach_label = if self.remote_attached {
-                    "detach"
+                self.commit_controls(ui, errors);
+                ui.separator();
+                self.undo_controls(ui, errors);
+                self.recovery_button(ui);
+                ui.separator();
+                self.command_button(ui);
+                if !self.viewport.maximized {
+                    ui.toggle_value(&mut self.show_inspector, "Design")
+                        .on_hover_text(
+                            "Browse dependencies and edit dimensions, inputs and outputs",
+                        );
+                }
+                let viewport_button = if self.viewport.maximized {
+                    "Restore layout"
                 } else {
-                    "attach"
+                    "Maximize view"
                 };
                 if ui
-                    .add_enabled(!busy, egui::Button::new(attach_label))
+                    .button(viewport_button)
+                    .on_hover_text("Toggle the expanded 3D viewport")
                     .clicked()
                 {
-                    self.remote_attached = !self.remote_attached;
-                    self.remote_connection_confirmed = true;
-                    self.sync.last_info = None;
-                    self.remote_ahead = false;
-                }
-                ui.label("server:");
-                if ui
-                    .add_enabled(
-                        self.remote_attached && !self.sync.busy(),
-                        egui::TextEdit::singleline(&mut self.sync.url)
-                            .desired_width(170.0)
-                            .hint_text("same origin"),
-                    )
-                    .changed()
-                {
-                    self.sync.last_info = None;
-                    self.remote_connection_confirmed = false;
-                    self.sync.server_api_version = 0;
-                    self.sync.server_app_version.clear();
-                    self.sync.server_git_sha.clear();
-                    self.remote_ahead = false;
-                }
-                ui.label("project:");
-                if ui
-                    .add_enabled(
-                        self.remote_attached && !self.sync.busy(),
-                        egui::TextEdit::singleline(&mut self.sync.project_id).desired_width(100.0),
-                    )
-                    .changed()
-                {
-                    self.sync.last_info = None;
-                    self.remote_connection_confirmed = false;
-                    self.remote_ahead = false;
-                }
-                if ui
-                    .add_enabled(self.remote_attached && !busy, egui::Button::new("Check"))
-                    .on_hover_text("read remote head without changing this workspace")
-                    .clicked()
-                {
-                    self.quiet_flow = false;
-                    self.remote_connection_confirmed = true;
-                    self.sync.start_check(ctx);
-                }
-                if ui
-                    .add_enabled(!busy, egui::Button::new("Browse…"))
-                    .on_hover_text("list public projects on this server")
-                    .clicked()
-                {
-                    self.quiet_flow = false;
-                    self.remote_connection_confirmed = true;
-                    self.sync.start_projects(ctx);
-                }
-                if ui
-                    .add_enabled(self.remote_attached && !busy, egui::Button::new("⬇ Pull"))
-                    .on_hover_text("explicitly fetch and replay remote blocks")
-                    .clicked()
-                {
-                    self.quiet_flow = false;
-                    self.remote_connection_confirmed = true;
-                    self.sync.start_pull(ctx);
-                }
-                let writable = self
-                    .sync
-                    .last_info
-                    .as_ref()
-                    .map(|info| info.access != AccessState::ReadOnly)
-                    .unwrap_or(true);
-                if ui
-                    .add_enabled(
-                        self.remote_attached && !busy && writable,
-                        egui::Button::new("⬆ Push"),
-                    )
-                    .on_hover_text("explicitly publish committed blocks")
-                    .clicked()
-                {
-                    self.quiet_flow = false;
-                    self.push_progress = None;
-                    self.remote_connection_confirmed = true;
-                    self.sync.start_push(ctx);
-                }
-                ui.checkbox(&mut self.sync.auto_pull, "background check")
-                    .on_hover_text(
-                        "only checks whether remote is ahead; never Pulls automatically",
-                    );
-                if self.remote_attached && !self.remote_connection_confirmed {
-                    ui.colored_label(
-                        egui::Color32::from_rgb(0xe8, 0xc0, 0x6a),
-                        "unconfirmed remote",
-                    )
-                    .on_hover_text(
-                        "Imported server addresses never connect automatically. Use Check, Pull, Push, or attach explicitly to confirm this origin.",
-                    );
-                }
-                if self.remote_ahead {
-                    ui.colored_label(
-                        egui::Color32::from_rgb(0xe8, 0xc0, 0x6a),
-                        "remote ahead/diverged",
-                    );
-                } else if let Some(info) = &self.sync.last_info {
-                    ui.weak(info.access.label());
-                }
-                if !self.sync.server_app_version.is_empty() {
-                    let revision: String = self.sync.server_git_sha.chars().take(12).collect();
-                    ui.weak(format!("server {}", self.sync.server_app_version))
-                        .on_hover_text(format!(
-                            "API v{}\nrevision {}",
-                            self.sync.server_api_version,
-                            if revision.is_empty() {
-                                "unknown"
-                            } else {
-                                &revision
-                            }
-                        ));
-                }
-                if busy {
-                    ui.spinner();
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.label("commit:");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.commit_msg)
-                        .hint_text("message…")
-                        .desired_width(220.0),
-                );
-                let can_commit = self.doc.editable() && !self.doc.pending.is_empty();
-                if ui
-                    .add_enabled(
-                        can_commit,
-                        egui::Button::new(format!("Commit ({})", self.doc.pending.len())),
-                    )
-                    .clicked()
-                {
-                    match self.doc.commit(&self.commit_msg, now_ms()) {
-                        Ok(count) => {
-                            self.toast(format!("committed {count} op(s)"), false);
-                            self.commit_msg.clear();
-                        }
-                        Err(error) => errors.push(error),
-                    }
-                }
-                ui.separator();
-                if ui
-                    .add_enabled(self.doc.can_undo(), egui::Button::new("↶ undo"))
-                    .on_hover_text(format!(
-                        "Undo one uncommitted edit (Ctrl/Cmd+Z)\n{} step(s) available",
-                        self.doc.undo_depth()
-                    ))
-                    .clicked()
-                {
-                    self.undo_pending(errors);
-                }
-                if ui
-                    .add_enabled(self.doc.can_redo(), egui::Button::new("↷ redo"))
-                    .on_hover_text(format!(
-                        "Redo one uncommitted edit\n{} step(s) available",
-                        self.doc.redo_depth()
-                    ))
-                    .clicked()
-                {
-                    self.redo_pending(errors);
-                }
-                if !self.doc.recovery_ops.is_empty()
-                    && ui
-                        .button(format!("Recovery ({})", self.doc.recovery_ops.len()))
-                        .clicked()
-                {
-                    self.show_recovery = true;
-                }
-                ui.separator();
-                if ui.button("Commands…").on_hover_text("Rhino-style commands · Ctrl/Cmd+K").clicked() {
-                    self.commands.show();
-                }
-                if !self.viewport.maximized {
-                    ui.toggle_value(&mut self.show_inspector, "Design").on_hover_text("Browse model dependencies, edit design dimensions, and inspect inputs and outputs");
-                }
-                let viewport_button = if self.viewport.maximized { "Restore layout" } else { "Maximize view" };
-                if ui.button(viewport_button).on_hover_text("Toggle the expanded 3D viewport").clicked() {
                     self.viewport.maximized = !self.viewport.maximized;
                 }
-                #[cfg(not(target_arch = "wasm32"))]
-                if ui.button("CAD…").on_hover_text("Rhino / Grasshopper / STEP files and exact B-rep operations").clicked() {
-                    self.cad_io.open = true;
-                }
-                if ui.button("OBJ…").on_hover_text("Export visible meshes for other CAD and 3D apps").clicked() {
-                    self.export_obj_open = true;
-                    self.export_obj_status.clear();
-                }
-                if ui.button("STL…").on_hover_text("Export visible meshes for 3D printing and other CAD apps").clicked() {
-                    self.export_stl_open = true;
-                    self.export_stl_status.clear();
-                }
+                self.mesh_controls(ui);
                 ui.separator();
-                if self.doc.is_time_traveling() {
-                    ui.colored_label(
-                        egui::Color32::from_rgb(0xe8, 0xc0, 0x6a),
-                        format!("⏱ block #{} — read-only", self.doc.viewed_block()),
-                    );
-                    if ui.button("back to head").clicked() {
-                        if let Err(error) = self.doc.set_view(None) {
-                            errors.push(error);
-                        }
-                    }
-                    ui.separator();
-                }
+                self.history_banner(ui, errors);
                 ui.weak(self.stats_label());
             });
             ui.add_space(2.0);
         });
+    }
+
+    fn design_controls(&mut self, ui: &mut egui::Ui, errors: &mut Vec<String>) {
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.show_model, true, "Model");
+            ui.selectable_value(&mut self.show_model, false, "Inputs");
+        });
+        ui.separator();
+        if self.show_model {
+            if self
+                .design_panel
+                .ui(ui, &mut self.doc, &mut self.editor.selection, errors)
+            {
+                self.editor.focus_selection(&self.doc);
+            }
+        } else {
+            self.editor.inspector_ui(ui, &mut self.doc, errors);
+        }
+    }
+
+    fn desktop_panels(&mut self, ctx: &egui::Context, errors: &mut Vec<String>) {
+        self.top_bar(ctx, errors);
+        let show_panels = !self.viewport.maximized;
+        if show_panels && self.show_inspector {
+            egui::SidePanel::left("mantis_inspector")
+                .resizable(true)
+                .default_width(245.0)
+                .min_width(160.0)
+                .max_width(360.0)
+                .show(ctx, |ui| self.design_controls(ui, errors));
+        }
+        if show_panels && self.show_chain {
+            egui::SidePanel::right("mantis_chain_panel")
+                .resizable(true)
+                .default_width(300.0)
+                .min_width(200.0)
+                .max_width(ctx.screen_rect().width() * 0.42)
+                .show(ctx, |ui| {
+                    chain_panel::ui(ui, &mut self.doc, &self.log, errors);
+                });
+        }
+        if show_panels {
+            egui::TopBottomPanel::bottom("mantis_node_editor")
+                .resizable(true)
+                .default_height((ctx.screen_rect().height() * 0.40).max(160.0))
+                .min_height(120.0)
+                .max_height(ctx.available_rect().height() * 0.65)
+                .frame(egui::Frame::default())
+                .show(ctx, |ui| self.editor.ui(ui, &mut self.doc, errors));
+        }
+    }
+
+    fn workspace_ui(
+        &mut self,
+        ctx: &egui::Context,
+        errors: &mut Vec<String>,
+    ) -> Option<ViewportEvent> {
+        self.doc.evaluate();
+        let compact = compact_layout(ctx.screen_rect().size());
+        let show_viewport = if compact {
+            self.compact_panels(ctx, errors)
+        } else {
+            self.desktop_panels(ctx, errors);
+            true
+        };
+        self.history_shortcuts(ctx, errors);
+        let selection_changed = self.editor.selection != self.last_selection;
+        if self.doc.take_scene_dirty() || selection_changed {
+            self.doc.evaluate();
+            self.viewport
+                .rebuild_scene(&self.doc, &self.editor.selection);
+            if selection_changed {
+                self.last_selection = self.editor.selection.clone();
+            }
+        }
+        if !show_viewport {
+            return None;
+        }
+        egui::CentralPanel::default()
+            .frame(egui::Frame::default())
+            .show(ctx, |ui| {
+                self.viewport.ui(
+                    ui,
+                    self.doc.display_graph(),
+                    &self.editor.selection,
+                    self.doc.editable(),
+                )
+            })
+            .inner
     }
 
     fn dialogs(&mut self, ctx: &egui::Context, errors: &mut Vec<String>) {
@@ -1697,7 +1910,7 @@ impl MantisApp {
             return;
         }
         let mut open = self.export_obj_open;
-        egui::Window::new("Export OBJ").open(&mut open).default_width(430.0).show(ctx, |ui| {
+        workspace_window(ctx, "Export OBJ", 430.0).open(&mut open).show(ctx, |ui| {
             ui.label("Export all visible meshes as a Wavefront OBJ file.");
             ui.weak("Curves and points are not included. Use ExtrudeCrv, Pipe or PlanarSrf to create meshes. Disable previews to omit objects.");
             #[cfg(not(target_arch = "wasm32"))]
@@ -1740,9 +1953,7 @@ impl MantisApp {
             return;
         }
         let mut open = self.export_stl_open;
-        egui::Window::new("Export STL")
-            .open(&mut open)
-            .default_width(410.0)
+        workspace_window(ctx, "Export STL", 410.0).open(&mut open)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut self.export_stl_encoding, StlEncoding::Binary, "Binary");
@@ -1801,9 +2012,8 @@ impl MantisApp {
         }
         let mut open = true;
         let mut selected: Option<(String, String)> = None;
-        egui::Window::new("Open remote project")
+        workspace_window(ctx, "Open remote project", 520.0)
             .open(&mut open)
-            .default_width(520.0)
             .show(ctx, |ui| {
                 let endpoint = if self.sync.url.trim().is_empty() {
                     "this site"
@@ -1823,6 +2033,7 @@ impl MantisApp {
                         for project in &self.remote_projects {
                             ui.horizontal(|ui| {
                                 ui.vertical(|ui| {
+                                    ui.set_max_width((ui.available_width() - 72.0).max(100.0));
                                     ui.strong(&project.title);
                                     ui.weak(format!(
                                         "{} · {} blocks · chain v{}{}",
@@ -1878,7 +2089,44 @@ impl MantisApp {
     }
 
     fn import_workspace_file(&mut self, payload: &[u8]) -> Result<(), String> {
-        let mut snapshot = crate::workspace_file::decode(payload)?;
+        self.import_snapshot(crate::workspace_file::decode(payload)?)?;
+        self.toast(
+            format!(
+                "Opened {}. Previous workspace retained.",
+                self.workspace_name
+            ),
+            false,
+        );
+        Ok(())
+    }
+
+    fn open_tower_example(&mut self) -> Result<(), String> {
+        let mut example =
+            crate::workspace_file::decode(include_bytes!("../../../examples/demo-chain.json"))?;
+        example.id = next_workspace_id(&self.catalog);
+        example.name = "Twisted tower".into();
+        let mut copy = 2;
+        while self
+            .catalog
+            .workspaces
+            .iter()
+            .any(|workspace| workspace.name == example.name)
+        {
+            example.name = format!("Twisted tower {copy}");
+            copy += 1;
+        }
+        self.import_snapshot(example)?;
+        self.log_line(&format!(
+            "Opened {} in a new workspace.",
+            self.workspace_name
+        ));
+        self.show_inspector = true;
+        self.show_model = true;
+        self.compact_pane = CompactPane::Design;
+        Ok(())
+    }
+
+    fn import_snapshot(&mut self, mut snapshot: WorkspaceSnapshotV1) -> Result<(), String> {
         // Validate replay before modifying the catalog or leaving the current workspace.
         let identity =
             Identity::from_secret_hex(&self.doc.identity.name, &self.doc.identity.secret_hex())
@@ -1910,13 +2158,9 @@ impl MantisApp {
                 .retain(|workspace| workspace.id != id);
             return Err(error);
         }
-        self.toast(
-            format!(
-                "Opened {}. Previous workspace retained.",
-                self.workspace_name
-            ),
-            false,
-        );
+        // Portable files do not carry a camera. Wait for the actual panel sizes.
+        self.viewport.request_fit();
+        self.editor.request_fit();
         Ok(())
     }
 
@@ -2063,14 +2307,12 @@ impl MantisApp {
             return;
         }
         let mut open = true;
-        egui::Window::new("Mantis workspace file")
-            .open(&mut open)
-            .default_width(560.0)
+        workspace_window(ctx, "Mantis workspace file", 560.0).open(&mut open)
             .show(ctx, |ui| {
                 ui.label(
                     "Portable .mantis JSON includes chain, pending work, recovery ops and a validated remote anchor. It never includes your signing key.",
                 );
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui.button("Export active workspace").clicked() {
                         self.doc.end_gesture();
                         let result = crate::workspace_file::encode(&self.snapshot(true));
@@ -2104,6 +2346,7 @@ impl MantisApp {
                     egui::TextEdit::multiline(&mut self.transfer_dialog.payload)
                         .desired_rows(14)
                         .code_editor()
+                        .desired_width(f32::INFINITY)
                         .hint_text("paste JSON here or save exported text as project.mantis"),
                 );
                 if !self.transfer_dialog.error.is_empty() {
@@ -2120,9 +2363,8 @@ impl MantisApp {
             return;
         }
         let mut open = true;
-        egui::Window::new("Signing key backup")
+        workspace_window(ctx, "Signing key backup", 520.0)
             .open(&mut open)
-            .default_width(520.0)
             .show(ctx, |ui| {
                 ui.label(format!("Public key: {}", self.doc.identity.public_hex()));
                 ui.label("Use at least 8 characters. The password is never saved.");
@@ -2131,7 +2373,7 @@ impl MantisApp {
                         .password(true)
                         .hint_text("backup password"),
                 );
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui.button("Create encrypted backup").clicked() {
                         match key_backup::export(&self.doc.identity, &self.key_dialog.password) {
                             Ok(payload) => {
@@ -2185,6 +2427,7 @@ impl MantisApp {
                     egui::TextEdit::multiline(&mut self.key_dialog.payload)
                         .desired_rows(10)
                         .code_editor()
+                        .desired_width(f32::INFINITY)
                         .hint_text("paste or save this JSON as a .mantis-key file"),
                 );
                 if payload_response.changed() {
@@ -2224,9 +2467,7 @@ impl MantisApp {
             return;
         }
         let mut open = true;
-        egui::Window::new("Conflict recovery")
-            .open(&mut open)
-            .default_width(520.0)
+        workspace_window(ctx, "Conflict recovery", 520.0).open(&mut open)
             .show(ctx, |ui| {
                 ui.label(
                     "These operations did not apply after Pull. They remain stored until you retry or explicitly clear them.",
@@ -2313,6 +2554,16 @@ impl MantisApp {
 
 impl eframe::App for MantisApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let ratio = ctx.native_pixels_per_point().unwrap_or(1.0);
+            let size = (ctx.screen_rect().size(), ratio);
+            if self.checked_canvas.replace(size) != Some(size) && crate::correct_canvas_scale(ratio)
+            {
+                ctx.request_repaint();
+                return;
+            }
+        }
         self.now = ctx.input(|input| input.time);
         self.process_persistence();
         if !self.storage_gate(ctx) {
@@ -2334,76 +2585,14 @@ impl eframe::App for MantisApp {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
 
-        self.doc.evaluate();
         self.commands.shortcut(ctx);
-        self.top_bar(ctx, &mut errors);
-        let show_panels = !self.viewport.maximized;
-        if show_panels && self.show_inspector {
-            egui::SidePanel::left("mantis_inspector")
-                .resizable(true)
-                .default_width(245.0)
-                .min_width(160.0)
-                .max_width(360.0)
-                .show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(&mut self.show_model, true, "Model");
-                        ui.selectable_value(&mut self.show_model, false, "Inputs");
-                    });
-                    ui.separator();
-                    if self.show_model {
-                        if self.design_panel.ui(
-                            ui,
-                            &mut self.doc,
-                            &mut self.editor.selection,
-                            &mut errors,
-                        ) {
-                            self.editor.focus_selection(&self.doc);
-                        }
-                    } else {
-                        self.editor.inspector_ui(ui, &mut self.doc, &mut errors);
-                    }
-                });
-        }
-        if show_panels && self.show_chain {
-            egui::SidePanel::right("mantis_chain_panel")
-                .resizable(true)
-                .default_width(300.0)
-                .min_width(200.0)
-                .show(ctx, |ui| {
-                    chain_panel::ui(ui, &mut self.doc, &self.log, &mut errors);
-                });
-        }
-        if show_panels {
-            egui::TopBottomPanel::bottom("mantis_node_editor")
-                .resizable(true)
-                .default_height((ctx.screen_rect().height() * 0.40).max(160.0))
-                .min_height(120.0)
-                .frame(egui::Frame::default())
-                .show(ctx, |ui| self.editor.ui(ui, &mut self.doc, &mut errors));
-        }
-
-        self.history_shortcuts(ctx, &mut errors);
-        let selection_changed = self.editor.selection != self.last_selection;
-        if self.doc.take_scene_dirty() || selection_changed {
-            self.doc.evaluate();
-            self.viewport
-                .rebuild_scene(&self.doc, &self.editor.selection);
-            if selection_changed {
-                self.last_selection = self.editor.selection.clone();
+        match self.workspace_ui(ctx, &mut errors) {
+            Some(ViewportEvent::OpenTower) => {
+                if let Err(error) = self.open_tower_example() {
+                    errors.push(error);
+                }
+                ctx.request_repaint();
             }
-        }
-        let picked = egui::CentralPanel::default()
-            .frame(egui::Frame::default())
-            .show(ctx, |ui| {
-                self.viewport.ui(
-                    ui,
-                    self.doc.display_graph(),
-                    &self.editor.selection,
-                    self.doc.editable(),
-                )
-            })
-            .inner;
-        match picked {
             Some(ViewportEvent::Select { node, additive }) => {
                 if !additive {
                     self.editor.selection.clear();
@@ -2552,6 +2741,23 @@ fn default_mesh_export_path(filename: &str) -> String {
         return directory.join(filename).to_string_lossy().into_owned();
     }
     filename.into()
+}
+
+fn workspace_window<'a>(ctx: &egui::Context, title: &'static str, width: f32) -> egui::Window<'a> {
+    let screen = ctx.screen_rect().size();
+    let window = egui::Window::new(title);
+    if compact_layout(screen) {
+        let size = (screen - egui::vec2(36.0, 72.0))
+            .clamp(egui::vec2(160.0, 60.0), egui::vec2(width, 520.0));
+        window
+            .id(egui::Id::new(("compact_window", title)))
+            .anchor(egui::Align2::CENTER_TOP, [0.0, 8.0])
+            .fixed_size(size)
+            .collapsible(false)
+            .vscroll(true)
+    } else {
+        window.default_width(width)
+    }
 }
 
 fn nonempty_name(value: &str) -> String {
@@ -2704,6 +2910,149 @@ mod tests {
         assert!(app.catalog_durability.is_latest(2));
         assert!(app.catalog_durability.durable_catalog_confirmed);
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn tower_example_is_editable_and_leaves_the_original_workspace_intact() {
+        let mut app = memory_app();
+        let original = app.catalog.active_id.clone();
+        let key = app.doc.identity.public_hex();
+        app.doc
+            .param_drag(NodeId(1), "value", ParamValue::Number(7.0));
+        let original_graph = app.doc.graph.clone();
+        app.doc
+            .recovery_ops
+            .push(GraphOp::RemoveNode { id: NodeId(99) });
+        let recovery = app.doc.recovery_ops.clone();
+        app.open_tower_example().unwrap();
+        assert_ne!(app.catalog.active_id, original);
+        assert_eq!(app.doc.identity.public_hex(), key);
+        assert!(!app.remote_attached);
+        assert!(app.doc.pending.is_empty() && app.doc.recovery_ops.is_empty());
+        assert_eq!(app.doc.chain.len(), 3);
+        app.doc.chain.validate().unwrap();
+        let tower = app.doc.graph.clone();
+        let levels = tower
+            .nodes
+            .iter()
+            .find(|(_, n)| n.params.get("label").and_then(ParamValue::as_text) == Some("levels"))
+            .unwrap()
+            .0;
+        assert_eq!(
+            tower.nodes[levels].params["value"],
+            ParamValue::Number(12.0)
+        );
+        app.doc
+            .set_param(*levels, "value", ParamValue::Number(18.0))
+            .unwrap();
+        assert_ne!(app.doc.graph, tower);
+        app.doc.undo_pending().unwrap();
+        assert_eq!(app.doc.graph, tower);
+
+        let first_example = app.catalog.active_id.clone();
+        app.open_tower_example().unwrap();
+        assert_ne!(app.catalog.active_id, first_example);
+        assert_eq!(app.workspace_name, "Twisted tower 2");
+        app.switch_workspace(&original).unwrap();
+        assert_eq!(app.doc.identity.public_hex(), key);
+        assert_eq!(app.doc.graph, original_graph);
+        assert_eq!(app.doc.recovery_ops, recovery);
+    }
+
+    #[test]
+    fn narrow_workspace_keeps_the_model_visible_and_restores_desktop_panels() {
+        let mut app = memory_app();
+        app.open_tower_example().unwrap();
+        let ctx = egui::Context::default();
+        let mut errors = Vec::new();
+        let original = app.doc.graph.clone();
+        app.show_chain = false;
+        for (width, height) in [
+            (390.0, 844.0),
+            (844.0, 390.0),
+            (320.0, 540.0),
+            (1280.0, 720.0),
+        ] {
+            let size = egui::vec2(width, height);
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            for pane in [
+                CompactPane::View,
+                CompactPane::Design,
+                CompactPane::History,
+                CompactPane::Graph,
+                CompactPane::Project,
+            ] {
+                app.compact_pane = pane;
+                let output = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        app.workspace_ui(ctx, &mut errors);
+                    },
+                );
+                let viewport = output.shapes.iter().find_map(|shape| match &shape.shape {
+                    egui::Shape::Callback(callback) => Some(callback.rect),
+                    _ => None,
+                });
+                if compact_layout(size) && matches!(pane, CompactPane::Graph | CompactPane::Project)
+                {
+                    assert!(viewport.is_none());
+                } else {
+                    let rect = viewport.expect("3D view");
+                    assert!(
+                        screen.contains_rect(rect)
+                            && rect.width() >= 240.0
+                            && rect.height() >= 120.0,
+                        "{rect:?} in {screen:?}"
+                    );
+                }
+                assert!(errors.is_empty(), "{errors:?}");
+                assert!(!app.show_chain && app.show_inspector && !app.viewport.maximized);
+            }
+        }
+        assert_eq!(app.doc.graph, original);
+        assert!(app.doc.pending.is_empty());
+    }
+
+    #[test]
+    fn workspace_transfer_keeps_copy_and_close_controls_on_a_small_screen() {
+        let mut app = memory_app();
+        let ctx = egui::Context::default();
+        app.transfer_dialog.open = true;
+        let mut errors = Vec::new();
+        for size in [egui::vec2(320.0, 540.0), egui::vec2(844.0, 390.0)] {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            let mut frame = || {
+                ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        app.workspace_transfer_dialog(ctx, &mut errors);
+                    },
+                )
+            };
+            frame();
+            frame();
+            let output = frame();
+            let id = egui::Id::new(("compact_window", "Mantis workspace file"));
+            let window = ctx.memory(|m| m.area_rect(id)).unwrap();
+            assert!(screen.contains_rect(window), "{window:?} on {screen:?}");
+            assert!(output.shapes.iter().any(|shape| {
+                if let egui::Shape::Text(text) = &shape.shape {
+                    return text.galley.text() == "Copy"
+                        && shape
+                            .clip_rect
+                            .intersect(screen)
+                            .contains_rect(text.visual_bounding_rect());
+                }
+                false
+            }));
+        }
+        assert!(errors.is_empty());
     }
 
     #[test]

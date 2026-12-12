@@ -32,6 +32,8 @@ mod insert_knot;
 mod rebuild;
 #[path = "curve_reduce_polyline.rs"]
 mod reduce_polyline;
+#[path = "curve_remove_knot.rs"]
+mod remove_knot;
 #[path = "curve_trim.rs"]
 mod trim;
 pub use intersection::{curve_intersections, CurveIntersection, IntersectingLines};
@@ -1228,9 +1230,9 @@ impl Curve {
         }
     }
 
-    /// Axis-aligned bounding box. Exact for line/polyline/circle; arcs and
-    /// NURBS are sampled (128 segments, endpoints included), so the box can
-    /// be very slightly small for extremely curvy NURBS.
+    /// Axis-aligned bounding box. Exact for lines, polylines, circles and arcs.
+    /// NURBS are sampled (128 segments, endpoints included), so their bounds
+    /// may miss extrema between samples.
     pub fn bbox(&self) -> BBox {
         match self {
             Curve::Line { a, b } => BBox::from_points([a, b]),
@@ -1258,7 +1260,40 @@ impl Curve {
                 }
                 bounds
             }
-            Curve::Arc { .. } | Curve::Nurbs(_) => {
+            Curve::Arc {
+                plane,
+                radius,
+                start_angle,
+                end_angle,
+            } => {
+                use std::f64::consts::{PI, TAU};
+
+                let mut bounds = BBox::EMPTY;
+                bounds.include(self.point_at(0.0));
+                bounds.include(self.point_at(1.0));
+                let sweep = (end_angle - start_angle).abs();
+                if !sweep.is_finite() || sweep == 0.0 {
+                    return bounds;
+                }
+
+                // Each world coordinate varies as a*cos(t) + b*sin(t), with
+                // stationary angles atan2(b, a) and its antipode.
+                let (sin, cos) = start_angle.min(*end_angle).sin_cos();
+                let first = sin.atan2(cos);
+                let (x, y) = (plane.x_axis, plane.y_axis);
+                for (a, b) in [(x.x, y.x), (x.y, y.y), (x.z, y.z)] {
+                    let peak = b.atan2(a);
+                    for angle in [peak, peak + PI] {
+                        if (angle - first).rem_euclid(TAU) <= sweep {
+                            bounds.include(
+                                plane.point_at(radius * angle.cos(), radius * angle.sin()),
+                            );
+                        }
+                    }
+                }
+                bounds
+            }
+            Curve::Nurbs(_) => {
                 let mut b = BBox::EMPTY;
                 for i in 0..=128 {
                     b.include(self.point_at(i as f64 / 128.0));
@@ -1822,6 +1857,43 @@ mod tests {
             assert!(delta.dot(plane.normal()).abs() < 1e-12);
             assert!((x * x + y * y - 1.0).abs() < 1e-12);
         }
+    }
+
+    #[test]
+    fn bbox_arc_crosses_the_seam_in_either_direction() {
+        let a = TAU - PI / 3.0;
+        let b = TAU + PI / 6.0;
+        for (start_angle, end_angle) in [(a, b), (b, a)] {
+            let bounds = Curve::Arc {
+                plane: Plane::world_xy(),
+                radius: 100.0,
+                start_angle,
+                end_angle,
+            }
+            .bbox();
+            assert!(bounds.min.distance(v(50.0, -50.0 * 3.0_f64.sqrt(), 0.0)) < 1e-12);
+            assert!(bounds.max.distance(v(100.0, 50.0, 0.0)) < 1e-12);
+        }
+    }
+
+    #[test]
+    fn bbox_tilted_arc_has_an_interior_z_extremum() {
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        let plane = Plane {
+            origin: v(2.0, -3.0, 4.0),
+            x_axis: v(s, 0.0, s),
+            y_axis: v(-0.5, s, 0.5),
+        };
+        let bounds = Curve::Arc {
+            plane,
+            radius: 2.0,
+            start_angle: 0.0,
+            end_angle: FRAC_PI_2,
+        }
+        .bbox();
+        let max = plane.origin + v(2.0 * s, 2.0 * s, 3.0_f64.sqrt());
+        assert!(bounds.max.distance(max) < 1e-12);
+        assert!(bounds.min.distance(plane.origin + v(-1.0, 0.0, 1.0)) < 1e-12);
     }
 
     #[test]

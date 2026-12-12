@@ -78,6 +78,7 @@ pub(super) enum Tool {
     Polyline,
     RevisionCloud,
     Rectangle,
+    ClippingPlane,
     Circle,
     InterpCrv,
     AlignedDimension,
@@ -143,6 +144,10 @@ impl Tool {
 pub enum Draw {
     Point(Vec3),
     Line(Vec3, Vec3),
+    ClippingPlane {
+        corners: [[f64; 2]; 2],
+        offset: f64,
+    },
     AlignedDimension(AlignedDimension),
     OrdinateDimension(OrdinateDimension),
     LinearDimension {
@@ -237,6 +242,11 @@ pub enum Draw {
         index: usize,
         position: Vec3,
     },
+    MoveCagePoint {
+        sources: BTreeSet<NodeId>,
+        index: usize,
+        position: Vec3,
+    },
     Circle {
         center: Vec3,
         normal: Vec3,
@@ -261,7 +271,8 @@ impl Draw {
             | Self::MeasuredDimension { sources, .. }
             | Self::MeasurementLeader { sources, .. }
             | Self::CurveAngle { sources, .. }
-            | Self::MoveControlPoint { sources, .. } => Some(sources),
+            | Self::MoveControlPoint { sources, .. }
+            | Self::MoveCagePoint { sources, .. } => Some(sources),
             _ => None,
         }
     }
@@ -276,7 +287,19 @@ impl Draw {
                 let Vec3 { x, y, z } = position;
                 format!("SetControlPoint {} {x} {y} {z}", index + 1)
             }
+            Self::MoveCagePoint {
+                index, position, ..
+            } => {
+                let Vec3 { x, y, z } = position;
+                format!("CageEdit Point {} {x} {y} {z}", index + 1)
+            }
             Self::Line(a, b) => format!("Line {} {} {} {} {} {}", a.x, a.y, a.z, b.x, b.y, b.z),
+            Self::ClippingPlane {
+                corners: [[x1, y1], [x2, y2]],
+                offset,
+            } => {
+                format!("ClippingPlane {x1} {y1} {x2} {y2} Offset {offset}")
+            }
             Self::AlignedDimension(dimension) => {
                 let mut command = String::from("DimAligned");
                 for Vec3 { x, y, z } in [dimension.start, dimension.end, dimension.placement] {
@@ -506,6 +529,7 @@ impl Draw {
 #[derive(Default)]
 pub(super) struct Drawing {
     pub tool: Tool,
+    pub clipping_planes: Vec<(Vec3, Vec3)>,
     one_shot_snap: Option<Snap>,
     snap_targets: Vec<SnapTarget>,
     curve_targets: Vec<SnapTarget>,
@@ -662,14 +686,14 @@ impl Drawing {
         });
     }
 
-    pub fn toolbar(
+    pub fn tool_selector(
         &mut self,
         ui: &mut egui::Ui,
         items: &[SceneItem],
         selection: &BTreeSet<NodeId>,
         editable: bool,
         plane: Plane,
-        settings: &mut DrawingSettings,
+        settings: DrawingSettings,
     ) {
         if !editable
             && (self.tool.transforms_objects()
@@ -701,6 +725,7 @@ impl Drawing {
             Tool::Polyline => "Polyline",
             Tool::RevisionCloud => "RevCloud",
             Tool::Rectangle => "Rectangle",
+            Tool::ClippingPlane => "Clipping Plane",
             Tool::Circle => "Circle",
             Tool::InterpCrv => "InterpCrv",
             Tool::AlignedDimension => "DimAligned",
@@ -743,6 +768,7 @@ impl Drawing {
                 ui.selectable_value(&mut self.tool, Tool::Polyline, "Polyline");
                 ui.selectable_value(&mut self.tool, Tool::RevisionCloud, "RevCloud");
                 ui.selectable_value(&mut self.tool, Tool::Rectangle, "Rectangle");
+                ui.selectable_value(&mut self.tool, Tool::ClippingPlane, "Clipping Plane");
                 ui.selectable_value(&mut self.tool, Tool::Circle, "Circle");
                 ui.selectable_value(&mut self.tool, Tool::InterpCrv, "InterpCrv");
                 ui.add_enabled_ui(editable, |ui| {
@@ -794,8 +820,21 @@ impl Drawing {
                 self.curve_targets.clear();
                 self.mesh_edges.clear();
                 self.intersection_snaps = IntersectionSnaps::default();
+            } else if previous_tool == Tool::Select || previous_override.is_some() {
+                // Initialise snapping even when the compact View menu is closed.
+                self.refresh_snaps(items, plane, settings);
             }
         }
+    }
+
+    pub fn tool_options(
+        &mut self,
+        ui: &mut egui::Ui,
+        items: &[SceneItem],
+        plane: Plane,
+        settings: &mut DrawingSettings,
+        compact: bool,
+    ) {
         if self.tool != Tool::Select {
             let previous_modes = settings.snap_modes;
             let previous_locked = settings.snap_to_locked;
@@ -815,65 +854,79 @@ impl Drawing {
             } else {
                 first.description()
             };
-            egui::ComboBox::from_id_salt("viewport_snap")
-                .selected_text(selected)
-                .height(280.0)
-                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                .show_ui(ui, |ui| {
-                    if ui.selectable_label(settings.snap_modes.is_empty(), "Off").clicked() {
-                        settings.snap_modes = Default::default();
+            let snap_options = |ui: &mut egui::Ui| {
+                if ui
+                    .selectable_label(settings.snap_modes.is_empty(), "Off")
+                    .clicked()
+                {
+                    settings.snap_modes = Default::default();
+                }
+                for mode in Snap::MODES {
+                    let mut enabled = settings.snap_modes.contains(mode);
+                    let response = ui.checkbox(&mut enabled, mode.label());
+                    if response.changed() {
+                        settings.snap_modes.set(mode, enabled);
                     }
-                    for mode in Snap::MODES {
-                        let mut enabled = settings.snap_modes.contains(mode);
-                        let response = ui.checkbox(&mut enabled, mode.label());
-                        if response.changed() {
-                            settings.snap_modes.set(mode, enabled);
-                        }
-                        match mode {
-                            Snap::Endpoints => response.on_hover_text(
-                                "Snap to points, segment ends, polyline corners, and closed curve seams",
-                            ),
-                            Snap::Perpendicular => response.on_hover_text(
-                                "Snap the next pick perpendicular to a curve from the previous point",
-                            ),
-                            Snap::Tangent => response.on_hover_text(
-                                "Snap the next pick tangent to a smooth curve from the previous point",
-                            ),
-                            _ => response,
-                        };
-                    }
-                    ui.separator();
-                    ui.checkbox(&mut settings.project_object_snaps, "Project to CPlane")
-                        .on_hover_text("Place object snaps on the active construction plane");
-                    ui.checkbox(&mut settings.object_snaps_disabled, "Suspend object snaps")
-                        .on_hover_text(
-                            "Keep the chosen object snaps. Hold Alt to reverse temporarily.",
-                        );
-                    ui.checkbox(&mut settings.snap_to_locked, "Snap to locked objects")
-                        .on_hover_text("Use locked geometry as a drawing reference");
-                });
-            if settings.snap_modes != previous_modes
-                || self.one_shot_snap != previous_override
-                || previous_tool == Tool::Select
-                || settings.snap_to_locked != previous_locked
-            {
+                    match mode {
+                        Snap::Endpoints => response.on_hover_text(
+                            "Snap to points, segment ends, polyline corners, and closed curve seams",
+                        ),
+                        Snap::Perpendicular => response.on_hover_text(
+                            "Snap the next pick perpendicular to a curve from the previous point",
+                        ),
+                        Snap::Tangent => response.on_hover_text(
+                            "Snap the next pick tangent to a smooth curve from the previous point",
+                        ),
+                        _ => response,
+                    };
+                }
+                ui.separator();
+                ui.checkbox(&mut settings.project_object_snaps, "Project to CPlane")
+                    .on_hover_text("Place object snaps on the active construction plane");
+                ui.checkbox(&mut settings.object_snaps_disabled, "Suspend object snaps")
+                    .on_hover_text(
+                        "Keep the chosen object snaps. Hold Alt to reverse temporarily.",
+                    );
+                ui.checkbox(&mut settings.snap_to_locked, "Snap to locked objects")
+                    .on_hover_text("Use locked geometry as a drawing reference");
+            };
+            if compact {
+                egui::CollapsingHeader::new(format!("Snaps · {selected}"))
+                    .id_salt("viewport_snap")
+                    .show(ui, snap_options);
+            } else {
+                egui::ComboBox::from_id_salt("viewport_snap")
+                    .selected_text(selected)
+                    .height(280.0)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show_ui(ui, snap_options);
+            }
+            if settings.snap_modes != previous_modes || settings.snap_to_locked != previous_locked {
                 self.refresh_snaps(items, plane, *settings);
             }
         }
         if self.tool == Tool::SetPoint {
-            egui::ComboBox::from_id_salt("viewport_set_point_axes")
-                .selected_text(self.coordinate_axes.name().to_ascii_uppercase())
-                .show_ui(ui, |ui| {
-                    for axes in CoordinateAxes::ALL {
-                        ui.selectable_value(
-                            &mut self.coordinate_axes,
-                            axes,
-                            axes.name().to_ascii_uppercase(),
-                        );
-                    }
-                })
-                .response
-                .on_hover_text("Coordinates to align in the active construction plane");
+            let axes_label = self.coordinate_axes.name().to_ascii_uppercase();
+            let axes_options = |ui: &mut egui::Ui| {
+                for axes in CoordinateAxes::ALL {
+                    ui.selectable_value(
+                        &mut self.coordinate_axes,
+                        axes,
+                        axes.name().to_ascii_uppercase(),
+                    );
+                }
+            };
+            if compact {
+                egui::CollapsingHeader::new(format!("Align · {axes_label}"))
+                    .id_salt("viewport_set_point_axes")
+                    .show(ui, axes_options);
+            } else {
+                egui::ComboBox::from_id_salt("viewport_set_point_axes")
+                    .selected_text(axes_label)
+                    .show_ui(ui, axes_options)
+                    .response
+                    .on_hover_text("Coordinates to align in the active construction plane");
+            }
         }
         if self.tool.picks_reference_points() || self.tool == Tool::SetPoint {
             ui.checkbox(&mut self.transform_copy, "Copy")
@@ -1018,8 +1071,10 @@ impl Drawing {
                 "Click the first ray point · Esc cancel"
             }
             (Tool::AngularDimension, false) => "Click the second ray point · Esc cancel",
-            (Tool::Rectangle, true) => "Click the first corner · Esc cancel",
-            (Tool::Rectangle, false) => "Click the opposite corner · Esc cancel",
+            (Tool::Rectangle | Tool::ClippingPlane, true) => "Click the first corner · Esc cancel",
+            (Tool::Rectangle | Tool::ClippingPlane, false) => {
+                "Click the opposite corner · Esc cancel"
+            }
             (Tool::Circle, true) => "Click the center · Esc cancel",
             (Tool::Circle, false) => "Click to set the radius · Esc cancel",
             (Tool::RevisionCloud, true) => "Click the first cloud point · Esc cancel",
@@ -1419,6 +1474,16 @@ impl Drawing {
                     .ok_or("Choose an opposite corner with nonzero width and height.")?;
                 Draw::Polyline(corners.to_vec(), true)
             }
+            (Tool::ClippingPlane, Some(start)) => {
+                rectangle(start, point, plane)
+                    .ok_or("Choose an opposite corner with nonzero width and height.")?;
+                let [x1, y1, offset] = plane_coordinates(start, plane);
+                let [x2, y2, _] = plane_coordinates(point, plane);
+                Draw::ClippingPlane {
+                    corners: [[x1, y1], [x2, y2]],
+                    offset,
+                }
+            }
             (Tool::Circle, Some(center)) => {
                 let normal = plane.normal();
                 let radius = circle_radius(center, point, normal);
@@ -1550,11 +1615,12 @@ impl Drawing {
             return None;
         }
         let modes = self.effective_snap_modes(settings);
-        let mut closest = snapping::closest(project, &self.snap_targets, pointer, None);
+        let clipping = &self.clipping_planes;
+        let mut closest = snapping::closest(project, &self.snap_targets, pointer, None, clipping);
         if modes.contains(Snap::Intersections) {
             snapping::keep_closer(
                 &mut closest,
-                self.intersection_snaps.closest(project, pointer),
+                self.intersection_snaps.closest(project, pointer, clipping),
             );
         }
         if let Some(&reference) = self.points.last() {
@@ -1570,17 +1636,18 @@ impl Drawing {
                             &self.curve_targets,
                             pointer,
                             Some((relation, reference)),
+                            clipping,
                         ),
                     );
                 }
             }
         }
         if closest.is_none() && !self.intersection_search_pending(settings) {
-            closest = snapping::closest(project, &self.mesh_edges, pointer, None);
+            closest = snapping::closest(project, &self.mesh_edges, pointer, None, clipping);
             if modes.contains(Snap::NearCurves) {
                 snapping::keep_closer(
                     &mut closest,
-                    snapping::closest(project, &self.curve_targets, pointer, None),
+                    snapping::closest(project, &self.curve_targets, pointer, None, clipping),
                 );
             }
         }
@@ -1792,7 +1859,7 @@ impl Drawing {
                     vec![center, center + endpoint]
                 }
             }
-            (Tool::Rectangle, Some(first)) => rectangle(first, point, plane)
+            (Tool::Rectangle | Tool::ClippingPlane, Some(first)) => rectangle(first, point, plane)
                 .map(|corners| corners.into_iter().chain([first]).collect())
                 .unwrap_or_default(),
             (Tool::Circle, Some(center)) => {

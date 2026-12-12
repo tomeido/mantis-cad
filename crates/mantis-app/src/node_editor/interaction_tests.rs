@@ -6,6 +6,7 @@ struct Harness {
     ctx: egui::Context,
     editor: NodeEditor,
     doc: Document,
+    screen_size: egui::Vec2,
     canvas: egui::Rect,
     time: f64,
 }
@@ -29,6 +30,7 @@ impl Harness {
             ctx: egui::Context::default(),
             editor: NodeEditor::new(),
             doc,
+            screen_size: egui::vec2(1000.0, 700.0),
             canvas: egui::Rect::NOTHING,
             time: 0.0,
         };
@@ -42,10 +44,7 @@ impl Harness {
     fn frame(&mut self, events: Vec<Event>, modifiers: Modifiers) {
         self.time += 1.0 / 60.0;
         let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                Pos2::ZERO,
-                egui::vec2(1000.0, 700.0),
-            )),
+            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, self.screen_size)),
             time: Some(self.time),
             events,
             modifiers,
@@ -119,6 +118,111 @@ fn key_event(key: egui::Key, pressed: bool) -> Event {
         repeat: false,
         modifiers: Modifiers::NONE,
     }
+}
+
+#[test]
+fn requested_fit_waits_for_visible_canvas_and_frames_the_entire_tower_once() {
+    let mut h = Harness::new();
+    let chain =
+        mantis_chain::Chain::from_json(include_str!("../../../../examples/demo-chain.json"))
+            .unwrap();
+    h.doc = Document::restore(Identity::generate("fit-test"), chain, vec![], vec![], None).unwrap();
+    let revision = h.doc.persistence_revision();
+    h.editor.request_fit();
+    h.screen_size = egui::vec2(320.0, 12.0);
+    h.frame(vec![], Modifiers::NONE);
+    assert!(h.editor.fit_requested);
+
+    for size in [
+        egui::vec2(320.0, 640.0),
+        egui::vec2(700.0, 128.0),
+        egui::vec2(1200.0, 700.0),
+    ] {
+        h.screen_size = size;
+        h.frame(vec![], Modifiers::NONE);
+        assert!(!h.editor.fit_requested);
+        for id in h.doc.graph.nodes.keys() {
+            assert!(h.canvas.shrink(8.0).contains_rect(h.layout(id.0).rect));
+        }
+        h.editor.pan += egui::vec2(50.0, 10.0);
+        let pan = h.editor.pan;
+        h.frame(vec![], Modifiers::NONE);
+        assert_eq!(h.editor.pan, pan);
+        h.editor.request_fit();
+    }
+    assert_eq!(h.doc.persistence_revision(), revision);
+}
+
+fn touch(id: u64, phase: egui::TouchPhase, pos: Pos2) -> Event {
+    Event::Touch {
+        device_id: egui::TouchDeviceId(1),
+        id: egui::TouchId(id),
+        phase,
+        pos,
+        force: None,
+    }
+}
+
+#[test]
+fn compact_touch_pans_blank_canvas_and_pinches_over_nodes_without_editing() {
+    use egui::TouchPhase::{End, Move, Start};
+    let mut h = Harness::new();
+    h.screen_size = egui::vec2(360.0, 640.0);
+    h.frame(vec![], Modifiers::NONE);
+    h.editor.selection = ids(&[3]);
+    let graph = h.doc.graph.clone();
+    let revision = h.doc.persistence_revision();
+    let button = |pos, pressed| button_event(pos, PointerButton::Primary, pressed, Modifiers::NONE);
+    let start = egui::pos2(30.0, 40.0);
+    let delta = egui::vec2(30.0, 20.0);
+    let end = start + delta;
+    h.frame(
+        vec![button(start, true), touch(1, Start, start)],
+        Modifiers::NONE,
+    );
+    h.frame(
+        vec![Event::PointerMoved(end), touch(1, Move, end)],
+        Modifiers::NONE,
+    );
+    h.frame(
+        vec![button(end, false), touch(1, End, end)],
+        Modifiers::NONE,
+    );
+    assert_eq!(h.editor.pan, delta);
+    assert_eq!(h.editor.selection, ids(&[3]));
+
+    let node = h.layout(1).rect.min + egui::vec2(40.0, 10.0);
+    let pos = |x| node + egui::vec2(x, 0.0);
+    h.frame(
+        vec![button(node, true), touch(1, Start, node)],
+        Modifiers::NONE,
+    );
+    h.frame(vec![touch(2, Start, pos(60.0))], Modifiers::NONE);
+    h.frame(
+        vec![
+            Event::PointerMoved(pos(-20.0)),
+            touch(1, Move, pos(-20.0)),
+            touch(2, Move, pos(100.0)),
+        ],
+        Modifiers::NONE,
+    );
+    h.frame(vec![touch(2, End, pos(100.0))], Modifiers::NONE);
+    h.frame(
+        vec![button(pos(-20.0), false), touch(1, End, pos(-20.0))],
+        Modifiers::NONE,
+    );
+    assert!(!h.editor.pinching);
+    assert_eq!(h.editor.zoom, 2.0);
+    // The point below the original pinch center follows the two fingers.
+    let xf = ViewXf {
+        origin: h.canvas.min,
+        pan: h.editor.pan,
+        zoom: h.editor.zoom,
+    };
+    assert_eq!(xf.to_screen(egui::pos2(170.0, 110.0)), pos(40.0));
+    assert_eq!(h.editor.selection, ids(&[3]));
+    assert_eq!(h.doc.graph, graph);
+    assert_eq!(h.doc.persistence_revision(), revision);
 }
 
 #[test]

@@ -49,6 +49,36 @@ fn main() -> eframe::Result<()> {
 }
 
 #[cfg(target_arch = "wasm32")]
+const CANVAS_ID: &str = "mantis_canvas";
+
+/// Some browsers report CSS dimensions in the ResizeObserver device-pixel
+/// box. In that case eframe divides an already logical size by the DPR,
+/// so the rendered controls no longer match the pointer coordinates.
+#[cfg(target_arch = "wasm32")]
+fn correct_canvas_scale(ratio: f32) -> bool {
+    use wasm_bindgen::JsCast as _;
+
+    if !ratio.is_finite() || ratio <= 1.0 {
+        return false;
+    }
+    let Some(canvas) = web_sys::window()
+        .and_then(|window| window.document())
+        .and_then(|document| document.get_element_by_id(CANVAS_ID))
+        .and_then(|element| element.dyn_into::<web_sys::HtmlCanvasElement>().ok())
+    else {
+        return false;
+    };
+    let width = canvas.client_width() as u32;
+    let height = canvas.client_height() as u32;
+    if width == 0 || height == 0 || canvas.width() != width || canvas.height() != height {
+        return false;
+    }
+    canvas.set_width((width as f32 * ratio).round() as u32);
+    canvas.set_height((height as f32 * ratio).round() as u32);
+    true
+}
+
+#[cfg(target_arch = "wasm32")]
 fn main() {
     use wasm_bindgen::JsCast as _;
 
@@ -65,7 +95,7 @@ fn main() {
             .and_then(|w| w.document())
             .expect("no browser document");
         let canvas = document
-            .get_element_by_id("mantis_canvas")
+            .get_element_by_id(CANVAS_ID)
             .expect("no element with id mantis_canvas")
             .dyn_into::<web_sys::HtmlCanvasElement>()
             .expect("mantis_canvas is not a <canvas>");

@@ -6,6 +6,78 @@ use crate::value::{Value, ValueKind};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+fn bounding_rectangle(
+    origin: mantis_kernel::Vec3,
+    a: mantis_kernel::Vec3,
+    b: mantis_kernel::Vec3,
+) -> Value {
+    Value::Curve(Arc::new(mantis_kernel::Curve::Polyline {
+        points: vec![origin, origin + a, origin + a + b, origin + b],
+        closed: true,
+    }))
+}
+
+fn bounding_geometry(
+    geometry: &[Value],
+    plane: mantis_kernel::Plane,
+    curves: bool,
+) -> Result<Value, String> {
+    use mantis_kernel::{Curve, Mesh, Plane};
+
+    let (bounds, plane) = crate::bounds_in_plane(geometry, plane)?;
+    let x = plane.x_axis;
+    let y = plane.y_axis;
+    let normal = plane.normal();
+    let extent = bounds.max - bounds.min;
+    let origin = plane.point_at_3(bounds.min.x, bounds.min.y, bounds.min.z);
+    let scale = [
+        bounds.min.x,
+        bounds.min.y,
+        bounds.min.z,
+        bounds.max.x,
+        bounds.max.y,
+        bounds.max.z,
+    ]
+    .into_iter()
+    .map(f64::abs)
+    .fold(1.0, f64::max);
+    let epsilon = 64.0 * f64::EPSILON * scale;
+    let edges = [(x, extent.x), (y, extent.y), (normal, extent.z)]
+        .into_iter()
+        .filter(|&(_, length)| length > epsilon)
+        .map(|(axis, length)| axis * length)
+        .collect::<Vec<_>>();
+    match edges.as_slice() {
+        [] => Ok(Value::Vector(origin)),
+        [edge] => Ok(Value::Curve(Arc::new(Curve::Line {
+            a: origin,
+            b: origin + *edge,
+        }))),
+        [a, b] => Ok(bounding_rectangle(origin, *a, *b)),
+        [x, y, z] if curves => Ok(Value::List(
+            [(*x, *y, *z), (*y, *z, *x), (*z, *x, *y)]
+                .into_iter()
+                .flat_map(|(a, b, normal)| {
+                    [
+                        bounding_rectangle(origin, b, a),
+                        bounding_rectangle(origin + normal, a, b),
+                    ]
+                })
+                .collect(),
+        )),
+        _ => Ok(Value::Mesh(Arc::new(Mesh::box_mesh(
+            &Plane {
+                origin,
+                x_axis: x,
+                y_axis: y,
+            },
+            extent.x,
+            extent.y,
+            extent.z,
+        )))),
+    }
+}
+
 /// Approximate serialized byte size of a value (see `data_size`).
 pub(super) fn approx_size(v: &Value) -> usize {
     match v {
@@ -87,6 +159,60 @@ pub(crate) fn all() -> Vec<Arc<dyn Component>> {
                     return Err("bbox: geometry has no extent".into());
                 }
                 Ok(vec![Value::Vector(b.min), Value::Vector(b.max)])
+            },
+        }),
+        Arc::new(FnComponent {
+            type_name: "volume_centroid",
+            label: "Volume Centroid",
+            category: "Analysis",
+            inputs: || vec![PortSpec::item("mesh", ValueKind::Mesh)],
+            outputs: || vec![PortSpec::item("centroid", ValueKind::Vector)],
+            eval: |inputs, _| {
+                Ok(vec![Value::Vector(
+                    util::mesh(inputs, 0, "mesh")?.volume_centroid()?,
+                )])
+            },
+        }),
+        Arc::new(FnComponent {
+            type_name: "combined_volume_centroid",
+            label: "Combined Volume Centroid",
+            category: "Analysis",
+            inputs: || vec![PortSpec::list("meshes", ValueKind::Mesh)],
+            outputs: || vec![PortSpec::item("centroid", ValueKind::Vector)],
+            eval: |inputs, _| {
+                let meshes = util::list(inputs, 0, "meshes")?
+                    .iter()
+                    .map(|value| match value {
+                        Value::Mesh(mesh) => Ok(mesh.as_ref()),
+                        _ => Err("VolumeCentroid needs closed meshes."),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(vec![Value::Vector(
+                    mantis_kernel::Mesh::combined_volume_centroid(meshes)?,
+                )])
+            },
+        }),
+        Arc::new(FnComponent {
+            type_name: "bounding_box_geometry",
+            label: "Bounding Box Geometry",
+            category: "Analysis",
+            inputs: || {
+                vec![
+                    PortSpec::list("geometry", ValueKind::Any),
+                    PortSpec::item_default(
+                        "plane",
+                        ValueKind::Plane,
+                        Value::Plane(mantis_kernel::Plane::world_xy()),
+                    ),
+                    PortSpec::item_default("output curves", ValueKind::Bool, Value::Bool(false)),
+                ]
+            },
+            outputs: || vec![PortSpec::item("bounds geometry", ValueKind::Any)],
+            eval: |inputs, _| {
+                let geometry = util::list(inputs, 0, "geometry")?;
+                let plane = util::plane(inputs, 1, "plane")?;
+                let curves = util::boolean(inputs, 2, "output curves")?;
+                Ok(vec![bounding_geometry(geometry, plane, curves)?])
             },
         }),
         Arc::new(FnComponent {

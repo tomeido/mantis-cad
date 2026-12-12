@@ -205,8 +205,10 @@ impl DesignPanel {
     ) -> bool {
         self.topology.refresh(doc.display_graph());
         let mut focus = false;
-        ui.heading("Model");
-        ui.weak("Features and shared design parameters");
+        if !crate::app::compact_layout(ui.ctx().screen_rect().size()) {
+            ui.heading("Model");
+            ui.weak("Features and shared design parameters");
+        }
         if !doc.editable() {
             ui.label(
                 egui::RichText::new("History view · read only").color(ui.visuals().warn_fg_color),
