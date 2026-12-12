@@ -4830,10 +4830,12 @@ mod tests {
                 },
             ]
         };
-        frame(None, vec![]);
-        frame(None, vec![]);
         let mut draft = crate::facade_panel::FacadeDraft::default();
         draft.begin_picking();
+        // Lay out the active tool before clicking. The empty canvas has a centered
+        // example button and egui routes pointer events using the previous frame.
+        frame(Some(&draft), vec![]);
+        frame(Some(&draft), vec![]);
         let Some(ViewportEvent::FacadePoint(start)) =
             frame(Some(&draft), click(egui::pos2(350.0, 340.0)))
         else {
