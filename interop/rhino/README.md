@@ -66,3 +66,9 @@ A manual workflow run builds artifacts. A matching `rhino-v0.1.0-beta.1` tag als
 3. Run the workflow on `main` with the same tag and **Publish** checked. After validation it uploads the verified bytes and checks the public index. Yak versions cannot be overwritten. If search is delayed after a successful push, check `Yak.exe search --all --prerelease MantisCAD-Review` before attempting another upload.
 
 See [McNeel's publishing guide](https://developer.rhino3d.com/en/guides/yak/pushing-a-package-to-the-server/) and [CI authentication](https://discourse.mcneel.com/t/yak-on-a-ci-server/130129/2).
+
+### Reproduce the Windows ZIP for 0.1.0-beta.1
+
+Place the original published .yak in a clean directory and run `python interop/rhino/windows-kit/build.py PATH_TO_DIRECTORY`. This produces the ZIP and a matching .sha256 file. The script pins the original .yak digest and normalizes Windows text files and ZIP metadata. The ZIP contains no redistribution of McNeel software. For another release, update the version and verified digest in the builder, installer, instructions and checks together.
+
+The [Windows kit check](https://github.com/tomeido/mantis-cad/actions/workflows/rhino-kit.yml) tests the local script with the official Yak CLI under a simulated Rhino install path. A manual run also compares the published ZIP byte for byte with the build. It does not start Rhino or publish to any registry.

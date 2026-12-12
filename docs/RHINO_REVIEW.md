@@ -6,7 +6,7 @@
 
 ## English
 
-**Public test build.** Installation and interactive use in Rhino and Grasshopper still need host testing. Start with copies of the supplied examples.
+**Public test build.** Windows CLI installation and removal have been tested. Interactive testing in Rhino and Grasshopper is pending. Start with copies of the supplied examples.
 
 **Compare two design options in the Rhino viewport.** Capture selected Rhino objects or evaluated Grasshopper results in a local `.mantis` file. Start with the included lamp to see an 80 mm change without creating a signing key.
 
@@ -14,7 +14,11 @@
 
 Use **Windows x64, Rhino 8.21 or a later Rhino 8 service release, and .NET 8**. Rhino 8.20 and later default to .NET 8. If your installation uses .NET Framework, check your other plug-ins before changing runtimes. Run `SetDotNetRuntime`, select .NET Core 8 and restart Rhino. See [McNeel’s runtime guide](https://developer.rhino3d.com/guides/rhinocommon/moving-to-dotnet-core/).
 
-Get the **.yak** and **SHA256SUMS** from the same trusted preview release. To try the examples without Rhino, extract the starter ZIP and open **MantisCAD-Review.html** in a current browser with WebGL 2. Keep the .yak intact. Close Rhino and Grasshopper, then [run the installation block below](#install). Use the local path even for this beta. The `--prerelease` flag belongs to package search. [McNeel’s Yak reference](https://developer.rhino3d.com/guides/yak/yak-cli-reference/) describes both commands.
+**[Windows ZIP](https://github.com/tomeido/mantis-cad/releases/download/rhino-v0.1.0-beta.1/MantisCAD-Review-0.1.0-beta.1-windows.zip)** · [SHA-256](https://github.com/tomeido/mantis-cad/releases/download/rhino-v0.1.0-beta.1/MantisCAD-Review-0.1.0-beta.1-windows.zip.sha256) · [Browser demo](https://tomeido.github.io/mantis-cad/)
+
+With Rhino installed in its standard folder, close Rhino and Grasshopper, extract the entire ZIP and double-click **Install.cmd**. It checks the bundled .yak against the published SHA-256 before running Rhino’s Yak.exe. Keep all three files together. The script has no McNeel sign-in step. Rhino itself still requires a license. If the script is blocked or Rhino uses a custom location, use the manual instructions below and keep your security settings.
+
+For manual installation, get the **.yak** and **SHA256SUMS** from the same trusted preview release. To try the examples without Rhino, extract the starter ZIP and open **MantisCAD-Review.html** in a current browser with WebGL 2. Keep the .yak intact. Close Rhino and Grasshopper, then [run the installation block below](#install). Use the local path even for this beta. The `--prerelease` flag belongs to package search. [McNeel’s Yak reference](https://developer.rhino3d.com/guides/yak/yak-cli-reference/) describes both commands.
 
 ### First comparison
 
@@ -33,7 +37,7 @@ Get the **.yak** and **SHA256SUMS** from the same trusted preview release. To tr
 
 ## 한국어
 
-**공개 테스트 버전입니다.** Rhino와 Grasshopper에서 설치 및 실사용 검증이 남아 있습니다. 제공한 예제 사본으로 먼저 사용하세요.
+**공개 테스트 버전입니다.** Windows 명령줄에서 설치와 제거를 확인했습니다. Rhino와 Grasshopper에서 실사용 검증은 남아 있습니다. 제공한 예제 사본으로 먼저 사용하세요.
 
 **Rhino 뷰포트에서 설계안 두 개를 비교합니다.** 선택한 Rhino 객체나 Grasshopper의 계산 결과를 로컬 `.mantis` 파일에 기록합니다. 기본 조명 예제에서는 서명 키를 만들지 않고도 높이가 80 mm 달라진 모습을 볼 수 있습니다.
 
@@ -41,7 +45,11 @@ Get the **.yak** and **SHA256SUMS** from the same trusted preview release. To tr
 
 **Windows x64, Rhino 8.21 이상인 Rhino 8 버전, .NET 8**이 필요합니다. Rhino 8.20부터 기본 런타임은 .NET 8입니다. 기존에 .NET Framework를 선택했다면 다른 플러그인과의 호환성을 먼저 확인하세요. `SetDotNetRuntime`을 실행해 .NET Core 8을 선택하고 Rhino를 다시 시작합니다. [McNeel 런타임 안내](https://developer.rhino3d.com/guides/rhinocommon/moving-to-dotnet-core/)에서 설정 방법을 확인할 수 있습니다.
 
-신뢰하는 배포처에서 같은 프리뷰 버전의 **.yak**과 **SHA256SUMS**를 받으세요. Rhino 없이 먼저 보려면 스타터 ZIP을 풀고 WebGL 2를 지원하는 최신 브라우저에서 **MantisCAD-Review.html**을 여세요. .yak은 압축을 풀지 마세요. Rhino와 Grasshopper를 종료한 뒤 [아래 설치 명령](#install)을 실행하세요. 베타도 로컬 파일 경로로 설치합니다. `--prerelease`는 패키지를 검색할 때 쓰는 옵션입니다. [McNeel의 Yak 명령 안내](https://developer.rhino3d.com/guides/yak/yak-cli-reference/)에서 확인할 수 있습니다.
+**[Windows ZIP 다운로드](https://github.com/tomeido/mantis-cad/releases/download/rhino-v0.1.0-beta.1/MantisCAD-Review-0.1.0-beta.1-windows.zip)** · [SHA-256](https://github.com/tomeido/mantis-cad/releases/download/rhino-v0.1.0-beta.1/MantisCAD-Review-0.1.0-beta.1-windows.zip.sha256) · [브라우저 데모](https://tomeido.github.io/mantis-cad/)
+
+Rhino를 기본 경로에 설치했다면 Rhino와 Grasshopper를 종료한 뒤 ZIP을 전부 풀고 **Install.cmd**를 더블클릭하세요. 세 파일을 같은 폴더에 두세요. 설치 프로그램은 .yak 파일의 SHA-256을 공개된 값과 대조한 후 Rhino에 포함된 Yak.exe를 실행합니다. 설치 과정에서 McNeel 로그인을 요청하지 않습니다. Rhino 사용에는 라이선스가 필요합니다. 실행이 차단되거나 설치 경로가 다르면 보안 설정을 유지하고 [수동 설치](#install)를 이용하세요.
+
+수동으로 설치하려면 신뢰하는 배포처에서 같은 프리뷰 버전의 **.yak**과 **SHA256SUMS**를 받으세요. Rhino 없이 먼저 보려면 스타터 ZIP을 풀고 WebGL 2를 지원하는 최신 브라우저에서 **MantisCAD-Review.html**을 여세요. .yak은 압축을 풀지 마세요. Rhino와 Grasshopper를 종료한 뒤 [아래 설치 명령](#install)을 실행하세요. 베타도 로컬 파일 경로로 설치합니다. `--prerelease`는 패키지를 검색할 때 쓰는 옵션입니다. [McNeel의 Yak 명령 안내](https://developer.rhino3d.com/guides/yak/yak-cli-reference/)에서 확인할 수 있습니다.
 
 ### 첫 비교
 
