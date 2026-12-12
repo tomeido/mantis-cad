@@ -745,8 +745,26 @@ pub fn import_ghx(text: &str) -> Result<ImportReport, String> {
                                 .into(),
                         );
                     }
-                    plan.add(id, "merge");
-                    plan.input(container, (id, 0))?;
+                    // An individual persistent Point/Plane can feed an item input
+                    // directly. Wrapping it in a merge turns a downstream list
+                    // output (such as Divide Curve) into a list of lists.
+                    if let (0.0, false, [Literal::Geometry(geometry)]) = (
+                        sources,
+                        container.items().any(|item| item.name() == "Source"),
+                        values.as_slice(),
+                    ) {
+                        let record = GeometryRecord {
+                            name: name.clone(),
+                            layer: String::new(),
+                            geometry: geometry.clone(),
+                            source: None,
+                        };
+                        plan.add(id, "imported_geometry");
+                        plan.param(id, "data", ParamValue::Text(record.to_json()?));
+                    } else {
+                        plan.add(id, "merge");
+                        plan.input(container, (id, 0))?;
+                    }
                 }
                 endpoints.insert(id, (id, 0));
             } else if let Some(mapping) = MAP.iter().find(|m| m.gh == gh) {
@@ -981,8 +999,44 @@ fn persistent_xml_as(values: &[Value], kind: &str) -> Result<String, String> {
 }
 
 pub fn export_ghx(graph: &Graph) -> Result<String, String> {
+    export_for_editing(graph).map_err(|(_, message)| message)
+}
+
+/// Keep the offending node available for navigation when writing an editable definition.
+pub fn export_for_editing(graph: &Graph) -> Result<String, (Option<NodeId>, String)> {
+    let mut at = None;
+    write_ghx(graph, crate::util::new_node_id, &mut at).map_err(|message| (at, message))
+}
+
+/// Delivery format v1. A verifier regenerates the exact archive from the signed
+/// revision. XML-only GUIDs must be reproducible and distinct from graph IDs.
+pub fn export_revision_ghx(graph: &Graph, revision_hash: &str) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let mut used: BTreeSet<_> = graph.nodes.keys().copied().collect();
+    let mut counter = 0u64;
+    let next_id = || loop {
+        let digest = Sha256::new()
+            .chain_update(b"mantis-delivery-ghx-v1")
+            .chain_update(revision_hash.as_bytes())
+            .chain_update(counter.to_le_bytes())
+            .finalize();
+        counter += 1;
+        let id = NodeId(u128::from_be_bytes(digest[..16].try_into().unwrap()));
+        if id.0 != 0 && used.insert(id) {
+            break id;
+        }
+    };
+    write_ghx(graph, next_id, &mut None)
+}
+
+fn write_ghx(
+    graph: &Graph,
+    mut next_id: impl FnMut() -> NodeId,
+    at: &mut Option<NodeId>,
+) -> Result<String, String> {
     let registry = Registry::standard();
     for edge in &graph.edges {
+        *at = Some(edge.to.0);
         let from = graph
             .nodes
             .get(&edge.from.0)
@@ -999,6 +1053,7 @@ pub fn export_ghx(graph: &Graph) -> Result<String, String> {
     }
     let mut output_ids = BTreeMap::new();
     for node in graph.nodes.values() {
+        *at = Some(node.id);
         let component = registry
             .get(&node.type_name)
             .ok_or_else(|| format!("Cannot export unknown component {}", node.type_name))?;
@@ -1013,13 +1068,14 @@ pub fn export_ghx(graph: &Graph) -> Result<String, String> {
             {
                 node.id
             } else {
-                crate::util::new_node_id()
+                next_id()
             };
             output_ids.insert((node.id, i as u16), id);
         }
     }
     let mut objects = Vec::new();
     for (index, node) in graph.nodes.values().enumerate() {
+        *at = Some(node.id);
         let special = [
             "number_slider",
             "bool_toggle",
@@ -1176,12 +1232,7 @@ pub fn export_ghx(graph: &Graph) -> Result<String, String> {
             for i in 0..mapping.inputs {
                 let name = inputs.get(i).map(|p| p.name).unwrap_or("Kinks");
                 let mut pi = vec![
-                    item(
-                        "InstanceGuid",
-                        "gh_guid",
-                        9,
-                        &guid_text(crate::util::new_node_id()),
-                    ),
+                    item("InstanceGuid", "gh_guid", 9, &guid_text(next_id())),
                     item("Name", "gh_string", 10, name),
                     item("NickName", "gh_string", 10, name),
                     item("Optional", "gh_bool", 1, "false"),
@@ -1237,7 +1288,7 @@ pub fn export_ghx(graph: &Graph) -> Result<String, String> {
                 let id = output_ids
                     .get(&(node.id, i as u16))
                     .copied()
-                    .unwrap_or_else(crate::util::new_node_id);
+                    .unwrap_or_else(&mut next_id);
                 parameters.push(chunk(
                     if mapping.variable {
                         "OutputParam"
@@ -1292,7 +1343,7 @@ pub fn export_ghx(graph: &Graph) -> Result<String, String> {
             vec![chunk("Container", None, items, children)],
         ));
     }
-    let definition = chunk("Definition",None,vec!["<item name=\"plugin_version\" type_name=\"gh_version\" type_code=\"80\"><Major>1</Major><Minor>0</Minor><Revision>8</Revision></item>".into()],vec![chunk("DocumentHeader",None,vec![item("DocumentID","gh_guid",9,&guid_text(crate::util::new_node_id()))],vec![]),chunk("DefinitionProperties",None,vec![item("Name","gh_string",10,"MantisCAD.ghx"),item("Description","gh_string",10,"Supported MantisCAD graph components")],vec![]),chunk("DefinitionObjects",None,vec![item("ObjectCount","gh_int32",3,&objects.len().to_string())],objects)]);
+    let definition = chunk("Definition",None,vec!["<item name=\"plugin_version\" type_name=\"gh_version\" type_code=\"80\"><Major>1</Major><Minor>0</Minor><Revision>8</Revision></item>".into()],vec![chunk("DocumentHeader",None,vec![item("DocumentID","gh_guid",9,&guid_text(next_id()))],vec![]),chunk("DefinitionProperties",None,vec![item("Name","gh_string",10,"MantisCAD.ghx"),item("Description","gh_string",10,"Supported MantisCAD graph components")],vec![]),chunk("DefinitionObjects",None,vec![item("ObjectCount","gh_int32",3,&objects.len().to_string())],objects)]);
     Ok(format!("<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\"?><Archive name=\"Root\"><items count=\"1\"><item name=\"ArchiveVersion\" type_name=\"gh_version\" type_code=\"80\"><Major>0</Major><Minor>2</Minor><Revision>2</Revision></item></items><chunks count=\"1\">{definition}</chunks></Archive>"))
 }
 

@@ -1,6 +1,6 @@
 use super::{
     clip_segment_depth, viewport_curve_points, SceneGeom, SurfaceDisplay, ViewportPanel,
-    ViewportProjection, ZFAR, ZNEAR,
+    ViewportProjection,
 };
 use mantis_graph::NodeId;
 use mantis_kernel::Vec3;
@@ -230,13 +230,13 @@ fn visible_point(projection: &ViewportProjection, world: Vec3) -> Option<Point> 
 }
 
 fn projected_segment(projection: &ViewportProjection, [a, b]: [Vec3; 2]) -> Option<Segment> {
-    let [a, b] = clip_segment_depth(a, b, projection.eye, projection.forward)?;
+    let [a, b] = clip_segment_depth(a, b, projection)?;
     Some([visible_point(projection, a)?, visible_point(projection, b)?])
 }
 
 fn clipped_face(projection: &ViewportProjection, points: [Vec3; 3]) -> Option<Vec<Point>> {
     let mut polygon = points.to_vec();
-    for (plane, side) in [(ZNEAR, 1.0), (ZFAR, -1.0)] {
+    for (plane, side) in [(projection.near, 1.0), (projection.far, -1.0)] {
         let last = *polygon.last()?;
         let source = std::mem::take(&mut polygon);
         let mut a = last;

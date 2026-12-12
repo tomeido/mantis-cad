@@ -112,6 +112,10 @@ pub struct MantisApp {
     #[cfg(not(target_arch = "wasm32"))]
     cad_io: crate::cad_io::CadIo,
     show_inspector: bool,
+    show_nodes: bool,
+    facade: Option<crate::facade_panel::FacadeDraft>,
+    #[cfg(not(target_arch = "wasm32"))]
+    delivery: crate::delivery_panel::DeliveryPanel,
     export_obj_open: bool,
     #[cfg(not(target_arch = "wasm32"))]
     export_obj_path: String,
@@ -214,7 +218,9 @@ impl MantisApp {
             remote,
             view: ViewMetadataV1 {
                 viewed_block: None,
-                show_chain: true,
+                show_chain: false,
+                show_nodes: false,
+                show_design: true,
                 selected_nodes: Vec::new(),
                 camera: CameraMetadataV1::default(),
                 construction_planes: Default::default(),
@@ -255,6 +261,10 @@ impl MantisApp {
             #[cfg(not(target_arch = "wasm32"))]
             cad_io: crate::cad_io::CadIo::default(),
             show_inspector: true,
+            show_nodes: false,
+            facade: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            delivery: Default::default(),
             export_obj_open: false,
             #[cfg(not(target_arch = "wasm32"))]
             export_obj_path: default_mesh_export_path("mantis-model.obj"),
@@ -294,7 +304,7 @@ impl MantisApp {
             log: Vec::new(),
             last_selection: BTreeSet::new(),
             selection_history: SelectionHistory::default(),
-            show_chain: true,
+            show_chain: false,
             quiet_flow: false,
             now: 0.0,
         }
@@ -388,6 +398,9 @@ impl MantisApp {
         self.doc = doc;
         self.workspace_name = snapshot.name;
         self.show_chain = snapshot.view.show_chain;
+        self.show_nodes = snapshot.view.show_nodes;
+        self.show_inspector = snapshot.view.show_design;
+        self.close_drafts();
         self.editor.selection = snapshot.view.selected_nodes.into_iter().collect();
         restore_camera(&mut self.viewport, &snapshot.view.camera);
         self.viewport.construction_planes = snapshot.view.construction_planes;
@@ -473,6 +486,8 @@ impl MantisApp {
             view: ViewMetadataV1 {
                 viewed_block: self.doc.view_index(),
                 show_chain: self.show_chain,
+                show_nodes: self.show_nodes,
+                show_design: self.show_inspector,
                 selected_nodes: self.editor.selection.iter().copied().collect(),
                 camera: self.viewport.camera.into(),
                 construction_planes: self.viewport.construction_planes.clone(),
@@ -530,6 +545,8 @@ impl MantisApp {
             view: ViewMetadataV1 {
                 viewed_block: self.doc.view_index(),
                 show_chain: self.show_chain,
+                show_nodes: self.show_nodes,
+                show_design: self.show_inspector,
                 selected_nodes: self.editor.selection.iter().copied().collect(),
                 camera: self.viewport.camera.into(),
                 construction_planes: self.viewport.construction_planes.clone(),
@@ -624,6 +641,9 @@ impl MantisApp {
         self.doc = doc;
         self.workspace_name = snapshot.name;
         self.show_chain = snapshot.view.show_chain;
+        self.show_nodes = snapshot.view.show_nodes;
+        self.show_inspector = snapshot.view.show_design;
+        self.close_drafts();
         self.editor.selection = snapshot.view.selected_nodes.into_iter().collect();
         restore_camera(&mut self.viewport, &snapshot.view.camera);
         self.viewport.construction_planes = snapshot.view.construction_planes;
@@ -678,7 +698,7 @@ impl MantisApp {
             recovery_ops: Vec::new(),
             remote: None,
             view: ViewMetadataV1 {
-                show_chain: true,
+                show_design: true,
                 ..Default::default()
             },
         };
@@ -703,7 +723,10 @@ impl MantisApp {
         self.viewport.named_selections = Default::default();
         self.viewport.clear_edge_overlay();
         self.viewport.cancel_drawing();
-        self.show_chain = true;
+        self.show_chain = false;
+        self.show_inspector = true;
+        self.show_nodes = false;
+        self.close_drafts();
         self.remote_attached = false;
         self.remote_connection_confirmed = true;
         let mut sync = SyncClient::new(self.catalog.settings.default_server_url.clone());
@@ -718,6 +741,14 @@ impl MantisApp {
         Ok(())
     }
 
+    fn close_drafts(&mut self) {
+        self.facade = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.delivery = Default::default();
+        }
+    }
+
     fn duplicate_workspace(&mut self) -> Result<(), String> {
         self.doc.end_gesture();
         self.persist_now();
@@ -727,6 +758,7 @@ impl MantisApp {
         self.catalog.active_id = copy.id.clone();
         self.catalog.workspaces.push(copy.clone());
         self.workspace_name = copy.name;
+        self.close_drafts();
         self.persist_now();
         Ok(())
     }
@@ -1324,6 +1356,33 @@ impl MantisApp {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn export_editable_ghx(&mut self, errors: &mut Vec<String>) {
+        let xml = match crate::grasshopper::export_for_editing(self.doc.display_graph()) {
+            Ok(xml) => xml,
+            Err((node, message)) => {
+                if let Some(id) = node {
+                    self.editor.selection = [id].into();
+                    self.show_nodes = true;
+                    self.editor.focus_selection(&self.doc);
+                }
+                errors.push(message);
+                return;
+            }
+        };
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("Grasshopper definition", &["ghx"])
+            .set_file_name("design.ghx")
+            .save_file()
+        {
+            let path = crate::delivery_panel::with_ghx_extension(path);
+            match crate::cad_io::write_new(&path, xml.as_bytes()) {
+                Ok(()) => self.toast(format!("Exported {}", path.display()), false),
+                Err(error) => errors.push(error),
+            }
+        }
+    }
+
     fn workspace_controls(&mut self, ui: &mut egui::Ui, errors: &mut Vec<String>) {
         let compact = compact_layout(ui.ctx().screen_rect().size());
         if !compact {
@@ -1410,6 +1469,17 @@ impl MantisApp {
             if ui.button("Save .mantis as…    Ctrl/Cmd+S").clicked() {
                 self.save_workspace_file(errors);
                 ui.close_menu();
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                if ui.button("Export GHX…").clicked() {
+                    self.export_editable_ghx(errors);
+                    ui.close_menu();
+                }
+                if ui.button("Version proof…").clicked() {
+                    self.delivery.show(&self.doc);
+                    ui.close_menu();
+                }
             }
             if ui.button("Export DXF drawing…").clicked() {
                 if let Err(error) = self.export_dxf() {
@@ -1734,6 +1804,7 @@ impl MantisApp {
                 ui.separator();
                 self.command_button(ui);
                 if !self.viewport.maximized {
+                    ui.toggle_value(&mut self.show_nodes, "Nodes");
                     ui.toggle_value(&mut self.show_inspector, "Design")
                         .on_hover_text(
                             "Browse dependencies and edit dimensions, inputs and outputs",
@@ -1766,7 +1837,31 @@ impl MantisApp {
             ui.selectable_value(&mut self.show_model, false, "Inputs");
         });
         ui.separator();
-        if self.show_model {
+        if !self.show_model || !self.doc.editable() {
+            self.facade = None;
+        }
+        if let Some(draft) = &mut self.facade {
+            if draft.ui(
+                ui,
+                &mut self.doc,
+                &mut self.viewport,
+                &mut self.editor.selection,
+            ) {
+                self.facade = None;
+                self.editor.focus_selection(&self.doc);
+            }
+        } else if self.show_model {
+            if ui
+                .add_enabled(self.doc.editable(), egui::Button::new("Facade grid…"))
+                .clicked()
+            {
+                self.viewport.cancel_drawing();
+                let draft = crate::facade_panel::FacadeDraft::default();
+                if self.doc.display_graph().nodes.is_empty() {
+                    self.viewport.camera.zoom_to_fit(&draft.bounds(), 1.0);
+                }
+                self.facade = Some(draft);
+            }
             if self
                 .design_panel
                 .ui(ui, &mut self.doc, &mut self.editor.selection, errors)
@@ -1781,6 +1876,9 @@ impl MantisApp {
     fn desktop_panels(&mut self, ctx: &egui::Context, errors: &mut Vec<String>) {
         self.top_bar(ctx, errors);
         let show_panels = !self.viewport.maximized;
+        if !self.show_inspector {
+            self.facade = None;
+        }
         if show_panels && self.show_inspector {
             egui::SidePanel::left("mantis_inspector")
                 .resizable(true)
@@ -1799,7 +1897,7 @@ impl MantisApp {
                     chain_panel::ui(ui, &mut self.doc, &self.log, errors);
                 });
         }
-        if show_panels {
+        if show_panels && self.show_nodes {
             egui::TopBottomPanel::bottom("mantis_node_editor")
                 .resizable(true)
                 .default_height((ctx.screen_rect().height() * 0.40).max(160.0))
@@ -1844,6 +1942,7 @@ impl MantisApp {
                     self.doc.display_graph(),
                     &self.editor.selection,
                     self.doc.editable(),
+                    self.facade.as_ref(),
                 )
             })
             .inner
@@ -2587,6 +2686,12 @@ impl eframe::App for MantisApp {
 
         self.commands.shortcut(ctx);
         match self.workspace_ui(ctx, &mut errors) {
+            Some(ViewportEvent::FacadePoint(point)) => {
+                if let Some(draft) = &mut self.facade {
+                    draft.pick(point);
+                    ctx.request_repaint();
+                }
+            }
             Some(ViewportEvent::OpenTower) => {
                 if let Err(error) = self.open_tower_example() {
                     errors.push(error);
@@ -2683,6 +2788,8 @@ impl eframe::App for MantisApp {
             self.toast(error, true);
         }
         #[cfg(not(target_arch = "wasm32"))]
+        let empty_before_import = self.doc.graph.nodes.is_empty();
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(selection) = self.cad_io.ui(
             ctx,
             &mut self.doc,
@@ -2692,11 +2799,16 @@ impl eframe::App for MantisApp {
         ) {
             self.editor.selection = selection;
             self.editor.focus_selection(&self.doc);
+            if empty_before_import {
+                self.viewport.request_fit();
+            }
             ctx.request_repaint();
         }
         if !pointer_down {
             self.selection_history.record(&self.editor.selection);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.delivery.ui(ctx, &mut self.doc);
         self.autosave(ctx);
         self.show_toasts(ctx);
     }
@@ -3053,6 +3165,24 @@ mod tests {
             }));
         }
         assert!(errors.is_empty());
+    }
+
+    #[test]
+    fn workspace_layout_restores_panels_and_discards_unfinished_placement() {
+        let mut app = memory_app();
+        let first = app.catalog.active_id.clone();
+        assert!(app.show_inspector && !app.show_nodes && !app.show_chain);
+        app.show_nodes = true;
+        app.show_chain = true;
+        app.show_inspector = false;
+        app.facade = Some(Default::default());
+        app.create_workspace("Second").unwrap();
+        assert!(app.show_inspector && !app.show_nodes && !app.show_chain);
+        assert!(app.facade.is_none());
+        app.switch_workspace(&first).unwrap();
+        assert!(!app.show_inspector && app.show_nodes && app.show_chain);
+        let previous: ViewMetadataV1 = serde_json::from_str(r#"{"show_chain":false}"#).unwrap();
+        assert!(previous.show_nodes && previous.show_design && !previous.show_chain);
     }
 
     #[test]

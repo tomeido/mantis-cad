@@ -120,6 +120,21 @@ jobs:
         shell: bash
         run: python3 packaging/smoke.py dist-downloads
 
+      - name: Verify Windows installation, upgrade and removal
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          .\packaging\smoke_windows.ps1 -PackageDirectory dist-downloads |
+            Set-Content -Encoding UTF8 "$env:RUNNER_TEMP/windows-install-check.json"
+
+      - name: Upload Windows installation check
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-install-check
+          path: ${{ runner.temp }}/windows-install-check.json
+          if-no-files-found: error
+
       - name: Upload packaged release
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -239,7 +254,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Download verified web bundle
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ci-web-bundle
           path: ${{ runner.temp }}/mantis-ci-web

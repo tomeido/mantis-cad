@@ -34,9 +34,20 @@ try {
 } finally {
     if (Test-Path -LiteralPath $yak) { Remove-Item -LiteralPath $yak }
 }
-$installed = & $YakPath list
-if ($LASTEXITCODE -or $installed -notcontains 'MantisCAD-Review (0.1.0-beta.1)') { throw 'Wrong package' }
-& $YakPath uninstall MantisCAD-Review
+function Test-InstalledPackageAndRemove {
+    $installed = & $YakPath list
+    if ($LASTEXITCODE -or $installed -notcontains 'MantisCAD-Review (0.1.0-beta.1)') { throw 'Wrong package' }
+    & $YakPath uninstall MantisCAD-Review
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    $remaining = & $YakPath list
+    if ($LASTEXITCODE -or ($remaining -match '^MantisCAD-Review ')) { throw 'Uninstall failed' }
+}
+
+Test-InstalledPackageAndRemove
+
+# A shared folder can act as the only package source, including paths with spaces and Unicode.
+$found = & $YakPath search --all --prerelease "--source=$kit" MantisCAD-Review
+if ($LASTEXITCODE -or $found -notcontains 'MantisCAD-Review (0.1.0-beta.1)') { throw 'Package missing from local source' }
+& $YakPath install "--source=$kit" MantisCAD-Review 0.1.0-beta.1
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
-$remaining = & $YakPath list
-if ($LASTEXITCODE -or ($remaining -match '^MantisCAD-Review ')) { throw 'Uninstall failed' }
+Test-InstalledPackageAndRemove

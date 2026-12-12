@@ -152,8 +152,7 @@ impl Clipping {
                 egui::Color32::from_rgb(137, 149, 162)
             };
             for [a, b] in widget.segments() {
-                let Some([a, b]) = super::clip_segment_depth(a, b, project.eye, project.forward)
-                else {
+                let Some([a, b]) = super::clip_segment_depth(a, b, project) else {
                     continue;
                 };
                 if let (Some(a), Some(b)) = (project.point(a), project.point(b)) {

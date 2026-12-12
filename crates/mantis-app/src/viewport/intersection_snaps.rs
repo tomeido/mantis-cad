@@ -1,5 +1,5 @@
 use super::snapping::{closest, point_key, SnapMatch, SnapTarget, SNAP_DISTANCE};
-use super::{SceneGeom, SceneItem, ViewportProjection, ZFAR, ZNEAR};
+use super::{SceneGeom, SceneItem, ViewportProjection};
 use mantis_kernel::curve::{curve_intersections, CurveIntersection};
 use mantis_kernel::{BBox, Curve, Vec3};
 use std::collections::HashSet;
@@ -186,7 +186,9 @@ fn near_projected_bounds(bounds: BBox, project: &ViewportProjection, pointer: eg
     }
     // When the box crosses a clip plane, the visible silhouette can extend
     // beyond every projected corner. Keep it in the exact search.
-    far >= ZNEAR && near <= ZFAR && (clipped || screen.expand(SNAP_DISTANCE).contains(pointer))
+    far >= project.near
+        && near <= project.far
+        && (clipped || screen.expand(SNAP_DISTANCE).contains(pointer))
 }
 
 #[cfg(test)]

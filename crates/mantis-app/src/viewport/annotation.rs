@@ -100,7 +100,7 @@ fn project_segment(
     projection: &ViewportProjection,
     [start, end]: [Vec3; 2],
 ) -> Option<[egui::Pos2; 2]> {
-    let [start, end] = clip_segment_depth(start, end, projection.eye, projection.forward)?;
+    let [start, end] = clip_segment_depth(start, end, projection)?;
     Some([projection.point(start)?, projection.point(end)?])
 }
 

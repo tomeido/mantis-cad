@@ -27,6 +27,7 @@ use std::{
 };
 
 const MAX_IO: usize = 64 * 1024 * 1024;
+const IMPORT_EXTENSIONS: &[&str] = &["ghx", "gh", "3dm", "step", "stp", "igs", "iges"];
 
 #[derive(Default, Deserialize)]
 struct BridgeResponse {
@@ -91,6 +92,7 @@ pub struct CadIo {
     pub open: bool,
     tab: usize,
     import_path: String,
+    selected_import_path: Option<PathBuf>,
     export_path: String,
     selected_only: bool,
     operation: usize,
@@ -210,6 +212,7 @@ impl Default for CadIo {
             open: false,
             tab: 0,
             import_path: String::new(),
+            selected_import_path: None,
             export_path: default_export_path(),
             selected_only: true,
             operation: 0,
@@ -335,13 +338,18 @@ impl CadIo {
         construction_plane: Plane,
     ) -> Option<BTreeSet<NodeId>> {
         let mut new_selection = self.poll(doc, workspace);
-        if let Some(path) = ctx.input(|i| i.raw.dropped_files.iter().find_map(|f| f.path.clone())) {
-            let ext = extension(&path);
-            if matches!(ext.as_str(), "gh" | "ghx") || geometry_file_commands(&ext).is_some() {
-                self.import_path = path.to_string_lossy().into();
-                self.tab = 0;
-                self.open = true;
-            }
+        let dropped_path = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|file| file.path.as_ref())
+                .find(|path| IMPORT_EXTENSIONS.contains(&extension(path).as_str()))
+                .cloned()
+        });
+        if let Some(path) = dropped_path {
+            self.select_import_file(path);
+            self.tab = 0;
+            self.open = true;
         }
         if self.job.is_some() {
             ctx.request_repaint_after(Duration::from_millis(100));
@@ -364,13 +372,32 @@ impl CadIo {
                 ui.add_enabled_ui(idle, |ui| match self.tab {
                     0 => {
                         ui.label("Open Rhino .3dm, Grasshopper .gh/.ghx, STEP or IGES files.");
-                        ui.label("File path (you can also drop a file onto the window)");
-                        ui.add(egui::TextEdit::singleline(&mut self.import_path).desired_width(f32::INFINITY));
-                        ui.weak("Supported objects and connections are added to this workspace. Import is one Undo step.");
-                        if ui.add_enabled(doc.editable(), egui::Button::new("Import file")).clicked() {
-                            let path = PathBuf::from(self.import_path.trim());
-                            self.start(workspace, Vec::new(), JobContext::Import, move |cancel| import_file(&path, cancel));
+                        let label = ui.label("File path");
+                        let path = ui.add(egui::TextEdit::singleline(&mut self.import_path)
+                            .hint_text("Paste a path or drop a file here")
+                            .desired_width(f32::INFINITY)).labelled_by(label.id);
+                        if path.changed() {
+                            self.selected_import_path = None;
+                            self.status.clear();
+                            self.warnings.clear();
                         }
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button("Choose file…").clicked() {
+                                if let Some(path) = rfd::FileDialog::new()
+                                    .add_filter("CAD and Grasshopper", IMPORT_EXTENSIONS)
+                                    .pick_file()
+                                {
+                                    self.select_import_file(path);
+                                }
+                            }
+                            let has_path = self.selected_import_path.is_some() || !self.import_path.trim().is_empty();
+                            if ui.add_enabled(doc.editable() && has_path, egui::Button::new("Import file")).clicked() {
+                                let path = self.selected_import_path.clone()
+                                    .unwrap_or_else(|| PathBuf::from(self.import_path.trim()));
+                                self.start(workspace, Vec::new(), JobContext::Import, move |cancel| import_file(&path, cancel));
+                            }
+                        });
+                        ui.weak("Import adds supported items to this workspace as one Undo step.");
                     }
                     1 => {
                         ui.label("Use a .3dm, .ghx, .gh, .step or .igs filename.");
@@ -1216,6 +1243,15 @@ impl CadIo {
             });
         self.open = open;
         new_selection.take()
+    }
+
+    fn select_import_file(&mut self, path: PathBuf) {
+        self.import_path = path.to_string_lossy().into_owned();
+        self.selected_import_path = Some(path);
+        if self.job.is_none() {
+            self.status.clear();
+            self.warnings.clear();
+        }
     }
 
     fn start(
