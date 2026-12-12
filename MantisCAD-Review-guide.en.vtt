@@ -1,0 +1,50 @@
+WEBVTT
+
+1
+00:00:00.000 --> 00:00:10.000
+Use Rhino 8.21 or later in the 8 series on Windows x64 with .NET 8.
+
+2
+00:00:10.000 --> 00:00:20.000
+Download the .yak and SHA256SUMS together. Close Rhino and Grasshopper.
+
+3
+00:00:20.000 --> 00:00:30.000
+In your downloads folder run the PowerShell block in INSTALL.md. It checks the file before installing.
+
+4
+00:00:30.000 --> 00:00:40.000
+Restart Rhino and run this command. Select Lamp, then Fit in view. Try the overlay.
+
+5
+00:00:40.000 --> 00:00:50.000
+Open lamp.3dm and select all 24 meshes. Create a signing key or restore your own.
+
+6
+00:00:50.000 --> 00:01:00.000
+Set Height (mm) to 240. Add a note. Choose Sign and save in your own folder.
+
+7
+00:01:00.000 --> 00:01:10.000
+Open lamp-320.3dm and reopen your review. Select all meshes, record 320 and compare.
+
+8
+00:01:10.000 --> 00:01:20.000
+Start in millimetres. Connect both line sets to G, the name Bays to N and its slider to V.
+
+9
+00:01:20.000 --> 00:01:30.000
+Right-click Capture at 6 to save a new file. At 9, add a revision. Moving the slider alone never saves.
+
+10
+00:01:30.000 --> 00:01:40.000
+Review all history before sharing. Attach the .mantis file. Keep your .mantis-key backup private.
+
+11
+00:01:40.000 --> 00:01:50.000
+Check the two revisions in the browser. Confirm the public key with the author before trusting the name.
+
+12
+00:01:50.000 --> 00:02:00.000
+Save a comparison image. Open tower.mantis in the main MantisCAD editor to try 12 and 18 floors.
+

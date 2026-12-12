@@ -1,0 +1,58 @@
+[hidden] { display:none !important }
+.frame { max-width:1100px }
+.intro { display:grid; grid-template-columns:1fr 1fr; align-items:center; gap:4%; padding-block:46px }
+.eyebrow { color:var(--mint); font-size:.95rem; font-weight:650 }
+.intro h1 { font-size:clamp(2rem,3.6vw,3.4rem); margin:16px 0; line-height:1.1 }
+.intro p { color:#d4dee2; max-width:49ch }
+.intro .muted { font-size:.88rem; margin-top:14px; color:#adbcc4 }
+.intro figure { grid-area:auto }
+#clock { position:sticky; top:0; background:#22282e; border-top:1px solid #383f46; z-index:1 }
+.row,.controls,.choice { display:flex; flex-wrap:wrap; align-items:center; gap:12px }
+.row { justify-content:space-between }
+#clock .row { padding-block:16px }
+#phase { color:#c2d2d7; font-size:.87rem }
+#time { font-size:2.35rem; font-weight:640; font-variant-numeric:tabular-nums; line-height:1.12; letter-spacing:-.035em }
+.controls button,.choice button { min-height:44px; font-weight:650 }
+.primary { border:0 }
+.paper .frame { padding-block:46px }
+.paper h2 { font-size:clamp(1.6rem,2.8vw,2rem) }
+.choice { gap:0 }
+.choice button { background:transparent; border:1px solid #a6b8b2; border-radius:7px 0 0 7px }
+.choice button+button { border-radius:0 7px 7px 0; border-left:0 }
+.choice button:hover { background:#d6e8e2 }
+.choice button[aria-pressed=true],#copy { background:#115540; color:white; border-color:#115540 }
+#copy:hover { background:#093927 }
+ol { list-style:none; margin:27px 0; padding:0; counter-reset:step; border-top:1px solid var(--line) }
+li { counter-increment:step; padding:22px 0 22px 58px; border-bottom:1px solid var(--line); position:relative }
+li::before { content:counter(step,decimal-leading-zero); position:absolute; left:0; color:#147557; font-size:1.14rem; font-weight:700; font-variant-numeric:tabular-nums }
+li strong { font-size:1.14rem }
+li p,.paper p { max-width:76ch; margin-top:8px }
+#download { display:inline-block; margin-top:12px; background:#c9efdf; color:#114838; padding:11px 16px; border-radius:6px; text-decoration:none }
+#download:hover { background:#b1e9d1 }
+.fields { display:grid; grid-template-columns:repeat(3,1fr); gap:18px; margin-block:26px }
+label { display:block; min-width:0; font-size:.94rem; font-weight:650 }
+select,input,textarea { display:block; width:100%; min-height:46px; padding:10px 12px; font-weight:400; font-family:inherit; font-size:1rem; line-height:1.5; color:#192d29; border:1px solid #94afa6; border-radius:5px; background:white; margin-top:8px }
+textarea { resize:vertical; margin-bottom:20px }
+#status { margin-top:14px; font-weight:650; color:#115540 }
+#summary:focus { outline:none }
+@media (max-width:800px) {
+  .frame { max-width:640px }
+  .intro,.fields { grid-template-columns:1fr; gap:24px }
+  .intro { padding-block:32px }
+  .intro figure { max-width:420px; margin:auto }
+  .intro h1 { font-size:2.2rem }
+  .paper .frame { padding-block:32px }
+  li { padding-left:36px }
+  #clock .row { padding-block:10px }
+  #time { font-size:1.8rem }
+  #clock .controls { gap:7px }
+  #clock .controls button,.choice button { padding:8px; font-size:.9rem }
+  .fields { gap:14px }
+  footer { flex-wrap:wrap }
+}
+@media(max-width:420px) {
+  #clock .controls button,.choice button { font-size:.81rem; padding:7px }
+  #clock .row { gap:4px }
+  #time { font-size:1.48rem }
+  #phase { font-size:.75rem }
+}

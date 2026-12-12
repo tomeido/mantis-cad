@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#1c1f24">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; script-src 'self'; form-action 'none'; base-uri 'none'">
+  <title>Rhino beta test · MantisCAD Review</title>
+  <link rel="stylesheet" href="rhino-page.css">
+  <link rel="stylesheet" href="pilot.css">
+  <script defer src="pilot.js"></script>
+</head>
+<body>
+  <header class="frame">
+    <a href="./" class="brand">
+      <svg width="35" height="35" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#68dfb0"/><path d="M8 23V9l8 8 8-8v14" stroke="#14231f" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round"/></svg>
+      <strong>MantisCAD</strong> Review
+    </a>
+    <button id="lang" lang="ko">한국어</button>
+  </header>
+  <main>
+    <div class="frame intro">
+      <div>
+        <div class="eyebrow" data-ko="Rhino 8 공개 베타 · 테스터 10명 모집">Rhino 8 beta · Seeking 10 testers</div>
+        <h1 data-ko="설치부터 첫 비교까지 얼마나 걸리나요?">How long until your first comparison?</h1>
+        <p data-ko="목표는 5분입니다. 예제 하나를 골라 직접 두 안을 저장하고 비교하세요. 더 걸리거나 막혀도 알려 주세요.">Our goal is five minutes. Pick a sample, save two revisions and compare them. Longer attempts and incomplete runs help too.</p>
+        <p class="muted">Windows x64 · Rhino 8.21+ (8.x) · .NET 8</p>
+      </div>
+      <figure aria-hidden="true">
+        <img id="sample" src="rhino-lamp.png" width="1600" height="1000" alt="">
+        <figcaption><span id="a">A &nbsp; 240 mm</span><span id="b">B &nbsp; 320 mm</span></figcaption>
+      </figure>
+    </div>
+    <div id="clock">
+      <div class="frame row">
+        <div><span id="phase" data-ko="경과 시간">Elapsed time</span><div role="timer" id="time">00:00</div></div>
+        <div class="controls">
+          <button class="primary" id="start" data-ko="시간 측정 시작">Start timer</button>
+          <button class="primary" id="finish" data-ko="비교 완료" hidden>Compared both</button>
+          <button id="stuck" data-ko="중간에 막힘" hidden>I'm stuck</button>
+          <button id="reset" data-ko="초기화" hidden>Reset</button>
+        </div>
+      </div>
+    </div>
+    <div class="paper">
+      <div class="frame" id="steps">
+        <noscript>Enable JavaScript to run the timer. 시간 측정에는 자바스크립트가 필요합니다.</noscript>
+        <div class="row">
+          <h2 data-ko="어느 예제로 해 볼까요?">Choose a sample</h2>
+          <div class="choice">
+            <button id="lamp" aria-pressed="true" data-ko="조명 · Rhino">Lamp · Rhino</button>
+            <button id="facade" aria-pressed="false" data-ko="파사드 · Grasshopper">Facade · Grasshopper</button>
+          </div>
+        </div>
+        <ol>
+          <li>
+            <strong data-ko="설치">Install</strong>
+            <p data-ko="Rhino와 Grasshopper를 종료한 뒤 위에서 시간 측정을 시작하세요. 이 탭을 열어 두세요. 새로 고치면 기록이 사라집니다.">Close Rhino and Grasshopper, then start the timer above. Keep this tab open. Reloading clears the timer.</p>
+            <a id="download" hidden href="https://github.com/tomeido/mantis-cad/releases/download/rhino-v0.1.0-beta.1/MantisCAD-Review-0.1.0-beta.1-windows.zip" target="_blank" rel="noopener" data-ko="Windows ZIP 다운로드">Download Windows ZIP</a>
+            <p data-ko="ZIP을 전부 풀고 Install.cmd를 더블클릭하세요. Rhino를 열고 MantisCADReview 명령을 실행해 ‘예제 파일’을 누르세요.">Extract the ZIP and double-click Install.cmd. Open Rhino, run MantisCADReview and choose Sample files.</p>
+          </li>
+          <li>
+            <strong data-ko="두 안을 직접 저장">Save two revisions</strong>
+            <div id="rhino">
+              <p data-ko="lamp.3dm을 열고 메시 24개를 모두 선택하세요. MantisCADReview에서 ‘선택 저장’을 누르고 서명 키를 만들거나 복원하세요. Height (mm)를 240으로 설정하고 설명을 적어 새 검토 파일에 서명 후 저장하세요.">Open lamp.3dm and select all 24 meshes. In MantisCADReview, choose Save selection and create or restore a signing key. Set Height (mm) to 240, add a note and sign a new review.</p>
+              <p data-ko="lamp-320.3dm에서 같은 검토 파일을 다시 열고 메시 24개를 선택하세요. ‘선택 저장 → 리비전 추가’로 Height (mm)를 320으로 기록하고 설명을 적어 서명 후 저장하세요.">Open lamp-320.3dm, reopen your review and select all 24 meshes. Choose Save selection → Add revision. Use 320 for Height (mm), add a note and sign again.</p>
+            </div>
+            <div id="gh" hidden>
+              <p data-ko="Rhino에서 밀리미터 단위의 빈 문서를 만들고 Grasshopper에서 facade.gh를 여세요. MantisCAD Capture의 G에 Floor lines를 연결한 뒤 Shift를 누르고 Bay lines도 연결하세요. N에는 Bays 텍스트, V에는 Bays 슬라이더를 연결하세요.">Start a blank Rhino document in millimetres. Open facade.gh in Grasshopper. Add MantisCAD Capture. Connect Floor lines to G, then hold Shift to add Bay lines to G. Connect the text Bays to N and the Bays slider to V.</p>
+              <p data-ko="6칸에서 C가 12인지 확인하세요. Capture를 우클릭해 ‘MantisCAD에서 캡처’를 선택하고 설명을 적어 새 검토 파일에 서명하세요. 9칸으로 바꿔 C가 15인지 확인하고 다시 캡처해 리비전을 추가하세요.">At six bays, check that C reads 12. Right-click Capture → Capture in MantisCAD, add a note and sign a new review. Change to nine bays, check that C reads 15, then capture again and add a revision.</p>
+            </div>
+          </li>
+          <li>
+            <strong data-ko="비교 후 시간 측정 종료">Compare and stop</strong>
+            <p data-ko="A에 #1, B에 #2를 지정하고 ‘비교 → 화면 맞춤’을 누르세요. 두 안이 보이면 ‘비교 완료’를 누르세요. 진행하기 어려우면 언제든 ‘중간에 막힘’을 눌러 주세요.">Set A to #1 and B to #2. Choose Compare → Fit in view. When both are visible, select Compared both. If you can't continue, select I'm stuck at any time.</p>
+          </li>
+        </ol>
+        <p><a id="help" href="https://github.com/tomeido/mantis-cad/blob/main/docs/RHINO_REVIEW.md" target="_blank" rel="noopener" data-ko="수동 설치 및 문제 해결">Manual installation and troubleshooting</a> · <a id="walk" href="https://github.com/tomeido/mantis-cad/blob/main/docs/review/README.md" target="_blank" rel="noopener" data-ko="예제 실습 안내">Sample walkthroughs</a></p>
+      </div>
+      <div class="frame" id="results" hidden>
+        <h2 tabindex="-1" id="summary"></h2>
+        <p data-ko="작성 내용은 이 탭에서만 처리하며 자동으로 전송하지 않습니다. 고객 도면, 계정 정보, 키를 공유하지 마세요.">Your answers stay in this tab until you share them. Leave out client files, account details and keys.</p>
+        <div class="fields">
+          <label><span data-ko="Rhino 버전">Rhino build</span>
+            <input id="version" type="text" inputmode="decimal" autocomplete="off" placeholder="8.XX.XXXXX.XXXXX" required maxlength="30" pattern="[0-9]+([.][0-9]+){1,5}">
+          </label>
+          <label><span data-ko="다른 사람의 도움">Help from another person</span>
+            <select id="assistance" required>
+              <option value="" data-ko="선택">Choose</option>
+              <option value="solo" data-ko="받지 않음">None</option>
+              <option value="helped" data-ko="받음">Received help</option>
+            </select>
+          </label>
+          <label><span data-ko="가장 어려운 단계 (선택)">Hardest step (optional)</span>
+            <select id="step">
+              <option value="" data-ko="생략">Skip</option>
+              <option value="install" data-ko="다운로드 및 설치">Download and install</option>
+              <option value="command" data-ko="플러그인 실행">Open the plug-in</option>
+              <option value="example" data-ko="예제 준비">Set up the sample</option>
+              <option value="key" data-ko="서명 키 설정">Signing key</option>
+              <option value="save" data-ko="두 안 저장">Save both revisions</option>
+              <option value="compare" data-ko="비교">Compare</option>
+              <option value="other" data-ko="기타">Other</option>
+            </select>
+          </label>
+        </div>
+        <label><span data-ko="후기 미리보기">Feedback preview</span>
+          <textarea readonly id="preview" rows="7" spellcheck="false"></textarea>
+        </label>
+        <div class="controls">
+          <button id="copy" data-ko="후기 복사">Copy feedback</button>
+          <a href="https://github.com/tomeido/mantis-cad/issues/357" target="_blank" rel="noopener" data-ko="GitHub 모집 글 열기">Open GitHub thread</a>
+        </div>
+        <div id="status" role="status"></div>
+        <p data-ko="시간 측정에는 계정이 필요 없습니다. 후기를 공개하려면 GitHub에 로그인하고 모집 글에 직접 댓글로 붙여 넣으세요.">The timer needs no account. To share publicly, sign in to GitHub and paste your feedback as a comment.</p>
+      </div>
+    </div>
+  </main>
+  <footer class="frame"><a href="./" data-ko="소개 페이지로 돌아가기">Back to MantisCAD Review</a><span>0.1.0-beta.1</span></footer>
+</body>
+</html>

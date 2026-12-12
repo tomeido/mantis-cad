@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#1c1f24">
+  <title>MantisCAD Review for Rhino and Grasshopper</title>
+  <meta name="description" content="See two signed design revisions at the same scale. Open the lamp and facade examples in a browser or try the public Windows test build.">
+  <link rel="canonical" href="https://tomeido.github.io/mantis-cad/">
+  <meta property="og:url" content="https://tomeido.github.io/mantis-cad/">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="MantisCAD Review for Rhino and Grasshopper">
+  <meta property="og:description" content="Try the 240 mm and 320 mm lamp designs in 3D. Compare signed revisions in your browser.">
+  <meta property="og:image" content="https://tomeido.github.io/mantis-cad/rhino-lamp.png">
+  <meta property="og:image:width" content="1600">
+  <meta property="og:image:height" content="1000">
+  <meta property="og:image:alt" content="Amber and mint pendant lamp designs at the same scale.">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="stylesheet" href="rhino-page.css">
+  <script defer src="rhino-page.js"></script>
+</head>
+<body>
+  <header class="frame">
+    <a href="https://domeido.asuscomm.com/mantis/" class="brand">
+      <svg width="35" height="35" viewBox="0 0 32 32" aria-hidden="true">
+        <rect width="32" height="32" rx="8" fill="#68dfb0"/>
+        <path d="M8 23V9l8 8 8-8v14" stroke="#14231f" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+      </svg>
+      <strong>MantisCAD</strong> Review
+    </a>
+    <nav>
+      <a href="pilot.html" data-ko="테스터 참여">Join the pilot</a>
+      <a href="#beta" data-ko="Windows 설치">Windows ZIP</a>
+      <button id="language" type="button" lang="ko">KO</button>
+    </nav>
+  </header>
+  <main>
+    <section class="hero frame">
+      <h1 data-ko="Rhino 설계안, 한눈에 비교하세요.">Compare Rhino revisions in 3D.</h1>
+      <figure>
+        <img src="rhino-lamp.png" fetchpriority="high" width="1600" height="1000" alt="Two pendant lamps at the same scale" data-alt-ko="같은 축척으로 나란히 본 두 조명">
+        <figcaption><span>A &nbsp; 240 mm</span><span>B &nbsp; 320 mm</span></figcaption>
+      </figure>
+      <p data-ko="Rhino에서 선택한 형상이나 Grasshopper의 계산 결과를 서명된 .mantis 파일 하나에 담으세요. 팀원은 브라우저에서 두 설계안을 겹쳐 보고 변경된 치수를 확인할 수 있습니다.">Save Rhino selections or Grasshopper results in one signed .mantis file. Your team can overlay two revisions and check dimensions right in the browser.</p>
+      <div class="actions">
+        <a class="primary" href="review.html#review/lamp">
+          <span data-ko="조명 예제 3D로 보기">Explore the lamp in 3D</span>
+          <svg width="21" height="21" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h17m-7-7 7 7-7 7"/></svg>
+        </a>
+        <a class="video" data-play href="MantisCAD-Review-30s.mp4">
+          <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3v18l14-9z"/></svg>
+          <span data-ko="30초 영상 보기">Watch the 30s demo</span>
+        </a>
+      </div>
+      <small data-ko="예제는 Rhino 설치나 가입 없이 열립니다. WebGL 2가 필요합니다.">No Rhino installation or sign-up needed for the examples. Requires WebGL 2.</small>
+    </section>
+    <div class="paper">
+      <section class="beta frame" id="beta">
+        <div>
+          <h2 data-ko="Windows용 공개 테스트 버전">Public test build for Windows</h2>
+          <p class="warning">
+            <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 1 21h22L12 3Zm0 7v4m0 3v.1"/></svg>
+            <strong data-ko="아직 실제 Rhino 환경에서 테스트하지 않았습니다.">Testing inside Rhino is still pending.</strong>
+          </p>
+          <p data-ko="Windows x64에서 Rhino 8(8.21 이상)과 .NET 8이 필요합니다. 예제나 작업 파일의 사본으로 먼저 확인하세요.">Requires Windows x64, Rhino 8.21 or a later Rhino 8 release, and .NET 8. Start with the examples or a copy of your work.</p>
+          <p data-ko="Rhino와 Grasshopper를 종료하고 ZIP을 전부 푼 다음 Install.cmd를 더블클릭하세요. Rhino를 다시 열어 MantisCADReview를 실행하세요. 설치에는 McNeel 로그인이 필요 없으며, Rhino를 사용하려면 라이선스가 필요합니다.">Close Rhino and Grasshopper. Extract the ZIP and double-click Install.cmd. Restart Rhino and run MantisCADReview. Installation requires no McNeel login. Running Rhino still requires a license.</p>
+        </div>
+        <div class="resources">
+          <a id="install" href="https://github.com/tomeido/mantis-cad/releases/download/rhino-v0.1.0-beta.1/MantisCAD-Review-0.1.0-beta.1-windows.zip"><span data-ko="Windows 설치 ZIP 받기">Download Windows installer</span><span>7.1 MiB</span></a>
+          <a href="https://github.com/tomeido/mantis-cad/releases/download/rhino-v0.1.0-beta.1/MantisCAD-Review-0.1.0-beta.1-windows.zip.sha256"><span data-ko="설치 ZIP 체크섬">Installer checksum</span><span>SHA-256</span></a>
+          <a href="https://github.com/tomeido/mantis-cad/blob/main/docs/RHINO_REVIEW.md"><span data-ko="수동 설치 및 사용 안내">Manual setup and walkthrough</span><span>EN / KO</span></a>
+          <a data-play href="MantisCAD-Review-guide.mp4"><span data-ko="설치 안내 영상 보기">Watch the setup guide</span><span>2 min</span></a>
+          <a href="https://github.com/tomeido/mantis-cad/releases/download/rhino-v0.1.0-beta.1/MantisCAD-Review-0.1.0-beta.1-starter-kit.zip"><span data-ko="예제 7개와 오프라인 뷰어">7 samples and offline viewer</span><span>ZIP</span></a>
+          <a href="https://github.com/tomeido/mantis-cad/releases/tag/rhino-v0.1.0-beta.1"><span data-ko="전체 파일 및 릴리스 안내">All files and release notes</span><span>0.1.0-beta.1</span></a>
+        </div>
+      </section>
+      <section class="facade frame">
+        <img src="rhino-facade.png" loading="lazy" width="1600" height="1000" alt="Facade with six bays beside a version with nine bays" data-alt-ko="파사드를 6칸과 9칸으로 나눈 두 설계안">
+        <div>
+          <h2 data-ko="18 m 파사드, 6칸에서 9칸으로">One facade, six bays or nine?</h2>
+          <p data-ko="Grasshopper에서 분할 수를 바꿨을 때 18 m 파사드의 간격이 어떻게 달라지는지 확인하세요. 두 안을 같은 축척으로 비교하고 PNG로 저장할 수 있습니다.">See how a Grasshopper parameter changes the spacing across an 18 m facade. Compare both layouts at the same scale and save a PNG.</p>
+          <a href="review.html#review/facade" data-ko="파사드 예제 열기">Open the facade example</a>
+        </div>
+      </section>
+      <section class="outreach frame">
+        <div>
+          <h2 data-ko="Rhino 사용자 열 분을 찾습니다">Help test the Rhino beta</h2>
+          <p data-ko="예제로 설치부터 두 안의 비교까지 얼마나 걸리는지 알려 주세요. 고객 파일이나 개인 키는 공유하지 마세요.">We're looking for ten testers. Time your first comparison using the samples. Keep client work and private keys out of your report.</p>
+        </div>
+        <div class="resources">
+          <a href="pilot.html"><span data-ko="5분 테스트 참여하기">Start the five-minute test</span><span>EN / KO</span></a>
+          <a href="MantisCAD-Review-demo-KO-EN.pdf"><span data-ko="공유용 QR 안내지">Share the QR handout</span><span>PDF</span></a>
+          <a href="https://github.com/tomeido/mantis-cad/releases/download/rhino-v0.1.0-beta.1/MantisCAD-Review-media.zip"><span data-ko="홍보 영상과 이미지">Clips, captions and images</span><span>ZIP</span></a>
+        </div>
+      </section>
+    </div>
+  </main>
+  <dialog aria-labelledby="clipName" id="player">
+    <div><strong id="clipName"></strong><button type="button" id="dismiss" data-ko="닫기">Close</button></div>
+    <video controls playsinline preload="none"></video>
+    <a id="saveClip" download data-ko="영상 다운로드">Download video</a>
+  </dialog>
+  <footer class="frame">
+    <span data-ko="검토 파일은 브라우저에서만 열리며 서버에 업로드되지 않습니다.">The viewer reads your files locally without uploading them.</span>
+    <a href="https://github.com/tomeido/mantis-cad/issues/357" data-ko="GitHub에 의견 남기기">Share feedback on GitHub</a>
+  </footer>
+</body>
+</html>
