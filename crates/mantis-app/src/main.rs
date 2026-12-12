@@ -12,6 +12,8 @@ mod dimension_series;
 mod grasshopper;
 mod key_backup;
 mod node_editor;
+#[cfg(target_arch = "wasm32")]
+mod review;
 mod state;
 mod sync;
 mod text_outline;
@@ -80,6 +82,10 @@ fn correct_canvas_scale(ratio: f32) -> bool {
 fn main() {
     use wasm_bindgen::JsCast as _;
 
+    // A review must never initialize editor persistence, a signing identity or sync.
+    if review::requested() {
+        return;
+    }
     let web_options = eframe::WebOptions {
         depth_buffer: 24,
         ..Default::default()

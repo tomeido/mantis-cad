@@ -1,0 +1,44 @@
+name: Rhino offline installer
+on:
+  pull_request:
+    paths:
+      - .github/workflows/rhino-kit.yml
+      - interop/rhino/windows-kit/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build the ZIP from the public beta
+        run: |
+          $release = 'https://github.com/tomeido/mantis-cad/releases/download/rhino-v0.1.0-beta.1'
+          $package = 'MantisCAD-Review-0.1.0-beta.1-rh8_21-win.yak'
+          Invoke-WebRequest "$release/$package" -OutFile $package
+          python interop/rhino/windows-kit/build.py .
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Invoke-WebRequest 'https://files.mcneel.com/yak/tools/0.15.1/win-x64/yak.exe' -OutFile Yak.exe
+          if ((Get-FileHash Yak.exe).Hash -ne '9a4356bb1d95e2c7fd6131818e1fb817aff51249f4d27fc5aba34dbe8ba7b52e') {
+            throw 'Unexpected Yak executable checksum'
+          }
+      - name: Verify published ZIP on manual runs
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          $zip = Get-Item *-windows.zip
+          $release = 'https://github.com/tomeido/mantis-cad/releases/download/rhino-v0.1.0-beta.1'
+          Invoke-WebRequest "$release/$($zip.Name)" -OutFile published.zip
+          if ((Get-FileHash published.zip).Hash -ne (Get-FileHash $zip).Hash) { throw 'Download differs from build' }
+      - name: Test the installer with the real Yak CLI
+        run: ./interop/rhino/windows-kit/smoke.ps1 -ZipPath (Get-Item *-windows.zip).FullName -YakPath (Get-Item Yak.exe).FullName
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: rhino-windows-kit
+          path: |
+            *-windows.zip
+            *-windows.zip.sha256
+          if-no-files-found: error

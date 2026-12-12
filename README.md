@@ -12,6 +12,11 @@ then use the CLI to review which parameters changed, who signed the edit, and ho
 [Agent protocol](AGENT_PROTOCOL.md) ·
 [MIT License](LICENSE)
 
+**[Rhino 8 + Grasshopper · Review beta](https://tomeido.github.io/mantis-cad/)** · [설치 안내](docs/RHINO_REVIEW.md) · [Windows ZIP · 다운로드](https://github.com/tomeido/mantis-cad/releases/download/rhino-v0.1.0-beta.1/MantisCAD-Review-0.1.0-beta.1-windows.zip) · [조명 비교](https://tomeido.github.io/mantis-cad/review.html#review/lamp) · [Try the facade](https://tomeido.github.io/mantis-cad/review.html#review/facade) · [A/B 화면 보기](docs/review/preview.png)
+
+선택한 형상이나 슬라이더 결과를 저장하고 A/B를 겹쳐 보세요. 서명된 `.mantis` 파일 하나로 공유할 수 있습니다.
+Compare two options in Rhino or review a local file in your browser. [Pendant & facade walkthrough](docs/review/README.md) · [한국어 예제](docs/review/ko.md)
+
 ![Twisted tower at the same scale. Revision 2 by bob has 12 levels and 704 triangles. Revision 3 by demo-agent has 18 levels and 1,088 triangles.](docs/agent-history.png)
 
 ## 12층에서 18층으로 · Agent demo
