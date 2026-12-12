@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; script-src 'self'; form-action 'none'; base-uri 'none'">
+  <title>MantisCAD Review · Local package source for Rhino 8</title>
+  <meta name="description" content="Distribute the Rhino 8 and Grasshopper beta using a local folder or shared Windows directory. Includes verified Yak commands and a Package Manager walkthrough.">
+  <link rel="canonical" href="https://tomeido.github.io/mantis-cad/folder.html">
+  <link rel="stylesheet" href="rhino-page.css">
+  <link rel="stylesheet" href="folder.css">
+  <script defer src="rhino-page.js"></script>
+</head>
+<body>
+  <header class="frame">
+    <a href="./" class="brand">
+      <svg width="35" height="35" viewBox="0 0 32 32" aria-hidden="true">
+        <rect width="32" height="32" rx="8" fill="#68dfb0"/>
+        <path d="M8 23V9l8 8 8-8v14" stroke="#14231f" stroke-width="3" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+      </svg>
+      <strong>MantisCAD</strong> Review
+    </a>
+    <button id="language" type="button" lang="ko">한국어</button>
+  </header>
+  <main>
+    <div class="frame lead">
+      <strong>WINDOWS x64 &nbsp; / &nbsp; RHINO 8.21+ (8.x) &nbsp; / &nbsp; .NET 8</strong>
+      <h1 data-ko="공유 폴더로 팀에 배포하기">Install from a shared folder</h1>
+      <p data-ko="Rhino 패키지 관리자는 내 PC의 폴더나 사내 공유 폴더를 검색할 수 있습니다. 압축을 한 번 풀어 두면 팀원은 Install.cmd를 실행하지 않고도 같은 베타를 설치할 수 있습니다.">Rhino’s Package Manager can search a folder on your PC or your team’s network. Extract the ZIP once. Each teammate can then install the same beta without running Install.cmd.</p>
+      <div class="actions">
+        <a class="primary" href="https://github.com/tomeido/mantis-cad/releases/download/rhino-v0.1.0-beta.1/MantisCAD-Review-0.1.0-beta.1-windows.zip" data-ko="Windows ZIP 받기">Get Windows ZIP</a>
+        <a href="https://github.com/tomeido/mantis-cad/releases/download/rhino-v0.1.0-beta.1/MantisCAD-Review-0.1.0-beta.1-windows.zip.sha256" data-ko="체크섬 받기">Download SHA-256</a>
+      </div>
+    </div>
+    <div class="paper">
+      <div class="frame guide">
+        <h2 data-ko="Rhino 패키지 관리자에서 설치">Use Rhino’s Package Manager</h2>
+        <p data-ko="McNeel 공개 목록에 등록되지 않은 베타입니다. Rhino 라이선스가 필요하며, 패키지 관리자에서 인터넷 연결을 요청할 수 있습니다. 실제 Rhino 내 화면 검증은 남아 있습니다.">This beta is distributed outside McNeel’s public catalog. You need a Rhino license, and Package Manager may require an internet connection. Interactive host testing is still pending.</p>
+        <ol>
+          <li><b data-ko="설치 폴더를 준비하세요.">Prepare a folder.</b>
+            <span data-ko="ZIP의 SHA-256을 확인하고 신뢰할 수 있는 전용 폴더에 압축을 푸세요. .yak 파일은 그대로 둡니다. 팀의 공유 폴더에서는 배포 담당자만 파일을 변경할 수 있도록 하세요.">Verify the ZIP checksum and extract it into a dedicated, trusted folder. Leave the .yak intact. For a shared folder, allow only the distributor to change its contents.</span>
+            <code>SHA-256 &nbsp; c5d320ba7dc463a4050aed5ddf9e09419904776f850f1d693a64f59e2fa2330b</code>
+          </li>
+          <li><b data-ko="폴더를 패키지 원본으로 추가하세요.">Add the package source.</b>
+            <span data-ko="Rhino에서 옵션 → 고급을 열고 아래 설정을 찾으세요. 기존 값을 유지한 채 맨 뒤에 세미콜론(;)과 실제 폴더의 전체 경로를 덧붙입니다. 아래 두 경로는 각각 로컬과 사내 공유 폴더의 예시입니다.">In Rhino, go to Options → Advanced and find the setting below. Keep its current value. Append a semicolon followed by the full path to your folder. Replace one of these local or network examples with your actual path.</span>
+            <code>Rhino.Options.PackageManager.Sources</code>
+            <code>;C:\RhinoPackages<br>;\\Studio\CAD\RhinoPackages</code>
+          </li>
+          <li><b data-ko="베타 버전을 선택하세요.">Select the beta.</b>
+            <span data-ko="명령창에 _PackageManager를 입력하세요. 온라인 탭에서 Include pre-releases를 켜고 MantisCAD-Review를 검색하세요. 0.1.0-beta.1을 선택해 설치하고 Rhino를 다시 시작합니다.">Run _PackageManager. On the Online tab, enable Include pre-releases and search for MantisCAD-Review. Install version 0.1.0-beta.1 and restart Rhino.</span>
+          </li>
+          <li><b data-ko="첫 비교를 실행하세요.">Try the first comparison.</b>
+            <span data-ko="MantisCADReview를 실행하고 조명 예제를 선택한 뒤 화면 맞춤을 누르세요. Grasshopper 1에서는 MantisCAD → Review → MantisCAD Capture를 찾으세요.">Run MantisCADReview, choose the lamp sample and click Fit in view. In Grasshopper 1, look for MantisCAD → Review → MantisCAD Capture.</span>
+          </li>
+        </ol>
+        <details>
+          <summary data-ko="PowerShell에서 폴더를 한 번만 지정해 설치">Install from a folder once using PowerShell</summary>
+          <p data-ko="위의 설치를 이미 마쳤다면 이 단계는 건너뛰세요. Rhino를 종료하고 .yak가 있는 폴더에서 PowerShell을 여세요. 먼저 검색 결과에서 버전을 확인하세요. 아래 명령은 Rhino에 등록된 원본을 바꾸지 않습니다.">Skip this if you installed using the steps above. Close Rhino and open PowerShell in the folder containing the .yak. Check the version in the search results first. These commands leave the configured sources unchanged.</p>
+          <pre>$yak = Join-Path $env:ProgramFiles 'Rhino 8\System\Yak.exe'
+$source = (Get-Location).Path
+&amp; $yak search --all --prerelease "--source=$source" MantisCAD-Review</pre>
+          <pre>&amp; $yak install "--source=$source" MantisCAD-Review 0.1.0-beta.1
+&amp; $yak list</pre>
+          <a href="https://github.com/tomeido/mantis-cad/actions/runs/49035601009" data-ko="Windows에서 직접 검증한 명령과 결과 보기">See the Windows CLI test</a>
+        </details>
+        <p data-ko="제거할 때는 패키지 관리자의 설치됨 탭에서 MantisCAD-Review를 선택해 제거하세요. 폴더 연결도 해제하려면 위에서 덧붙인 경로와 세미콜론만 지우세요.">To uninstall, remove MantisCAD-Review on the Installed tab. To disconnect the folder, remove only the path and semicolon you added.</p>
+        <p><a href="https://developer.rhino3d.com/en/guides/yak/package-sources/" data-ko="McNeel 폴더 설정 안내">McNeel’s folder guide</a> · <a href="https://docs.mcneel.com/rhino/8/help/en-us/commands/packagemanager.htm" data-ko="Rhino 8 패키지 관리자 도움말">Rhino 8 Package Manager help</a></p>
+      </div>
+    </div>
+  </main>
+  <footer class="frame"><a href="./" data-ko="소개 페이지로 돌아가기">Back to MantisCAD Review</a><a href="pilot.html" data-ko="5분 테스트 참여하기">Join the pilot</a></footer>
+</body>
+</html>
