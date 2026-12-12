@@ -69,59 +69,70 @@ impl DocumentFile {
                 json!({"path": path}),
             )
         })?;
-        if json.get("chain").is_some() {
-            let workspace: PortableWorkspaceV1 = serde_json::from_value(json).map_err(|error| {
-                CliError::coded(
-                    "invalid_workspace",
-                    format!("invalid .mantis workspace: {error}"),
-                    json!({"path": path}),
-                )
-            })?;
-            workspace.validate().map_err(|error| {
-                CliError::coded(
-                    "invalid_workspace",
-                    format!("invalid .mantis workspace: {error}"),
-                    json!({"path": path}),
-                )
-            })?;
-            let mut graph = workspace.chain.replay(None).map_err(|error| {
-                CliError::coded(
-                    "invalid_workspace",
-                    format!("cannot replay workspace chain: {error}"),
-                    json!({"path": path}),
-                )
-            })?;
-            graph
-                .apply_all(&workspace.pending)
-                .map_err(|(index, error)| {
-                    CliError::coded(
-                        "invalid_workspace_pending",
-                        format!("workspace pending operation {index} cannot be replayed: {error}"),
-                        json!({"path": path, "op": index}),
-                    )
-                })?;
-            Ok(Self::Workspace(Box::new(workspace)))
-        } else {
-            // Chain::from_json supplies the stable chain validation codes.
-            let text = std::str::from_utf8(&bytes).map_err(|error| {
-                CliError::coded(
-                    "invalid_chain",
-                    format!("document is not UTF-8: {error}"),
-                    json!({"path": path}),
-                )
-            })?;
-            Chain::from_json(text).map(Self::Chain).map_err(|error| {
-                CliError::coded(
-                    "invalid_chain",
-                    format!(
-                        "invalid chain in {}: [{}] {error}",
-                        path.display(),
-                        error.code()
-                    ),
-                    json!({"path": path, "chain_error": error.code()}),
-                )
-            })
+        if let Some(workspace) = Self::decode_workspace(path, json)? {
+            return Ok(workspace);
         }
+        // Chain::from_json supplies the stable chain validation codes.
+        let text = std::str::from_utf8(&bytes).map_err(|error| {
+            CliError::coded(
+                "invalid_chain",
+                format!("document is not UTF-8: {error}"),
+                json!({"path": path}),
+            )
+        })?;
+        Chain::from_json(text).map(Self::Chain).map_err(|error| {
+            CliError::coded(
+                "invalid_chain",
+                format!(
+                    "invalid chain in {}: [{}] {error}",
+                    path.display(),
+                    error.code()
+                ),
+                json!({"path": path, "chain_error": error.code()}),
+            )
+        })
+    }
+
+    /// A top-level `chain` selects the portable format. An invalid workspace
+    /// must never be retried as a bare chain, even if it also has `blocks`.
+    pub(crate) fn decode_workspace(
+        path: &Path,
+        json: serde_json::Value,
+    ) -> Result<Option<Self>, CliError> {
+        if json.get("chain").is_none() {
+            return Ok(None);
+        }
+        let workspace: PortableWorkspaceV1 = serde_json::from_value(json).map_err(|error| {
+            CliError::coded(
+                "invalid_workspace",
+                format!("invalid .mantis workspace: {error}"),
+                json!({"path": path}),
+            )
+        })?;
+        workspace.validate().map_err(|error| {
+            CliError::coded(
+                "invalid_workspace",
+                format!("invalid .mantis workspace: {error}"),
+                json!({"path": path}),
+            )
+        })?;
+        let mut graph = workspace.chain.replay(None).map_err(|error| {
+            CliError::coded(
+                "invalid_workspace",
+                format!("cannot replay workspace chain: {error}"),
+                json!({"path": path}),
+            )
+        })?;
+        graph
+            .apply_all(&workspace.pending)
+            .map_err(|(index, error)| {
+                CliError::coded(
+                    "invalid_workspace_pending",
+                    format!("workspace pending operation {index} cannot be replayed: {error}"),
+                    json!({"path": path, "op": index}),
+                )
+            })?;
+        Ok(Some(Self::Workspace(Box::new(workspace))))
     }
 
     pub(crate) fn chain(&self) -> &Chain {

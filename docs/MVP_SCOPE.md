@@ -22,7 +22,8 @@
 `diff`의 실행 경로는 다음과 같습니다.
 
 ```text
-chain JSON
+chain JSON 또는 .mantis 작업 파일
+  -> 작업 파일인 경우 형식과 미커밋 연산의 재생 가능성을 검증한 뒤 서명 이력만 추출
   -> 전체 해시 링크·서명·GraphOp 리플레이 검증
   -> from/to 블록까지 각각 리플레이
   -> 두 Graph 스냅샷의 노드·연결·파라미터·레이아웃 순변화 산출
@@ -70,11 +71,13 @@ cargo test --locked --workspace
 
 1. 여기서 “Grasshopper 정의”는 **Mantis의 GH-style `Graph`**를 뜻합니다.
    네이티브 앱은 기본 GHX importer와 선택형 호환팩의 `.gh`·`.3dm`·STEP
-   가져오기를 제공합니다. `diff`의 입력은 Mantis chain JSON이며 가져온 결과도
+   가져오기를 제공합니다. `diff`는 Mantis chain JSON과 GUI에서 저장한
+   `.mantis` 작업 파일을 읽습니다. 가져온 결과도
    커밋 후 비교할 수 있습니다. 원본 CAD 파일을 직접 비교하지 않습니다. 지원 범위는
    [`INTEROP.md`](INTEROP.md)를 따릅니다.
 2. revision은 하나의 검증된 Mantis 체인 안의 committed block 인덱스입니다.
-   genesis는 0이며 pending/undo 작업 상태는 비교하지 않습니다.
+   genesis는 0이며 미커밋 편집, 복구 목록, 실행 취소 상태는 비교하지 않습니다.
+   작업 파일의 미커밋 연산을 재생할 수 없으면 오류를 반환합니다. 입력 파일은 수정하지 않습니다.
 3. 권위 있는 변경 기록은 `GraphOp`입니다. 기본 컴포넌트의 형상 출력은
    파생 값이며, 가져온 CAD 원본·미리보기와 외부 B-rep 결과는 예외로
    노드 파라미터에 기록되어 커밋 후 서명 범위에 포함됩니다. 비교 보고서의

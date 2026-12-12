@@ -1,5 +1,6 @@
 use mantis_chain::{Chain, Identity};
 use mantis_graph::{GraphOp, NodeId, ParamValue};
+use mantis_protocol::{PortableWorkspaceV1, PORTABLE_WORKSPACE_VERSION};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -26,12 +27,42 @@ fn run_diff_for_path(path: &Path, extra_args: &[&str]) -> Output {
         .expect("mantis-cli should launch")
 }
 
-struct HiddenMeshFixture {
+fn example_workspace() -> PortableWorkspaceV1 {
+    PortableWorkspaceV1 {
+        format_version: PORTABLE_WORKSPACE_VERSION,
+        id: "tower".into(),
+        name: "Tower with unsigned edits".into(),
+        updated_ms: 1234,
+        chain: Chain::from_json(&std::fs::read_to_string(example_chain()).unwrap()).unwrap(),
+        pending: vec![GraphOp::SetParam {
+            id: NodeId(2_u128 << 96),
+            key: "value".into(),
+            value: ParamValue::Number(18.0),
+        }],
+        // Recovery operations can refer to nodes absent from the signed history.
+        recovery_ops: vec![GraphOp::RemoveNode { id: NodeId(99) }],
+        remote: None,
+    }
+}
+
+struct DiffFixture {
     path: PathBuf,
 }
 
-impl HiddenMeshFixture {
-    fn new() -> Self {
+impl DiffFixture {
+    fn write(name: &str, bytes: &[u8]) -> Self {
+        let path =
+            std::env::temp_dir().join(format!("mantis-cli-diff-{}-{name}", std::process::id()));
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        file.write_all(bytes).unwrap();
+        Self { path }
+    }
+
+    fn hidden_mesh() -> Self {
         let author = Identity::generate("hidden-mesh-test");
         let mut chain = Chain::new();
         chain
@@ -79,39 +110,99 @@ impl HiddenMeshFixture {
                 2,
             )
             .unwrap();
-        let path = std::env::temp_dir().join(format!(
-            "mantis-cli-diff-hidden-mesh-{}.json",
-            std::process::id()
-        ));
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .unwrap();
-        file.write_all(chain.to_json().as_bytes()).unwrap();
-        Self { path }
+        Self::write("hidden-mesh.json", chain.to_json().as_bytes())
     }
 }
 
-impl Drop for HiddenMeshFixture {
+impl Drop for DiffFixture {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
     }
 }
 
 #[test]
+fn workspace_reports_match_signed_chain_and_preserve_unsigned_edits() {
+    let bytes = serde_json::to_vec_pretty(&example_workspace()).unwrap();
+    let fixture = DiffFixture::write("tower.mantis", &bytes);
+    for args in [
+        &[][..],
+        &["--json"][..],
+        &[
+            "--from",
+            "0",
+            "--to",
+            "2",
+            "--geometry-scope",
+            "all",
+            "--json",
+        ][..],
+    ] {
+        let expected = run_diff(args);
+        let actual = run_diff_for_path(&fixture.path, args);
+        assert!(expected.status.success());
+        assert!(
+            actual.status.success(),
+            "{}",
+            String::from_utf8_lossy(&actual.stderr)
+        );
+        assert_eq!(actual.stdout, expected.stdout);
+        assert_eq!(actual.stderr, expected.stderr);
+    }
+    assert_eq!(std::fs::read(&fixture.path).unwrap(), bytes);
+}
+
+#[test]
+fn invalid_workspaces_cannot_fall_back_to_a_valid_top_level_chain() {
+    let workspace = serde_json::to_value(example_workspace()).unwrap();
+    for (pointer, value, code) in [
+        ("/format_version", serde_json::json!(0), "invalid_workspace"),
+        (
+            "/chain/blocks/1/sig",
+            serde_json::json!("00"),
+            "invalid_workspace",
+        ),
+        (
+            "/pending/0/id",
+            serde_json::json!(NodeId(99)),
+            "invalid_workspace_pending",
+        ),
+        ("/chain", serde_json::Value::Null, "invalid_workspace"),
+    ] {
+        let mut invalid = workspace.clone();
+        invalid["blocks"] = workspace["chain"]["blocks"].clone();
+        *invalid.pointer_mut(pointer).unwrap() = value;
+        let bytes = serde_json::to_vec(&invalid).unwrap();
+        let fixture = DiffFixture::write("invalid.mantis", &bytes);
+        let output = run_diff_for_path(&fixture.path, &["--json", "--json-errors"]);
+        assert_eq!(output.status.code(), Some(1), "{pointer}");
+        assert!(output.stdout.is_empty());
+        let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(error["error"]["code"], code, "{pointer}");
+        assert_eq!(
+            error["error"]["context"]["path"],
+            fixture.path.to_str().unwrap()
+        );
+        assert_eq!(std::fs::read(&fixture.path).unwrap(), bytes);
+    }
+}
+
+#[test]
 fn input_byte_limit_accepts_exact_boundary_and_rejects_one_more_byte() {
+    check_input_byte_limit("limit.json", &std::fs::read(example_chain()).unwrap());
+    check_input_byte_limit(
+        "limit.mantis",
+        &serde_json::to_vec(&example_workspace()).unwrap(),
+    );
+}
+
+fn check_input_byte_limit(name: &str, bytes: &[u8]) {
     // Exercise the documented production limit through the real CLI process.
     const MAX_INPUT_BYTES: u64 = 32 * 1024 * 1024;
-    let path = std::env::temp_dir().join(format!(
-        "mantis-cli-diff-byte-limit-{}.json",
-        std::process::id()
-    ));
-    let fixture = std::fs::read(example_chain()).unwrap();
-    let mut file = std::fs::File::create(&path).unwrap();
-    file.write_all(&fixture).unwrap();
+    let fixture = DiffFixture::write(name, bytes);
+    let path = &fixture.path;
+    let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
     std::io::copy(
-        &mut std::io::repeat(b' ').take(MAX_INPUT_BYTES - fixture.len() as u64),
+        &mut std::io::repeat(b' ').take(MAX_INPUT_BYTES - bytes.len() as u64),
         &mut file,
     )
     .unwrap();
@@ -120,7 +211,7 @@ fn input_byte_limit_accepts_exact_boundary_and_rejects_one_more_byte() {
     for extra_args in [&[][..], &["--json"][..]] {
         let expected = run_diff(extra_args);
         assert!(expected.status.success());
-        let at_limit = run_diff_for_path(&path, extra_args);
+        let at_limit = run_diff_for_path(path, extra_args);
         assert!(
             at_limit.status.success(),
             "stderr: {}",
@@ -130,14 +221,10 @@ fn input_byte_limit_accepts_exact_boundary_and_rejects_one_more_byte() {
         assert_eq!(at_limit.stderr, expected.stderr);
     }
 
-    let mut file = std::fs::OpenOptions::new()
-        .append(true)
-        .open(&path)
-        .unwrap();
+    let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
     file.write_all(b" ").unwrap();
     drop(file);
-    let oversized = run_diff_for_path(&path, &["--json"]);
-    std::fs::remove_file(&path).unwrap();
+    let oversized = run_diff_for_path(path, &["--json"]);
     assert_eq!(oversized.status.code(), Some(1));
     assert!(oversized.stdout.is_empty());
     let stderr = String::from_utf8(oversized.stderr).unwrap();
@@ -241,7 +328,7 @@ fn default_and_explicit_preview_scope_have_identical_output() {
 
 #[test]
 fn all_scope_detects_hidden_mesh_changes_without_mutating_signed_input() {
-    let fixture = HiddenMeshFixture::new();
+    let fixture = DiffFixture::hidden_mesh();
     let before = std::fs::read(&fixture.path).unwrap();
     let signed_chain = Chain::from_json(std::str::from_utf8(&before).unwrap()).unwrap();
 

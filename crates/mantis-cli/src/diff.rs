@@ -1,14 +1,15 @@
 //! `diff` subcommand: compare committed graph state and currently-derived
 //! geometry without making either snapshot part of the chain.
 
-use crate::CliError;
-use mantis_chain::Chain;
+use crate::{document::DocumentFile, CliError};
+use mantis_chain::{Chain, ChainError};
 use mantis_history::{
     compare_revisions_with_scope, ChangeClassification, GeometryDiffStatus, GeometryScope,
     HistoryDiff, RevisionGeometry,
 };
 use std::fmt::Write as _;
 use std::io::Read;
+use std::path::Path;
 
 const DIFF_USAGE: &str =
     "usage: mantis-cli diff FILE [--from N] [--to N] [--geometry-scope preview|all] [--json]";
@@ -74,12 +75,19 @@ fn read_diff_chain(reader: impl Read, path: &str, max_bytes: usize) -> Result<Ch
     }
     let text = std::str::from_utf8(&bytes)
         .map_err(|error| CliError::runtime(format!("cannot read {path}: {error}")))?;
-    Chain::from_json(text).map_err(|error| {
+    let invalid_chain = |error: ChainError| {
         CliError::runtime(format!(
             "invalid chain in {path}: [{}] {error}",
             error.code()
         ))
-    })
+    };
+    let json = serde_json::from_str(text)
+        .map_err(|error| invalid_chain(ChainError::Json(error.to_string())))?;
+    if let Some(workspace) = DocumentFile::decode_workspace(Path::new(path), json)? {
+        // Validate the full workspace, but only signed history defines revisions.
+        return Ok(workspace.into_chain());
+    }
+    Chain::from_json(text).map_err(invalid_chain)
 }
 
 fn parse_args(args: &[String]) -> Result<DiffArgs, CliError> {

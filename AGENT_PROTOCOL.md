@@ -8,6 +8,26 @@ batch, and seals the accepted operations into the signed history.
 The protocol is deliberately file- and JSON-first so it works from any agent
 runtime without linking Rust code.
 
+## Try a signed edit
+
+From the repository root, run the [scripted agent](crates/mantis-cli/tests/agent_history.rs)
+against a temporary copy of the [tower example](examples/demo-chain.json).
+It uses the CLI directly and requires no AI service or API key.
+
+```bash
+cargo test --locked -p mantis-cli --test agent_history -- --nocapture
+```
+
+The agent finds the slider named `levels` with `graph --json` and proposes one
+`SetParam` operation, changing 12 to 18. It passes the observed head and state
+hashes to both calls to `apply`. The same temporary key, message and timestamp
+let it check that the dry run predicts the signed block exactly.
+
+The test verifies the signature and audit checkpoint, then runs
+`diff taller.mantis --from 2 --to 3 --json`. Look for `geometry_changed`
+and a change from 704 to 1,088 triangles. The test removes the temporary
+workspace and signing key when it finishes.
+
 ## Safe edit loop
 
 ```bash
@@ -192,8 +212,11 @@ acknowledged progress and stops without automatically retrying. Inspect the
 remote state before retrying an uncertain result. These CLI files contain the
 committed chain. GUI `.mantis` workspace exports additionally preserve pending
 and recovery work. `graph` and `apply` also accept these workspace files:
-graph observations include pending edits, while `verify`/`diff` inspect the
-committed history. Applying to a workspace with pending edits requires
+graph observations include pending edits. Both `verify` and `diff` validate
+the workspace, including replaying pending edits. The comparison uses only
+committed revisions and leaves pending edits and recovery operations intact.
+The `diff` input limit is 32 MiB for the entire file, including whitespace.
+Applying to a workspace with pending edits requires
 `--commit-pending`, explicitly signing those edits together with the new batch;
 without it, `pending_work_requires_commit` leaves the file unchanged. Recovery
 operations and workspace metadata are preserved. GUI Open also accepts a bare

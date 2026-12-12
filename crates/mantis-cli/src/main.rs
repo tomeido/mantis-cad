@@ -48,6 +48,7 @@ USAGE:
   mantis-cli diff FILE [--from N] [--to N] [--json]
                     [--geometry-scope preview|all]
                                                compare committed definition + geometry
+                                               in a chain or .mantis workspace (32 MiB max)
   mantis-cli audit FILE                         verified provenance + head checkpoint JSON
   mantis-cli inspect FILE                      list blocks (idx, author, ops, bytes)
   mantis-cli verify FILE                       validate chain, print OK or the error
