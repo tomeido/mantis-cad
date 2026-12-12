@@ -13,6 +13,10 @@ import zipfile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 MANIFEST = HERE / "manifest.yml"
+# Some headless Yak builds cannot invoke GH_AssemblyInfo. Keep the
+# restore ID in the manifest and verify that it matches the actual GHA.
+LIBRARY_ID = re.search(r'const string LibraryId = "([0-9a-f-]+)"',
+                       (HERE / "dotnet/Grasshopper/CaptureComponent.cs").read_text(encoding="utf-8"))[1]
 VERSION = re.search(r"^version: (\S+)$", MANIFEST.read_text(), re.M)[1]
 SAMPLES = ("facade.3dm", "facade.gh", "facade.mantis", "lamp.3dm",
            "lamp-320.3dm", "lamp.mantis", "tower.mantis")
@@ -57,7 +61,12 @@ def build(args):
         for name, source in files.items():
             target = stage / name
             target.parent.mkdir(parents=True, exist_ok=True)
-            if name in ("README.md", "ko.md", "INSTALL.md"):
+            if name == "manifest.yml":
+                manifest = source.read_text(encoding="utf-8")
+                if args.tag:
+                    manifest = manifest.replace("/blob/main/", f"/blob/{args.tag}/")
+                target.write_text(manifest, encoding="utf-8", newline="\n")
+            elif name in ("README.md", "ko.md", "INSTALL.md"):
                 text = source.read_text(encoding="utf-8")
                 for old, new in [("../../examples/review/", "samples/"),
                                  ("../RHINO_REVIEW.md", "INSTALL.md"),
@@ -71,7 +80,7 @@ def build(args):
                 with target.open("rb") as binary:
                     if binary.read(2) != b"MZ":
                         raise ValueError(f"Expected a Windows PE file in {name}")
-        subprocess.run([args.yak, "build", "--platform", "win"], cwd=stage, check=True)
+        subprocess.run([args.yak, "--debug", "build", "--platform", "win"], cwd=stage, check=True)
         archive, = stage.glob("*.yak")
         if archive.name.lower() != package.name.lower():
             raise ValueError(f"Unexpected Yak distribution: {archive.name}")
@@ -82,8 +91,12 @@ def build(args):
             for name in files:
                 if name != "manifest.yml" and yak.read(name) != (stage / name).read_bytes():
                     raise ValueError(f"Packaged file differs from build input: {name}")
-            if VERSION.encode() not in yak.read("manifest.yml"):
+            manifest = yak.read("manifest.yml").decode("utf-8-sig")
+            if f"version: {VERSION}" not in manifest.splitlines():
                 raise ValueError("Yak manifest has the wrong version")
+            if (re.findall(r"guid:([0-9a-f-]+)", manifest.lower()) != [LIBRARY_ID]
+                    or LIBRARY_ID.encode() not in yak.read("MantisCADCapture.gha")):
+                raise ValueError("Expected one Grasshopper restore ID matching the library")
         shutil.copyfile(archive, package)
         with zipfile.ZipFile(kit, "w", compression=zipfile.ZIP_DEFLATED) as starter:
             for name in files:

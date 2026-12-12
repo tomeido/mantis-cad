@@ -41,6 +41,8 @@ def bundle(bindings, destination):
     }}
     </script>"""
     html = (APP / 'index.html').read_text(encoding='utf-8')
+    # The promotional website is independent of the single-file reader.
+    html = re.sub(r'^    <link data-trunk rel="copy-file" href="rhino/[^"]+" />\n', '', html, flags=re.M)
     html = re.sub(r'<link data-trunk rel="rust".*?/>', '', html, flags=re.S)
     html = html.replace(' nonce="{{__MANTIS_CSP_NONCE__}}"', '')
     html = html.replace('<title>MantisCAD</title>', '<title>MantisCAD Review</title>')
