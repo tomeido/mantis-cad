@@ -61,6 +61,8 @@ A manual workflow run builds artifacts. A matching `rhino-v0.1.0-beta.1` tag als
 
 ### Publish the existing GitHub asset to Yak
 
-For a public beta, keep the prerelease suffix. Run `Yak.exe login --ci` on a trusted workstation with the package owner's Rhino account. Place the output in the repository's Actions secret `YAK_TOKEN`. Keep the token out of source, logs and issues. From the main branch run **Publish a verified Rhino release to Yak** with the published tag. The job checks the GitHub digest and SHA256SUMS, uploads those exact bytes, and then searches the public index. Yak versions cannot be overwritten. If a search is delayed after a successful push, check `Yak.exe search --all --prerelease MantisCAD-Review` before trying another upload.
+1. In [Verify or publish a Rhino release to Yak](https://github.com/tomeido/mantis-cad/actions/workflows/rhino-yak.yml), enter the existing GitHub release tag and leave **Publish** unchecked. The Windows job checks the asset digest from the GitHub API and SHA256SUMS, then installs, lists and uninstalls the public .yak using the McNeel CLI. This does not exercise Rhino's UI or register the package.
+2. For publication, keep the prerelease suffix on a beta. Run `Yak.exe login --ci` on a trusted workstation with the package owner's Rhino account. Place the output in the repository's Actions secret `YAK_TOKEN`. Keep the token out of source, logs and issues.
+3. Run the workflow on `main` with the same tag and **Publish** checked. After validation it uploads the verified bytes and checks the public index. Yak versions cannot be overwritten. If search is delayed after a successful push, check `Yak.exe search --all --prerelease MantisCAD-Review` before attempting another upload.
 
 See [McNeel's publishing guide](https://developer.rhino3d.com/en/guides/yak/pushing-a-package-to-the-server/) and [CI authentication](https://discourse.mcneel.com/t/yak-on-a-ci-server/130129/2).
