@@ -557,7 +557,7 @@ pub(super) fn closest(
                 .windows(2)
                 .filter_map(|pair| {
                     let [a, b] = clipping::clip_segment(clipping, pair[0], pair[1])?;
-                    let [a, b] = clip_segment_depth(a, b, project.eye, project.forward)?;
+                    let [a, b] = clip_segment_depth(a, b, project)?;
                     let start = project.point(a)?;
                     let edge = project.point(b)? - start;
                     let t = screen_segment_fraction(pointer, start, edge);

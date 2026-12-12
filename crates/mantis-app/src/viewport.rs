@@ -127,6 +127,7 @@ const AXIS_Y: [f32; 4] = [0.325, 0.769, 0.329, 1.0];
 const AXIS_Z: [f32; 4] = [0.271, 0.463, 0.910, 1.0];
 
 const FOVY: f64 = 45.0 * std::f64::consts::PI / 180.0;
+pub const CAMERA_DISTANCE_RANGE: std::ops::RangeInclusive<f64> = 0.05..=100_000_000.0;
 const ZNEAR: f64 = 0.05;
 const ZFAR: f64 = 500.0;
 /// Segments used to tessellate nonlinear preview curves.
@@ -317,7 +318,7 @@ impl Camera {
                 * if self.view.is_perspective() {
                     self.distance
                 } else {
-                    ZFAR * 0.5
+                    self.depth_range().1 * 0.5
                 }
     }
 
@@ -366,7 +367,7 @@ impl Camera {
                     ..basis
                 },
                 focus: self.distance,
-                near: ZNEAR,
+                near: self.depth_range().0,
             })
         } else {
             DrawingView::Parallel(basis)
@@ -400,7 +401,8 @@ impl Camera {
 
     /// Exponential dolly from scroll.
     pub fn dolly(&mut self, scroll: f64) {
-        self.distance = (self.distance * (-scroll * 0.0015).exp()).clamp(0.05, 400.0);
+        self.distance = (self.distance * (-scroll * 0.0015).exp())
+            .clamp(*CAMERA_DISTANCE_RANGE.start(), *CAMERA_DISTANCE_RANGE.end());
     }
 
     fn zoom_to_window(&mut self, viewport: egui::Rect, window: egui::Rect) {
@@ -415,7 +417,8 @@ impl Camera {
             -f64::from(delta.y),
             f64::from(viewport.height()),
         );
-        self.distance = (self.distance * f64::from(fraction)).clamp(0.05, 400.0);
+        self.distance = (self.distance * f64::from(fraction))
+            .clamp(*CAMERA_DISTANCE_RANGE.start(), *CAMERA_DISTANCE_RANGE.end());
     }
 
     /// Frame the given bounding box (no-op target reset if empty).
@@ -428,21 +431,28 @@ impl Camera {
         self.target = bbox.center();
         let radius = (bbox.diagonal() * 0.5).max(0.001);
         let half_fov = ((FOVY * 0.5).tan() * aspect.clamp(0.05, 1.0)).atan();
-        self.distance = (radius / half_fov.sin() * 1.15).clamp(0.1, 380.0);
+        self.distance = (radius / half_fov.sin() * 1.15).clamp(0.1, *CAMERA_DISTANCE_RANGE.end());
+    }
+
+    // Expand the same depth interval for rendering, snapping and picking millimeter models.
+    fn depth_range(&self) -> (f64, f64) {
+        let scale = (self.distance / 400.0).max(1.0);
+        (ZNEAR * scale, (self.distance * 2.0).max(ZFAR))
     }
 
     /// Combined projection * view matrix for the given aspect ratio.
     pub fn view_proj(&self, aspect: f64) -> Mat4 {
+        let (near, far) = self.depth_range();
         let projection = if self.view.is_perspective() {
-            perspective(FOVY, aspect, ZNEAR, ZFAR)
+            perspective(FOVY, aspect, near, far)
         } else {
             let height = self.half_height();
             let width = height * aspect.max(1e-9);
             Mat4([
                 [width.recip(), 0.0, 0.0, 0.0],
                 [0.0, height.recip(), 0.0, 0.0],
-                [0.0, 0.0, -2.0 / (ZFAR - ZNEAR), 0.0],
-                [0.0, 0.0, -(ZFAR + ZNEAR) / (ZFAR - ZNEAR), 1.0],
+                [0.0, 0.0, -2.0 / (far - near), 0.0],
+                [0.0, 0.0, -(far + near) / (far - near), 1.0],
             ])
         };
         projection * look_at(self.eye(), self.target, self.up())
@@ -508,6 +518,8 @@ fn selection_bounds(items: &[SceneItem], selection: &BTreeSet<NodeId>) -> BBox {
 }
 
 struct ViewportProjection {
+    near: f64,
+    far: f64,
     rect: egui::Rect,
     eye: Vec3,
     forward: Vec3,
@@ -519,7 +531,10 @@ struct ViewportProjection {
 
 impl ViewportProjection {
     fn new(camera: &Camera, rect: egui::Rect) -> Self {
+        let (near, far) = camera.depth_range();
         Self {
+            near,
+            far,
             rect,
             eye: camera.eye(),
             forward: camera.forward(),
@@ -551,7 +566,7 @@ impl ViewportProjection {
     fn view_coordinates(&self, point: Vec3) -> Option<[f64; 2]> {
         let delta = point - self.eye;
         let depth = self.depth(point);
-        if !point.is_finite() || !(ZNEAR - 1e-9..=ZFAR + 1e-9).contains(&depth) {
+        if !point.is_finite() || !(self.near - 1e-9..=self.far + 1e-9).contains(&depth) {
             return None;
         }
         let half_height = if self.perspective {
@@ -572,6 +587,63 @@ impl ViewportProjection {
             self.rect.center().y - y as f32 * self.rect.height() * 0.5,
         ))
     }
+
+    fn baseline_point(&self, pointer: egui::Pos2, endpoints: &[Vec3]) -> Option<(Vec3, bool)> {
+        if !self.rect.contains(pointer) {
+            return None;
+        }
+        let (origin, ray) = self.ray(pointer);
+        let mut best = None;
+        let mut best_distance = 8.0;
+        for &point in endpoints {
+            if let Some(pixel) = self.point(point) {
+                let distance = pixel.distance(pointer);
+                if distance < best_distance {
+                    best_distance = distance;
+                    best = Some(point);
+                }
+            }
+        }
+        if let Some(point) = best {
+            return Some((point, true));
+        }
+        if ray.z.abs() <= 1e-10 {
+            return None;
+        }
+        let distance = -origin.z / ray.z;
+        if distance <= 0.0 {
+            return None;
+        }
+        let world = origin + ray * distance;
+        let point = Vec3::new(world.x, world.y, 0.0);
+        self.point(point)?;
+        Some((point, false))
+    }
+}
+
+/// The viewport caches these targets only while picking a baseline.
+fn ground_endpoints(scene: &[SceneItem]) -> Vec<Vec3> {
+    let mut points = Vec::new();
+    let mut add = |p: Vec3| {
+        if p.is_finite() && p.z.abs() <= 1e-8 {
+            points.push(Vec3::new(p.x, p.y, 0.0));
+        }
+    };
+    for item in scene.iter().filter(|item| !item.locked) {
+        match &item.geom {
+            SceneGeom::Point(point) => add(*point),
+            SceneGeom::Curve(curve) => match curve.as_ref() {
+                Curve::Polyline { points, .. } => points.iter().copied().for_each(&mut add),
+                curve if !curve.is_closed() => {
+                    add(curve.point_at(0.0));
+                    add(curve.point_at(1.0));
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    points
 }
 
 fn viewport_curve_points(curve: &Curve) -> Vec<Vec3> {
@@ -613,7 +685,7 @@ fn pick_clipped_scene(
     let mut hit = |point: Vec3, node: NodeId| {
         let depth = (point - eye).dot(forward);
         let distance = (point - eye).dot(direction);
-        if (ZNEAR..=ZFAR).contains(&depth)
+        if (project.near..=project.far).contains(&depth)
             && distance.is_finite()
             && clipping::includes_point(clipping, point)
             && nearest.is_none_or(|(best, _)| distance < best - 1e-8)
@@ -707,7 +779,7 @@ fn pick_mesh_face(
         .filter_map(|(node, triangle @ [a, b, c])| {
             let distance = triangle_hit(origin, direction, a, b, c)?;
             let point = origin + direction * distance;
-            ((ZNEAR..=ZFAR).contains(&project.depth(point))
+            ((project.near..=project.far).contains(&project.depth(point))
                 && clipping::includes_point(clipping, point))
             .then_some((distance, node, triangle))
         })
@@ -736,7 +808,7 @@ fn screen_segment_hit(
     end: Vec3,
     tolerance: f32,
 ) -> Option<Vec3> {
-    let [start, end] = clip_segment_depth(start, end, project.eye, project.forward)?;
+    let [start, end] = clip_segment_depth(start, end, project)?;
     let a = project.point(start)?;
     let b = project.point(end)?;
     let edge = b - a;
@@ -765,18 +837,18 @@ fn screen_segment_fraction(pointer: egui::Pos2, start: egui::Pos2, edge: egui::V
     }
 }
 
-fn clip_segment_depth(a: Vec3, b: Vec3, eye: Vec3, forward: Vec3) -> Option<[Vec3; 2]> {
+fn clip_segment_depth(a: Vec3, b: Vec3, project: &ViewportProjection) -> Option<[Vec3; 2]> {
     if !a.is_finite() || !b.is_finite() {
         return None;
     }
-    let da = (a - eye).dot(forward);
-    let db = (b - eye).dot(forward);
+    let da = project.depth(a);
+    let db = project.depth(b);
     let delta = db - da;
     if delta.abs() < 1e-12 {
-        return (ZNEAR..=ZFAR).contains(&da).then_some([a, b]);
+        return (project.near..=project.far).contains(&da).then_some([a, b]);
     }
-    let near = (ZNEAR - da) / delta;
-    let far = (ZFAR - da) / delta;
+    let near = (project.near - da) / delta;
+    let far = (project.far - da) / delta;
     let start = near.min(far).max(0.0);
     let end = near.max(far).min(1.0);
     (start <= end).then_some([a + (b - a) * start, a + (b - a) * end])
@@ -805,6 +877,7 @@ fn triangle_hit(origin: Vec3, direction: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Opt
 }
 
 pub enum ViewportEvent {
+    FacadePoint(Vec3),
     OpenTower,
     Select {
         node: Option<NodeId>,
@@ -1620,6 +1693,7 @@ pub struct ViewportPanel {
     pinching: bool,
     scene: Vec<SceneItem>,
     clipping: Clipping,
+    ground_endpoints: Option<Vec<Vec3>>,
 }
 
 impl ViewportPanel {
@@ -1657,6 +1731,7 @@ impl ViewportPanel {
             pinching: false,
             scene: Vec::new(),
             clipping: Clipping::default(),
+            ground_endpoints: None,
         }
     }
 
@@ -1664,6 +1739,7 @@ impl ViewportPanel {
     /// the scene actually changed).
     pub fn rebuild_scene(&mut self, doc: &Document, selection: &BTreeSet<NodeId>) {
         let graph = doc.display_graph();
+        self.ground_endpoints = None;
         let items = collect_scene(graph, &doc.last_eval, &self.object_visibility);
         self.clipping = Clipping::collect(graph, &doc.last_eval, &self.object_visibility);
         self.drawing
@@ -2164,7 +2240,8 @@ impl ViewportPanel {
                 .ok_or("Zoom factor must be a finite, positive number.")
         };
         let apply_factor = |camera: &mut Camera, value: f64| {
-            camera.distance = (camera.distance / value).clamp(0.05, 400.0);
+            camera.distance = (camera.distance / value)
+                .clamp(*CAMERA_DISTANCE_RANGE.start(), *CAMERA_DISTANCE_RANGE.end());
         };
         let mode = options
             .first()
@@ -2338,7 +2415,8 @@ impl ViewportPanel {
         if let Some(touch) = gesture {
             let zoom = f64::from(touch.zoom_delta);
             if zoom.is_finite() && zoom > 0.0 {
-                self.camera.distance = (self.camera.distance / zoom).clamp(0.05, 400.0);
+                self.camera.distance = (self.camera.distance / zoom)
+                    .clamp(*CAMERA_DISTANCE_RANGE.start(), *CAMERA_DISTANCE_RANGE.end());
             }
             let delta = touch.translation_delta;
             if delta.is_finite() {
@@ -2359,6 +2437,7 @@ impl ViewportPanel {
         graph: &Graph,
         selection: &BTreeSet<NodeId>,
         editable: bool,
+        draft: Option<&crate::facade_panel::FacadeDraft>,
     ) -> Option<ViewportEvent> {
         let bounds = ui.available_rect_before_wrap();
         if !bounds.is_finite() || !bounds.is_positive() {
@@ -2722,6 +2801,18 @@ impl ViewportPanel {
         };
         let project = ViewportProjection::new(&self.camera, rect);
         let painter = ui.painter_at(rect);
+        let baseline = draft.and_then(|draft| draft.baseline());
+        let cursor_point = if baseline.is_some() {
+            let endpoints = self
+                .ground_endpoints
+                .get_or_insert_with(|| ground_endpoints(&self.scene));
+            response
+                .hover_pos()
+                .and_then(|pointer| project.baseline_point(pointer, endpoints))
+        } else {
+            self.ground_endpoints = None;
+            None
+        };
         let pick_object = |pointer| {
             self.clipping
                 .pick(&project, pointer)
@@ -2740,10 +2831,14 @@ impl ViewportPanel {
                 })
         };
         let drawing = self.drawing.tool != Tool::Select;
-        let (moving_control, control_edit) =
-            self.control_grips
-                .interact(ui, &response, &project, editable && !navigating);
+        let (moving_control, control_edit) = self.control_grips.interact(
+            ui,
+            &response,
+            &project,
+            editable && !navigating && baseline.is_none(),
+        );
         let transform_frame = (editable
+            && baseline.is_none()
             && !navigating
             && !zooming
             && face_selection.is_none()
@@ -2788,7 +2883,9 @@ impl ViewportPanel {
         let free_pointer = !navigating && !zooming && !transforming && !moving_control;
         if free_pointer && event.is_none() && response.clicked_by(egui::PointerButton::Primary) {
             if let Some(pointer) = response.interact_pointer_pos() {
-                if let Some(selected) = face_selection {
+                if baseline.is_some() {
+                    event = cursor_point.map(|(point, _)| ViewportEvent::FacadePoint(point));
+                } else if let Some(selected) = face_selection {
                     let chosen =
                         pick_mesh_face(&self.scene, &project, pointer, &self.clipping.planes)
                             .filter(|(node, _)| *node == selected)
@@ -2863,7 +2960,11 @@ impl ViewportPanel {
             }
             let fit_key = ui.input(|i| i.key_pressed(egui::Key::F))
                 && ui.ctx().memory(|m| m.focused().is_none());
-            if (!drawing && face_selection.is_none() && !picking_layer && response.double_clicked())
+            if (baseline.is_none()
+                && !drawing
+                && face_selection.is_none()
+                && !picking_layer
+                && response.double_clicked())
                 || fit_key
             {
                 self.fit_visible_model();
@@ -2922,7 +3023,33 @@ impl ViewportPanel {
         ui.painter().add(callback);
 
         // --- overlay text ---------------------------------------------------
-        if graph.nodes.is_empty() {
+        if let Some(points) = baseline {
+            if let Some((point, snapped)) = cursor_point {
+                if let Some(screen) = project.point(point) {
+                    let color = egui::Color32::from_rgb(241, 184, 80);
+                    if let Some(start) = points.first().and_then(|&p| project.point(p)) {
+                        painter.line_segment([start, screen], (1.5, color));
+                    }
+                    painter.circle_stroke(screen, if snapped { 6.0 } else { 3.0 }, (1.5, color));
+                    if snapped {
+                        painter.text(
+                            screen + egui::vec2(9.0, -6.0),
+                            egui::Align2::LEFT_BOTTOM,
+                            "Endpoint",
+                            egui::FontId::proportional(12.0),
+                            color,
+                        );
+                    }
+                }
+            }
+        } else if let Some(draft) = draft {
+            let stroke = (1.0, egui::Color32::from_rgb(241, 184, 80));
+            for (a, b) in draft.preview_lines() {
+                if let (Some(a), Some(b)) = (project.point(a), project.point(b)) {
+                    painter.line_segment([a, b], stroke);
+                }
+            }
+        } else if graph.nodes.is_empty() {
             if editable
                 && !drawing
                 && !zooming
@@ -3676,7 +3803,7 @@ mod tests {
             egui::CentralPanel::default()
                 .frame(egui::Frame::default())
                 .show(ctx, |ui| {
-                    event = panel.ui(ui, &Graph::new(), &BTreeSet::new(), true);
+                    event = panel.ui(ui, &Graph::new(), &BTreeSet::new(), true, None);
                 });
         });
         let rect = output.shapes.iter().find_map(|shape| match &shape.shape {
@@ -4567,6 +4694,165 @@ mod tests {
     }
 
     // -- scene collection --------------------------------------------------
+
+    #[test]
+    fn facade_fit_keeps_large_models_visible_and_pickable_in_a_narrow_view() {
+        let rect = egui::Rect::from_min_size(egui::pos2(50.0, 12.0), egui::vec2(400.0, 800.0));
+        let bbox = BBox::from_points(&[
+            Vec3::new(-5000.0, 120.0, 0.0),
+            Vec3::new(15000.0, 320.0, 6000.0),
+        ]);
+        let mut cam = Camera::default();
+        cam.zoom_to_fit(&bbox, rect.aspect_ratio().into());
+        assert!(cam.distance > 10000.0);
+        let view = ViewportProjection::new(&cam, rect);
+        let center = view.point(cam.target).unwrap();
+        assert!(center.distance(rect.center()) < 1e-4);
+        let mesh = Mesh {
+            positions: vec![
+                bbox.center() - cam.right() * 1000.0,
+                bbox.center() + cam.right() * 1000.0,
+                bbox.center() + cam.up() * 1200.0,
+            ],
+            normals: vec![],
+            indices: vec![[0, 1, 2]],
+        };
+        let items = [SceneItem {
+            node: nid(8),
+            locked: false,
+            geom: SceneGeom::Mesh(Arc::new(mesh)),
+        }];
+        assert_eq!(
+            pick_scene(
+                &items,
+                &cam,
+                rect,
+                center - egui::vec2(0.0, 1.0),
+                SurfaceDisplay::default()
+            ),
+            Some(nid(8))
+        );
+        let matrix = cam.view_proj(rect.aspect_ratio().into());
+        for x in [bbox.min.x, bbox.max.x] {
+            for y in [bbox.min.y, bbox.max.y] {
+                for z in [bbox.min.z, bbox.max.z] {
+                    let p = Vec3::new(x, y, z);
+                    assert!(rect.contains(view.point(p).unwrap()));
+                    let clip = matrix.transform_point(p);
+                    assert!((clip.z.abs() < 1.0) && (clip.x.abs() < 1.0) && (clip.y.abs() < 1.0));
+                }
+            }
+        }
+        let old = cam.distance;
+        cam.dolly(-10.0);
+        assert!(cam.distance > old);
+    }
+
+    #[test]
+    fn baseline_projects_to_xy_and_snaps_to_ground_endpoints_in_screen_space() {
+        let point = Vec3::new(2450.0, -975.0, 0.0);
+        let curve = Curve::Line {
+            a: point,
+            b: Vec3::new(3000.0, 0.0, 1200.0),
+        };
+        let rect = picking_camera().1;
+        let endpoints = ground_endpoints(&[SceneItem {
+            node: nid(1),
+            locked: false,
+            geom: SceneGeom::Curve(Arc::new(curve)),
+        }]);
+        assert_eq!(endpoints, [point]);
+        let cam = Camera {
+            distance: 12_000.0,
+            ..Camera::default()
+        };
+        let view = ViewportProjection::new(&cam, rect);
+        let screen = view.point(point).unwrap();
+        assert_eq!(
+            view.baseline_point(screen + egui::vec2(5.0, 2.0), &endpoints),
+            Some((point, true))
+        );
+        let (ground, snapped) = view.baseline_point(screen, &[]).unwrap();
+        assert!(!snapped && ground.distance(point) < 0.01 && ground.z == 0.0);
+        assert!(
+            !view
+                .baseline_point(screen + egui::vec2(10.0, 0.0), &endpoints)
+                .unwrap()
+                .1
+        );
+        let horizontal = ViewportProjection::new(&picking_camera().0, rect);
+        assert!(horizontal.baseline_point(rect.center(), &[]).is_none());
+        assert!(view
+            .baseline_point(rect.min - egui::vec2(5.0, 0.0), &endpoints)
+            .is_none());
+    }
+
+    #[test]
+    fn viewport_clicks_collect_baseline_points_then_resume_selection() {
+        use egui::{Event, Modifiers, PointerButton};
+
+        let ctx = egui::Context::default();
+        let mut viewport = ViewportPanel::new();
+        let mut time = 0.0;
+        let mut frame = |draft: Option<&crate::facade_panel::FacadeDraft>, events: Vec<Event>| {
+            time += 0.5;
+            let input = egui::RawInput {
+                time: Some(time),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut action = None;
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    action = viewport.ui(ui, &Graph::new(), &BTreeSet::new(), true, draft)
+                });
+            });
+            action
+        };
+        let click = |pos| {
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ]
+        };
+        frame(None, vec![]);
+        frame(None, vec![]);
+        let mut draft = crate::facade_panel::FacadeDraft::default();
+        draft.begin_picking();
+        let Some(ViewportEvent::FacadePoint(start)) =
+            frame(Some(&draft), click(egui::pos2(350.0, 340.0)))
+        else {
+            panic!("first baseline click must pick the workplane");
+        };
+        draft.pick(start);
+        let Some(ViewportEvent::FacadePoint(end)) =
+            frame(Some(&draft), click(egui::pos2(520.0, 350.0)))
+        else {
+            panic!("second baseline click must pick the workplane");
+        };
+        draft.pick(end);
+        assert!(draft.baseline().is_none());
+        assert!(start != end && start.z == 0.0 && end.z == 0.0);
+        assert!(matches!(
+            frame(None, click(egui::pos2(410.0, 310.0))),
+            Some(ViewportEvent::Select { .. })
+        ));
+    }
 
     fn nid(n: u128) -> NodeId {
         NodeId(n)

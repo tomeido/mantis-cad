@@ -120,6 +120,21 @@ jobs:
         shell: bash
         run: python3 packaging/smoke.py dist-downloads
 
+      - name: Verify Windows installation, upgrade and removal
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          .\packaging\smoke_windows.ps1 -PackageDirectory dist-downloads |
+            Set-Content -Encoding UTF8 "$env:RUNNER_TEMP/windows-install-check.json"
+
+      - name: Upload Windows installation check
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-install-check
+          path: ${{ runner.temp }}/windows-install-check.json
+          if-no-files-found: error
+
       - name: Upload packaged release
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
