@@ -1,97 +1,36 @@
-name: Verify or publish a Rhino release to Yak
-
+name: Check Windows folder distribution of the public Rhino beta
 on:
   workflow_dispatch:
-    inputs:
-      tag:
-        description: Existing public GitHub release tag
-        type: string
-        default: rhino-v0.1.0-beta.1
-        required: true
-      publish:
-        description: Publish this release to the public Yak registry after validation
-        type: boolean
-        default: false
-        required: true
-
 permissions:
   contents: read
-
-concurrency:
-  group: mantiscad-yak-publish
-  cancel-in-progress: false
-
 jobs:
-  publish:
-    if: github.ref == 'refs/heads/main' || !inputs.publish
+  check:
     runs-on: windows-2025
-    timeout-minutes: 10
-    env:
-      RELEASE_TAG: ${{ inputs.tag }}
+    timeout-minutes: 8
     steps:
-      - name: Verify published asset and Yak executable
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Check public download and extract the beta
         run: |
-          $tag = $env:RELEASE_TAG
-          if ($tag -cnotmatch '^rhino-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$') {
-            throw 'Supply a Rhino release tag'
-          }
-          $version = $tag.Substring(7)
-          $name = "MantisCAD-Review-$version-rh8_21-win.yak"
-          # Older gh release view versions omit the asset digest.
-          $release = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$tag" | ConvertFrom-Json
-          if ($LASTEXITCODE -or $release.draft -or $release.tag_name -cne $tag) { throw 'Expected a published release' }
-          $asset = @($release.assets | Where-Object { $_.name -ceq $name })
-          if ($asset.Count -ne 1) { throw 'Missing or ambiguous Yak distribution' }
-          gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern $name --pattern SHA256SUMS
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $hash = (Get-FileHash -LiteralPath $name -Algorithm SHA256).Hash
-          if ($asset[0].digest -ne "sha256:$hash" -or (Get-Content SHA256SUMS) -notcontains "$hash  $name") {
-            throw 'Published Yak checksum mismatch'
-          }
-          Invoke-WebRequest 'https://files.mcneel.com/yak/tools/0.15.1/win-x64/yak.exe' -OutFile yak.exe
-          if ((Get-FileHash yak.exe).Hash -ne '9a4356bb1d95e2c7fd6131818e1fb817aff51249f4d27fc5aba34dbe8ba7b52e') {
-            throw 'Unexpected Yak executable checksum'
-          }
-          Write-Output "Verified $name ($hash)"
-          "YAK_ASSET=$name" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
-      - name: Install and remove the downloaded package on a clean Windows runner
+          $release = 'https://github.com/tomeido/mantis-cad/releases/download/rhino-v0.1.0-beta.1'
+          Invoke-WebRequest "$release/MantisCAD-Review-0.1.0-beta.1-windows.zip" -OutFile beta.zip
+          if ((Get-FileHash beta.zip).Hash -ne 'c5d320ba7dc463a4050aed5ddf9e09419904776f850f1d693a64f59e2fa2330b') { throw 'ZIP digest mismatch' }
+          Expand-Archive beta.zip -DestinationPath '공유 폴더'
+          Invoke-WebRequest 'https://files.mcneel.com/yak/tools/0.15.1/win-x64/yak.exe' -OutFile Yak.exe
+          if ((Get-FileHash Yak.exe).Hash -ne '9a4356bb1d95e2c7fd6131818e1fb817aff51249f4d27fc5aba34dbe8ba7b52e') { throw 'Unexpected Yak executable' }
+      - name: Find the beta in a local package source without a login or registry
         run: |
-          $version = $env:RELEASE_TAG.Substring(7)
-          $installed = & .\yak.exe list
-          if ($LASTEXITCODE -or ($installed -match '^MantisCAD-Review ')) { throw 'Expected a clean Yak environment' }
-          & .\yak.exe install (Resolve-Path -LiteralPath $env:YAK_ASSET).Path
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $installed = & .\yak.exe list
-          if ($LASTEXITCODE -or $installed -notcontains "MantisCAD-Review ($version)") {
-            throw 'Expected package version missing after install'
-          }
-          Write-Output "Verified local install of MantisCAD-Review ($version)"
-          & .\yak.exe uninstall MantisCAD-Review
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $installed = & .\yak.exe list
-          if ($LASTEXITCODE -or ($installed -match '^MantisCAD-Review ')) { throw 'Package still installed after uninstall' }
-      - name: Publish exact release bytes
-        if: github.ref == 'refs/heads/main' && inputs.publish
-        env:
-          YAK_TOKEN: ${{ secrets.YAK_TOKEN }}
+          $path = (Resolve-Path '공유 폴더').Path
+          $found = & .\Yak.exe search --all --prerelease "--source=$path" MantisCAD-Review
+          Write-Output $found
+          if ($LASTEXITCODE -or $found -notcontains 'MantisCAD-Review (0.1.0-beta.1)') { throw 'Package missing' }
+      - name: Install by package ID and version using only the local source
         run: |
-          if (-not $env:YAK_TOKEN) { throw 'Configure YAK_TOKEN in Actions secrets first' }
-          & .\yak.exe push $env:YAK_ASSET
+          $path = (Resolve-Path '공유 폴더').Path
+          & .\Yak.exe install "--source=$path" MantisCAD-Review 0.1.0-beta.1
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Verify discoverability in the public package manager
-        if: github.ref == 'refs/heads/main' && inputs.publish
-        run: |
-          $version = $env:RELEASE_TAG.Substring(7)
-          for ($attempt = 0; $attempt -lt 12; $attempt++) {
-            $results = & .\yak.exe search --all --prerelease MantisCAD-Review
-            foreach ($line in $results) {
-              if ($line -match '^MantisCAD-Review \((.+)\)$' -and ($Matches[1] -split ', ') -contains $version) {
-                Write-Output $line
-                exit 0
-              }
-            }
-            Start-Sleep -Seconds 10
-          }
-          throw 'Push returned success but the release is not in search yet. Check Yak before retrying.'
+          $installed = & .\Yak.exe list
+          Write-Output $installed
+          if ($LASTEXITCODE -or $installed -notcontains 'MantisCAD-Review (0.1.0-beta.1)') { throw 'Version check failed' }
+          & .\Yak.exe uninstall MantisCAD-Review
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $remaining = & .\Yak.exe list
+          if ($LASTEXITCODE -or ($remaining -match '^MantisCAD-Review ')) { throw 'Uninstall failed' }
