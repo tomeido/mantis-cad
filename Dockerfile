@@ -4,7 +4,7 @@ ARG TRUNK_VERSION=0.21.14
 ARG MANTIS_WEB_BASE_PATH=""
 ARG MANTIS_WEB_PUBLIC_URL=/
 
-FROM --platform=$BUILDPLATFORM rust:1.100.0-bookworm@sha256:ade39a710ef85f3506cffcfec3e8a24ba090badef1dff2fb798f71d878833fea AS web-builder
+FROM --platform=$BUILDPLATFORM rust:1.100.0-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf3248716043fd7ae86dac7f41b94 AS web-builder
 
 ARG TRUNK_VERSION
 WORKDIR /src
@@ -29,7 +29,7 @@ RUN --mount=type=cache,id=mantis-web-registry,target=/usr/local/cargo/registry,s
       --dist /out/dist \
       --public-url "${MANTIS_WEB_PUBLIC_URL}"
 
-FROM rust:1.100.0-bookworm@sha256:ade39a710ef85f3506cffcfec3e8a24ba090badef1dff2fb798f71d878833fea AS server-builder
+FROM rust:1.100.0-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf3248716043fd7ae86dac7f41b94 AS server-builder
 
 ARG MANTIS_GIT_SHA=unknown
 ARG TARGETARCH
