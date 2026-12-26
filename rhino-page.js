@@ -7,12 +7,15 @@
   function translate(ko) {
     const lang = ko ? "ko" : "en";
     document.documentElement.lang = lang;
+    const studio = document.querySelector("a[data-studio]");
+    if (studio) studio.href = "studio/?lang=" + lang;
     for (const el of text) el.textContent = el.dataset[lang];
     for (const img of document.images) img.alt = ko ? img.dataset.altKo : img.dataset.altEn;
     toggle.lang = ko ? "en" : "ko";
     toggle.textContent = ko ? "English" : "KO";
   }
-  translate(navigator.language.toLowerCase().startsWith("ko"));
+  const lang = new URLSearchParams(location.search).get("lang");
+  translate(lang === "ko" || (lang !== "en" && navigator.language.toLowerCase().startsWith("ko")));
   toggle.addEventListener("click", () => translate(toggle.lang === "ko"));
 })();
 
