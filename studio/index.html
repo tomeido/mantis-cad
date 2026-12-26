@@ -151,6 +151,8 @@ footer button {padding:0 2px;text-decoration:underline;text-underline-offset:3px
 .example small {display:block;color:var(--soft);font-weight:400;margin-top:3px}
 #catalog {display:flex;align-items:center;justify-content:space-between;gap:8px;font-weight:600;background:#124636;color:#fff;padding:13px 16px;border-radius:10px}
 #catalog:hover {background:var(--accent)}
+#myFile {display:flex;align-items:center;justify-content:space-between;gap:8px;font-weight:600;padding:13px 16px;border:1px solid var(--rule);border-radius:10px;margin-top:8px;color:#164635}
+#myFile:hover {background:#e8f3ec}
 #kit,#meshes {display:flex;align-items:center;min-height:44px;padding-block:8px;border-top:1px solid var(--rule);font-weight:600;font-size:14px}
 #kit:hover,#meshes:hover {text-decoration:underline;text-underline-offset:3px}
 dialog {background:var(--paper);color:var(--ink);border:0;width:min(420px,92vw);padding:23px 25px;border-radius:18px;box-shadow:0 12px 70px #071e1540;max-height:88svh}
@@ -528,6 +530,8 @@ noscript {position:fixed;top:0;left:0;right:0;background:white;color:black;paddi
     <div class="line"><h2 id="gallery-title" data-t="examples">More models</h2>
       <button data-close data-tip="close"><svg class="ico" aria-hidden="true"><use href="#close"/></svg></button></div>
     <a id="catalog" href="models.html"><span data-t="catalog">Compare 10 designs in 3D</span>
+      <svg class="ico" aria-hidden="true"><use href="#arrow"/></svg></a>
+    <a id="myFile" href="compare.html"><span data-t="myFile">Compare my .mantis file</span>
       <svg class="ico" aria-hidden="true"><use href="#arrow"/></svg></a>
     <p data-t="gallery"></p>
     <a class="example" href="editor.html#example/arch-bridge">
@@ -1645,6 +1649,7 @@ const words = {
     source:['Open source','오픈소스'],
     examples:['More models','다른 예제'],
     catalog:['Compare 10 designs in 3D','설계안 10개 3D로 비교하기'],
+    myFile:['Compare my .mantis file','내 .mantis 파일 비교하기'],
     meshes:['10 designs with OBJ, STL and CSV · ZIP','설계안 10개와 OBJ·STL·CSV · ZIP'],
     guide:['QR guide · PDF','QR 안내지 · PDF'],
     kit:['Offline Studio kit with four examples · ZIP','오프라인 체험판과 예제 4개 · ZIP'],
@@ -2357,6 +2362,7 @@ function localize() {
     button.lang = ko ? 'en' : 'ko';
     document.querySelector('[data-t="review"]').search = ko ? '?lang=ko' : '?lang=en';
     element('catalog').search = ko ? '?lang=ko' : '?lang=en';
+    element('myFile').search = ko ? '?lang=ko' : '?lang=en';
     element('picture').href = ko ? 'shade.png' : 'shade-en.png';
     element('sample').href = ko ? 'comparison.pdf' : 'comparison-en.pdf';
     for (const node of document.querySelectorAll('[data-t]')) node.textContent = text(node.dataset.t);

@@ -9,7 +9,7 @@
     document.documentElement.lang = lang;
     const studio = document.querySelector("a[data-studio]");
     if (studio) studio.href = "studio/?lang=" + lang;
-    for (const link of document.querySelectorAll("a[data-models]")) link.search = "?lang=" + lang;
+    for (const link of document.querySelectorAll("a[data-models], a[data-compare]")) link.search = "?lang=" + lang;
     const bridges = document.getElementById("bridges");
     if (bridges) bridges.src = ko ? "studio/models.png" : "studio/models-en.png";
     for (const el of text) el.textContent = el.dataset[lang];
