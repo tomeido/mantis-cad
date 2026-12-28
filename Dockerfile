@@ -4,7 +4,7 @@ ARG TRUNK_VERSION=0.21.14
 ARG MANTIS_WEB_BASE_PATH=""
 ARG MANTIS_WEB_PUBLIC_URL=/
 
-FROM --platform=$BUILDPLATFORM rust:1.100.0-bookworm@sha256:ade39a710ef85f3506cffcfec3e8a24ba090badef1dff2fb798f71d878833fea AS web-builder
+FROM --platform=$BUILDPLATFORM rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS web-builder
 
 ARG TRUNK_VERSION
 WORKDIR /src
@@ -29,7 +29,7 @@ RUN --mount=type=cache,id=mantis-web-registry,target=/usr/local/cargo/registry,s
       --dist /out/dist \
       --public-url "${MANTIS_WEB_PUBLIC_URL}"
 
-FROM rust:1.100.0-bookworm@sha256:ade39a710ef85f3506cffcfec3e8a24ba090badef1dff2fb798f71d878833fea AS server-builder
+FROM rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS server-builder
 
 ARG MANTIS_GIT_SHA=unknown
 ARG TARGETARCH
@@ -46,7 +46,7 @@ RUN --mount=type=cache,id=mantis-native-registry-${TARGETARCH},target=/usr/local
     && install -Dm755 target/release/mantis-admin /out/bin/mantis-admin \
     && install -Dm755 target/release/mantis-cli /out/bin/mantis-cli
 
-FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS runtime
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS runtime
 
 ARG MANTIS_GIT_SHA=unknown
 
